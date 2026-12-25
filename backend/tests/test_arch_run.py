@@ -6,7 +6,7 @@ import pytest
 from test_arch_api import FREE, M, RECIPE, SIZE, api, arch, ask, fake, make, reference, save, train  # noqa: F401
 from test_architecture import T
 from weightspace.arch_rounds import simplest, tied
-from weightspace.architecture import params
+from weightspace.architecture import operations, params
 
 
 def auto(c, ref, criteria=(("accuracy", 100),), limits=None, arch_kw=None, **kw):
@@ -228,3 +228,58 @@ def test_complir_la_fita_passa_davant_de_ser_petita(api, fake):
     fake.replies = [arch((4, "tanh")), arch((8, "tanh"), (8, "tanh"))]
     run = finish(api, go(api, auto(api, ref, [("accuracy", big)], arch_kw={"objective": "new", "recipe": full})))
     assert run["reason"] == "target" and run["best"] == 2
+
+
+# Simplificar: mantenir el rendiment de la referència amb una xarxa més petita o més barata.
+
+def test_les_operacions_compten_pesos_biaixos_i_activacions():
+    assert operations([]) == 4 + 1  # 2 productes, 2 sumes i la sigmoide de la sortida.
+    assert operations(T(4)) == (16 + 4) + (8 + 1)
+    # Una fórmula costa tant com les operacions que té: si no, amagaria el cost dins de l'activació.
+    assert operations([{"units": 4, "activation": "x * sigmoid(1.5 * x)"}]) == (16 + 4 * 3) + (8 + 1)
+
+
+def test_les_metriques_de_simplificar_es_comparen_amb_la_referencia(api, fake):
+    ref = reference(api)
+    fake.replies = [arch((4, "tanh")), arch((20, "tanh"), (20, "tanh"))]
+    run = finish(api, go(api, auto(api, ref, [("params_cut", 100), ("ops_cut", 100), ("drop", 0)], limits={"rounds": 2},
+                                   arch_kw={"objective": "new"})))
+    for r in run["rounds"]:
+        t, s = r["trained"], {x["id"]: x["value"] for x in r["scores"]}
+        mean = lambda n: sum(x["correct"] for x in n["runs"]) / len(n["runs"])
+        assert s["params_cut"] == pytest.approx(100 - 100 * t["params"] / 105)
+        assert s["ops_cut"] == pytest.approx(100 - 100 * operations(t["layers"]) / operations(T(8, 8)))
+        assert s["drop"] == pytest.approx(max(0, (mean(ref) - mean(t)) / 2))
+    assert run["rounds"][1]["scores"][0]["value"] < 0 and not run["rounds"][1]["scores"][0]["ok"]
+
+
+def test_simplificar_s_atura_amb_una_de_mes_petita_que_rendeix_igual(api, fake):
+    full = {"seeds": 5, "steps": 3000}
+    ref = reference(api, recipe=full)
+    # Sense capes ocultes és la més petita, però perd massa precisió: no pot guanyar.
+    fake.replies = [arch(), arch((8, "tanh"), (7, "tanh")), arch((4, "tanh"))]
+    run = finish(api, go(api, auto(api, ref, [("params_cut", 50), ("drop", 1)], arch_kw={"objective": "new", "recipe": full})))
+    assert "Reducció de paràmetres ≥ 50 %" in fake.text(0) and "Precisió perduda respecte de la referència ≤ 1 p. p." in fake.text(0)
+    first = {s["id"]: s["ok"] for s in run["rounds"][0]["scores"]}
+    assert first == {"params_cut": True, "drop": False}
+    assert run["reason"] == "target" and run["best"] == 3
+
+
+def test_si_cap_no_mante_el_rendiment_es_queda_la_referencia(api, fake):
+    full = {"seeds": 5, "steps": 3000}
+    ref = reference(api, recipe=full)
+    fake.replies = [arch(), arch((1, "tanh"))]
+    run = finish(api, go(api, auto(api, ref, [("ops_cut", 50), ("drop", 1)], limits={"rounds": 2}, arch_kw={"objective": "new", "recipe": full})))
+    assert run["reason"] == "rounds" and run["best"] is None
+
+
+def test_en_simplificar_mana_la_reduccio_i_no_l_empat():
+    # Si es mira el cost, no guanya la de menys paràmetres.
+    cheap, small = net("barata", 60, (5,)), net("petita", 50, (4,))
+    assert best(cheap, small, metric="ops_cut") == "barata"
+
+
+def test_les_metriques_de_simplificar_no_son_de_pesos(api):
+    for m in ("params_cut", "ops_cut", "drop"):
+        assert api.post(f"{M}/preview", json={"provider": "claude", "model": "m", "base": "original",
+                                              "auto": {"criteria": [{"metric": m, "target": 1}], "limits": {"rounds": 1}}}).status_code == 422

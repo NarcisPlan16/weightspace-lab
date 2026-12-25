@@ -1,4 +1,4 @@
-import { Plus, RefreshCw, Send, Sparkles, TriangleAlert, X } from 'lucide-react'
+import { Minimize2, Plus, RefreshCw, Send, Sparkles, TriangleAlert, X } from 'lucide-react'
 import { Fragment, useEffect, useRef, useState } from 'react'
 import { call, run, type ArchProposal, type Change, type Effort, type Limits, type Model, type Preview, type Proposal, type Provider, type Run, type Trained } from './api'
 import ArchFields from './ArchFields'
@@ -206,6 +206,10 @@ export default function Ask({ model, base, draft, fresh, mode, names, arch, onMo
             </div>
           })}
           {free.length > 0 && <button type="button" className="link" onClick={() => setCrit([...crit, { metric: free[0].id, target: '' }])}><Plus size={14} aria-hidden />Afegeix una condició</button>}
+          {design && <>
+            <button type="button" className="link" onClick={() => { setCrit([{ metric: 'params_cut', target: '50' }, { metric: 'drop', target: '1' }]); setError('') }}><Minimize2 size={14} aria-hidden />Simplifica sense perdre rendiment</button>
+            <p className="muted small">Omple els criteris per buscar una xarxa amb la meitat de paràmetres que perdi com a màxim 1 punt percentual de precisió. Pots canviar les xifres, o els paràmetres per les operacions per predicció.</p>
+          </>}
           {design ? <p className="muted small">La millor arquitectura és la que compleix més criteris. Entre les que empaten, perquè la diferència de resultat pot ser atzar, es queda la que té menys paràmetres.</p>
             : crit.length > 1 && <p className="muted small">La millor ronda és la que compleix més condicions. Si empaten, decideix la mètrica principal.</p>}
         </fieldset>

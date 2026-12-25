@@ -192,9 +192,15 @@ class MLP2D:
         ]
 
     def arch_metrics(self) -> list[dict[str, Any]]:
-        """Les de validació i la mida, que en canviar l'arquitectura també pot fer de criteri."""
-        return [*self.metrics(), {"id": "params", "label": "Paràmetres", "unit": "", "better": "min", "min": 1, "max": CEILING,
-                                  "integer": True, "example": 40}]
+        """Les de validació i, com que canvia l'arquitectura, la mida i el que es guanya o es perd respecte de la referència."""
+        cut = {"unit": "%", "better": "max", "min": 0, "max": 100, "integer": False, "example": 50}
+        return [*self.metrics(),
+                {"id": "params", "label": "Paràmetres", "unit": "", "better": "min", "min": 1, "max": CEILING,
+                 "integer": True, "example": 40},
+                {"id": "params_cut", "label": "Reducció de paràmetres", **cut},
+                {"id": "ops_cut", "label": "Reducció d'operacions per predicció", **cut},
+                {"id": "drop", "label": "Precisió perduda respecte de la referència", "unit": "p. p.", "better": "min",
+                 "min": 0, "max": 100, "integer": False, "example": 1}]
 
     def score(self, metric: str, base: dict[str, Any], result: dict[str, Any]) -> float:
         if metric == "loss":

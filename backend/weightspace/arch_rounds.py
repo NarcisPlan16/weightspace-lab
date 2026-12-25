@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from .architecture import Layers, Size, check, describe, edits, signature
+from .architecture import Layers, Size, check, describe, edits, operations, signature
 from .llm import Reply, Task, architecture_task
 from .problem import Problem
 from .rounds import HISTORY, Late, Run
@@ -12,6 +12,7 @@ from .store import Workspace
 from .training import sign_test, verdict
 
 Trained = dict[str, Any]
+SIZES = ("params", "params_cut", "ops_cut")  # Mesures exactes: no depenen de les llavors.
 
 
 def arch_brief(w: Workspace, objective: str, reference: Trained, goal: str, *, base_known: bool = True,
@@ -49,7 +50,10 @@ def arch_brief(w: Workspace, objective: str, reference: Trained, goal: str, *, b
 
 
 def tied(a: Trained, b: Trained, metric: str, y: list[int]) -> bool:
-    """Si la diferència pot ser atzar: el veredicte dels encerts i, si la mètrica principal en mira una altra cosa, també això."""
+    """Si la diferència pot ser atzar: el veredicte dels encerts i, si la mètrica principal en mira una altra cosa, també això.
+    La mida no té atzar: si és la mètrica principal, mana."""
+    if metric in SIZES:
+        return False
     if verdict(a, b, y)["kind"] != "tie":
         return False
     if metric == "loss":
@@ -138,7 +142,19 @@ class ArchRun(Run):
         return arch_measured(e, self.spec["recipe"].model_dump())
 
     def measure(self, metric: str, e: dict[str, Any]) -> float:
-        return e["params"] if metric == "params" else super().measure(metric, e)
+        cut = lambda size: 100 * (1 - size(e) / size(self.ref))
+        match metric:
+            case "params":
+                return e["params"]
+            case "params_cut":
+                return cut(lambda t: t["params"])
+            case "ops_cut":
+                return cut(lambda t: operations(t["layers"]))
+            case "drop":
+                # La mitjana de les llavors, perquè el marge no depengui de la sort d'una sola xarxa.
+                mean = lambda t: 100 * sum(r["correct"] for r in t["runs"]) / len(t["runs"]) / t["val"]["total"]
+                return max(0.0, round(mean(self.ref) - mean(e), 6))
+        return super().measure(metric, e)
 
     def judge(self, e: dict[str, Any]) -> str:
         if e is not self.ref or self.spec["known"]:
