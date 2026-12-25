@@ -50,6 +50,10 @@ Amb un proveïdor extern, l'aplicació ensenya la petició completa i no l'envia
 - **Ronda a ronda.** Quan la millora està avaluada, la petició següent explica a l'LLM què ha arreglat i què ha espatllat. Cada ronda avaluada queda en una llista i es pot recuperar.
 - **Automàtic.** Defineixes una mètrica principal i, si vols, més condicions. L'aplicació proposa i avalua sola fins que es compleixen totes a validació. La millor ronda queda en esborrany: desar-la és cosa teva.
 
+**Sense repetir.** L'historial que rep l'LLM diu quins canvis s'han provat a cada ronda. Si el conjunt que s'avaluaria (amb els canvis fets a mà i sense els desmarcats) ja s'ha provat, amb els 4 decimals que veu l'LLM, o no canvia cap pes, la proposta no és vàlida i no s'avalua. Només es compara amb les rondes que el backend encara té a la memòria: si es reinicia, les anteriors no compten.
+
+**Registre.** Cada resposta de l'LLM, vàlida o no, queda a `data/proposals` amb la petició, la resposta literal, l'error si n'hi ha i els resultats de validació de tot el que se n'ha avaluat o entrenat. Mai res de la prova. La resposta es pot llegir a les versions desades.
+
 **Criteris.** Amb l'MLP 2D pots combinar la precisió, els encerts de cada classe, la pèrdua (entropia creuada) i el màxim de punts espatllats respecte de la versió de partida. La millor ronda és la que compleix més condicions; si empaten, decideix la mètrica principal.
 
 **Quan s'atura.** Tots els controls són al formulari i un camp buit vol dir sense límit:
@@ -129,4 +133,4 @@ cd frontend; npm ci; npm run dev        # interfície amb recàrrega, amb el bac
 - `backend/weightspace/rounds.py`: rondes i iteració automàtica.
 - `backend/weightspace/architecture.py`, `activations.py`, `training.py`: arquitectures, activacions i entrenament.
 - `backend/weightspace/arch_rounds.py`: rondes i iteració automàtica d'arquitectures.
-- `data/`: models i versions. No es puja a Git.
+- `data/`: models, versions i propostes. No es puja a Git.
