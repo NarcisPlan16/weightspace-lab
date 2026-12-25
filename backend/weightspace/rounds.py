@@ -7,7 +7,7 @@ import uuid
 from collections.abc import Callable
 from typing import Any
 
-from .llm import LLM, MAX_TOKENS, Failure
+from .llm import LLM, MAX_TOKENS, Failure, Reply, Task, weights_task
 from .store import Problem, Workspace, apply, check_changes, drain
 
 HISTORY = 20
@@ -60,14 +60,20 @@ def brief(w: Workspace, base: str, goal: str, best: dict[str, Any] | None = None
     return "\n\n".join(parts)
 
 
+class Late(Exception):
+    """S'ha acabat el temps mentre es treballava en una ronda."""
+
+
 class Run:
-    """Itera sense intervenció fins a la fita o fins que salta un límit."""
+    """Itera sense intervenció fins a la fita o fins que salta un límit. Aquesta proposa pegats; `ArchRun`, arquitectures."""
+
+    mode = "weights"
 
     def __init__(self, w: Workspace, llm: LLM, spec: dict[str, Any], keep: Callable[[dict[str, Any], str | None], str],
                  record: Callable[..., dict[str, Any]]):
         self.id, self.w, self.llm, self.spec = uuid.uuid4().hex, w, llm, spec
         self.keep, self.record = keep, record
-        known = {m["id"]: m for m in w.adapter.metrics()}
+        known = {m["id"]: m for m in self.metrics()}
         ids = [c["metric"] for c in spec["criteria"]]
         if any(i not in known for i in ids):
             raise Problem("Aquest model no té aquesta mètrica.", 422)
@@ -81,11 +87,9 @@ class Run:
         if limits["rounds"] is None and limits["seconds"] is None and limits["usd"] is None:
             raise Problem("Posa com a mínim un límit de rondes, de temps o de cost.", 422)
         spec["aim"] = "; ".join(self.aim(c) for c in self.criteria)
-        # Es torna a mesurar: les versions desades fa temps poden no tenir totes les mètriques.
-        self.ref = {"changes": [], "val": drain(w.adapter.evaluate(w.state(spec["base"]), "val"))}
-        self.best = spec["start"] or self.ref
-        self.fixed = [c for c in self.best["changes"] if c["author"] == "manual"]
-        self.skip = {place(c) for c in [*self.fixed, *spec["excluded"]]}
+        self.ref: dict[str, Any]
+        self.best: dict[str, Any]
+        self.setup()
         self.last: dict[str, Any] | None = None
         self.error = ""
         self.evals: list[dict[str, Any]] = []
@@ -106,6 +110,54 @@ class Run:
         if not self.first:
             raise Problem("El límit de cost no arriba ni per a una ronda. Apuja'l o tria un model més barat.", 422)
 
+    # El que canvia segons què es proposa.
+
+    def metrics(self) -> list[dict[str, Any]]:
+        return self.w.adapter.metrics()
+
+    def setup(self) -> None:
+        """Defineix `ref`, amb què es compara, i `best`, el punt de partida."""
+        s = self.spec
+        # Es torna a mesurar: les versions desades fa temps poden no tenir totes les mètriques.
+        self.ref = {"changes": [], "val": drain(self.w.adapter.evaluate(self.w.state(s["base"]), "val"))}
+        self.best = s["start"] or self.ref
+        self.fixed = [c for c in self.best["changes"] if c["author"] == "manual"]
+        self.skip = {place(c) for c in [*self.fixed, *s["excluded"]]}
+
+    def task(self) -> Task:
+        return weights_task(self.spec["max_changes"])
+
+    def compose(self, goal: str) -> str:
+        s = self.spec
+        return brief(self.w, s["base"], goal, self.best if self.best["changes"] else None, self.last,
+                     s["excluded"], self.evals, self.error, self.judge)
+
+    def read(self, reply: Reply) -> dict[str, Any]:
+        return reply.proposal(self.spec["max_changes"])
+
+    def attempt(self, out: dict[str, Any]) -> dict[str, Any]:
+        """Valida la proposta i la mesura. El resultat porta sempre `val`."""
+        state = self.w.state(self.spec["base"])
+        changes = [{**c, "author": "llm", "proposed": None} for c in check_changes(state, out["changes"]) if place(c) not in self.skip]
+        if not changes:
+            raise Problem("Tots els canvis eren en pesos fets a mà o descartats.")
+        changes += self.fixed
+        return {"changes": changes, "val": drain(self.w.adapter.evaluate(apply(state, changes), "val"))}
+
+    def store(self, e: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+        """Guarda el resultat. Retorna l'identificador i els camps que veurà la interfície."""
+        key = self.keep(e, self.best_id)
+        return key, {"changes": e["changes"], "val": e["val"], "evaluation": key}
+
+    def measure(self, metric: str, e: dict[str, Any]) -> float:
+        return self.w.adapter.score(metric, self.ref["val"], e["val"])
+
+    # El que és comú.
+
+    def remaining(self) -> float | None:
+        most = self.spec["limits"]["seconds"]
+        return None if most is None else most - (time.monotonic() - self.start)
+
     @staticmethod
     def aim(c: dict[str, Any]) -> str:
         return f"{c['label']} {'≥' if c['better'] == 'max' else '≤'} {c['target']:g} {c['unit']}".rstrip()
@@ -114,14 +166,14 @@ class Run:
         """El valor de cada criteri i si es compleix, en l'ordre en què s'han definit."""
         out = []
         for c in self.criteria:
-            v = self.w.adapter.score(c["id"], self.ref["val"], e["val"])
+            v = self.measure(c["id"], e)
             out.append({"id": c["id"], "value": v, "ok": v >= c["target"] if c["better"] == "max" else v <= c["target"]})
         return out
 
     def done(self, e: dict[str, Any]) -> bool:
         return all(s["ok"] for s in self.scores(e))
 
-    def rank(self, e: dict[str, Any]) -> tuple[int, float]:
+    def rank(self, e: dict[str, Any]) -> tuple[float, ...]:
         """Primer, quantes condicions compleix; si empaten, la mètrica principal."""
         main, *rest = self.scores(e)
         return sum(s["ok"] for s in rest), main["value"] if self.criteria[0]["better"] == "max" else -main["value"]
@@ -145,10 +197,9 @@ class Run:
         goal += f" Ara, el millor punt té {self.judge(self.best)}."
         if s["goal"]:
             goal += f" Indicació: {s['goal']}"
-        text = brief(self.w, s["base"], goal, self.best if self.best["changes"] else None, self.last,
-                     s["excluded"], self.evals, self.error, self.judge)
+        text, task = self.compose(goal), self.task()
         cap = s["max_tokens"] or (MAX_TOKENS if s["provider"]["kind"] == "claude" else None)
-        body = self.llm.body(s["provider"], s["model"], text, cap, s["effort"], s["max_changes"])
+        body = self.llm.body(s["provider"], s["model"], text, cap, s["effort"], task=task)
         usd, price = s["limits"]["usd"], s["price"]
         if usd is None:
             return text, body
@@ -157,7 +208,7 @@ class Run:
         room = int(left * 1e6 / price["output"]) if price["output"] else (cap or MAX_TOKENS) if left > 0 else 0
         if room < min(MIN_TOKENS, cap or MIN_TOKENS):
             return None
-        return text, self.llm.body(s["provider"], s["model"], text, min(cap, room) if cap else None, s["effort"], s["max_changes"])
+        return text, self.llm.body(s["provider"], s["model"], text, min(cap, room) if cap else None, s["effort"], task=task)
 
     def finish(self, reason: str, message: str) -> None:
         with self.lock:
@@ -185,14 +236,14 @@ class Run:
                 self.finish("error", f"Error inesperat: {type(e).__name__}.")
 
         self.start = time.monotonic()
-        threading.Thread(target=work, daemon=True).start()
+        threading.Thread(target=work, name=f"iteració-{self.id}", daemon=True).start()
 
     def loop(self) -> None:
         s, limits = self.spec, self.spec["limits"]
         stalled = invalid = errors = 0
         nxt = self.first
         while self.status == "running":
-            left = None if limits["seconds"] is None else limits["seconds"] - (time.monotonic() - self.start)
+            left = self.remaining()
             if limits["rounds"] is not None and len(self.rounds) >= limits["rounds"]:
                 return self.finish("rounds", f"S'ha arribat al màxim de rondes ({limits['rounds']}).")
             if left is not None and left <= 0:
@@ -228,28 +279,26 @@ class Run:
             errors, self.warning = 0, ""
             for k, v in (reply.usage or {}).items():
                 self.tokens[k] += v
-            entry = {"n": len(self.rounds) + 1, "error": None, "changes": [], "evaluation": None, "val": None, "scores": None}
+            entry = {"n": len(self.rounds) + 1, "error": None, "changes": [], "evaluation": None, "val": None, "trained": None, "scores": None}
             summary, e = "", None
             try:
-                out = reply.proposal(s["max_changes"])
+                out = self.read(reply)
                 summary = out["summary"]
-                state = self.w.state(s["base"])
-                changes = [{**c, "author": "llm", "proposed": None} for c in check_changes(state, out["changes"])
-                           if place(c) not in self.skip]
-                if not changes:
-                    raise Problem("Tots els canvis eren en pesos fets a mà o descartats.")
-                changes += self.fixed
-                e = {"changes": changes, "val": drain(self.w.adapter.evaluate(apply(state, changes), "val"))}
+                e = self.attempt(out)
+            except Late:
+                self.record(s, text, summary)
+                return self.finish("time", "S'ha acabat el temps mentre es mesurava l'última proposta.")
             except Problem as x:
                 entry["error"] = self.error = x.message
                 invalid, stalled = invalid + 1, stalled + 1
             entry["proposal"] = self.record(s, text, summary)
             if e:
-                entry.update(changes=e["changes"], val=e["val"], scores=self.scores(e), evaluation=self.keep(e, self.best_id))
+                key, shown = self.store(e)
+                entry.update(shown, scores=self.scores(e))
                 self.error, invalid = "", 0
                 self.evals.append(e)
                 if self.rank(e) > self.rank(self.best):
-                    self.best_id = entry["evaluation"]
+                    self.best_id = key
                     self.best, self.best_n, self.last, stalled = e, entry["n"], None, 0
                 else:
                     self.last, stalled = e, stalled + 1
@@ -260,7 +309,7 @@ class Run:
     def view(self, since: int = 0) -> dict[str, Any]:
         s = self.spec
         end = time.monotonic() if self.status == "running" else self.end
-        return {"id": self.id, "base": s["base"], "status": self.status, "reason": self.reason, "message": self.message,
+        return {"id": self.id, "mode": self.mode, "base": s["base"], "status": self.status, "reason": self.reason, "message": self.message,
                 "warning": self.warning, "criteria": [{**c, **v} for c, v in zip(self.criteria, self.scores(self.best))], "limits": s["limits"], "model": s["model"],
                 "provider": s["provider"]["label"], "chain": s["chain"], "total": len(self.rounds), "best": self.best_n,
                 "tokens": dict(self.tokens), "cost": self.cost,

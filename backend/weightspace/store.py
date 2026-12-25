@@ -5,6 +5,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import threading
 import time
 from pathlib import Path
@@ -13,15 +14,10 @@ from typing import Any
 import torch
 
 from .adapters import MLP2D, Adapter, State
+from .problem import Problem
 
 ORIGINAL = "original"
 MAX_ABS = 100.0
-
-
-class Problem(Exception):
-    def __init__(self, message: str, status: int = 400):
-        super().__init__(message)
-        self.message, self.status = message, status
 
 
 def drain(steps) -> dict[str, Any]:
@@ -59,6 +55,24 @@ def apply(state: State, changes: list[dict[str, Any]]) -> State:
     for c in changes:
         new[c["param"]][tuple(c["index"])] = c["after"]
     return new
+
+
+RESERVED = {"con", "prn", "aux", "nul", *(f"{k}{i}" for k in ("com", "lpt") for i in "123456789¹²³")}
+
+
+def save_model(models: Path, versions: Path, name: str, blob: dict[str, Any]) -> str:
+    """Desa un model nou. No en substitueix mai cap."""
+    name = name.strip(" ")
+    if not re.fullmatch(r"\w[\w .\-]{0,59}", name) or name[-1] == "." or name.split(".")[0].strip().lower() in RESERVED:
+        raise Problem("El nom ha de tenir entre 1 i 60 lletres, xifres, espais, punts o guions, i no pot començar ni acabar amb un punt.", 422)
+    if name.lower() in {p.stem.lower() for p in models.glob("*.pt")}:
+        raise Problem(f"Ja hi ha un model que es diu «{name}». Tria un altre nom.", 409)
+    if any((versions / name).glob("v*.json")):
+        raise Problem(f"Hi ha versions desades d'un altre model que es deia «{name}». Tria un altre nom.", 409)
+    tmp = models / f"{name}.tmp"
+    torch.save(blob, tmp)
+    os.replace(tmp, models / f"{name}.pt")
+    return name
 
 
 class Workspace:

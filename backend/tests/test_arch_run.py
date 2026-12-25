@@ -1,0 +1,155 @@
+import threading
+import time
+
+import pytest
+
+from test_arch_api import FREE, M, RECIPE, SIZE, api, arch, ask, fake, make, reference, save, train  # noqa: F401
+from test_architecture import T
+
+
+def auto(c, ref, criteria=(("accuracy", 100),), limits=None, arch_kw=None, **kw):
+    return ask(c, ref, arch=arch_kw or {}, auto={"criteria": [{"metric": m, "target": t} for m, t in criteria],
+                                                 "limits": {"rounds": 3, **(limits or {})}, **kw.pop("auto", {})}, **kw)
+
+
+def go(c, r):
+    assert r.status_code == 200, r.text
+    s = c.post(f"/api/previews/{r.json()['id']}/start")
+    assert s.status_code == 200, s.text
+    return s.json()
+
+
+def finish(c, run):
+    for _ in range(3000):
+        run = c.get(f"/api/runs/{run['id']}").json()
+        if run["status"] != "running":
+            return run
+        time.sleep(0.01)
+    raise AssertionError("no acaba")
+
+
+def idle(prefix="iteració"):
+    t = time.time()
+    while any(x.name.startswith(prefix) for x in threading.enumerate()):
+        assert time.time() - t < 1
+        time.sleep(0.01)
+
+
+def test_s_atura_quan_es_compleixen_precisio_i_parametres(api, fake):
+    ref = reference(api)
+    fake.replies = [arch((12, "tanh")), arch((4, "tanh"))]
+    r = auto(api, ref, [("accuracy", 50), ("params", 40)], arch_kw={"objective": "new"}, goal="Indicació meva")
+    run = finish(api, go(api, r))
+    assert run["reason"] == "target" and run["mode"] == "architecture" and run["best"] == 2 and len(run["rounds"]) == 2
+    assert fake.sent[0] == r.json()["request"] and "Indicació meva" in fake.text(0) and "2-12-1 (tanh)" in fake.text(1)
+    assert "Paràmetres ≤ 40" in fake.text(0) and "2-8-8-1" not in fake.text(1)
+    t = run["rounds"][1]["trained"]
+    assert t["params"] == 17 and {s["id"]: s["value"] for s in run["rounds"][1]["scores"]}["params"] == 17
+    assert t["verdict"] is not None and t["layers"][0]["units"] == 4
+    assert save(api, t, ref, proposals=[x["proposal"]["id"] for x in run["rounds"]]).status_code == 200
+    assert len(api.get("/api/models/compacta").json()["origin"]["proposals"]) == 2
+
+
+def test_a_igualtat_guanya_la_mes_petita(api, fake):
+    # Una activació que sempre val zero fa que totes les amplades donin els mateixos encerts.
+    zero = "x * 0"
+    ref = reference(api, [{"units": 9, "activation": zero}])
+    fake.replies = [arch((20, zero)), arch((3, zero)), arch((5, zero))]
+    run = finish(api, go(api, auto(api, ref, arch_kw={"objective": "new", "base": {"label": "b", "layers": [{"units": 9, "activation": zero}]}})))
+    assert len({r["trained"]["val"]["correct"] for r in run["rounds"]}) == 1 and run["best"] == 2
+
+
+def test_millora_compta_els_canvis_des_de_la_millor(api, fake):
+    ref = reference(api, T(1))
+    fake.replies = [arch((8, "tanh"), (8, "tanh")), arch((8, "tanh"), (8, "tanh"), (8, "gelu"), (8, "gelu"))]
+    run = finish(api, go(api, auto(api, ref, limits={"rounds": 2}, arch_kw={"recipe": RECIPE})))
+    assert run["rounds"][0]["error"] is None and run["best"] == 1
+    assert run["rounds"][1]["error"] is None, run["rounds"][1]["error"]
+    assert "Arquitectura de la qual has de partir:\n2-8-8-1" in fake.text(1)
+
+
+def test_repetides_i_no_valides_compten_i_s_expliquen(api, fake):
+    ref = reference(api)
+    fake.replies = [arch((4, "tanh"), (8, "tanh")), arch((4, "tanh"), (8, "tanh")), "no és json"]
+    run = finish(api, go(api, auto(api, ref, limits={"rounds": 9, "invalid": 2})))
+    assert run["reason"] == "invalid" and len(run["rounds"]) == 3
+    assert "ja s'ha provat" in run["rounds"][1]["error"] and "ja s'ha provat" in fake.text(2)
+
+
+LONG = {"seeds": 2, "steps": 100000, "patience": None}
+
+
+def long_reference(c, monkeypatch):
+    """Una referència amb la recepta llarga sense haver-la d'entrenar."""
+    from weightspace.adapters import MLP2D
+    real = MLP2D.train
+
+    def quick(self, layers, recipe):
+        short = recipe.model_copy(update={"steps": 40}) if len(layers) < 3 else recipe
+        return real(self, layers, short)
+
+    monkeypatch.setattr(MLP2D, "train", quick)
+    return reference(c, recipe=LONG)
+
+
+def test_atura_interromp_l_entrenament(api, fake, monkeypatch):
+    ref = long_reference(api, monkeypatch)
+    fake.replies = [arch((8, "tanh")), arch((60, "tanh"), (60, "tanh"), (60, "tanh"))]
+    kw = {"objective": "new", "recipe": LONG, "size": FREE}
+    run = go(api, auto(api, ref, arch_kw=kw))
+    while len(fake.sent) < 2:
+        time.sleep(0.01)
+    time.sleep(0.3)
+    out = api.post(f"/api/runs/{run['id']}/stop").json()
+    assert out["reason"] == "stopped" and out["total"] == 1
+    idle()
+    assert api.get(f"/api/runs/{run['id']}").json()["total"] == 1
+
+
+def test_el_temps_interromp_l_entrenament(api, fake, monkeypatch):
+    ref = long_reference(api, monkeypatch)
+    fake.replies = [arch((8, "tanh")), arch((60, "tanh"), (60, "tanh"), (60, "tanh"))]
+    t = time.time()
+    run = finish(api, go(api, auto(api, ref, limits={"seconds": 2}, arch_kw={"objective": "new", "recipe": LONG, "size": FREE})))
+    assert run["reason"] == "time" and time.time() - t < 3 and len(run["rounds"]) == 1
+
+
+def test_la_millor_no_caduca(api, fake):
+    one = {"seeds": 1, "steps": 5}
+    ref = reference(api, recipe=one)
+    fake.replies = [arch((8, "tanh"), (8, "relu")), *(arch((n, "x * 0")) for n in range(1, 120))]
+    run = finish(api, go(api, auto(api, ref, [("params", 1), ("loss", 0)], limits={"rounds": 120},
+                                   arch_kw={"objective": "new", "recipe": one})))
+    assert len(run["rounds"]) == 120
+    best = next(r for r in run["rounds"] if r["n"] == run["best"])
+    assert save(api, best["trained"], ref).status_code == 200
+
+
+def test_una_sola_execucio_per_model(api, fake):
+    ref = reference(api)
+    fake.delay = 0.3
+    run = go(api, auto(api, ref))
+    assert auto(api, ref).status_code == 409
+    weights = api.post(f"{M}/preview", json={"provider": "claude", "model": "m", "base": "original",
+                                             "auto": {"criteria": [{"metric": "accuracy", "target": 100}], "limits": {"rounds": 1}}})
+    assert weights.status_code == 409
+    api.post(f"/api/runs/{run['id']}/stop")
+
+
+def test_el_cost_tambe_s_hi_controla(api, fake):
+    ref = reference(api)
+    r = auto(api, ref, limits={"usd": 0.01}, auto={"price": {"input": 4, "output": 20}})
+    assert r.status_code == 422 and "cost" in r.json()["error"]
+
+
+def test_parametres_no_es_un_criteri_de_pesos(api):
+    r = api.post(f"{M}/preview", json={"provider": "claude", "model": "m", "base": "original",
+                                       "auto": {"criteria": [{"metric": "params", "target": 40}], "limits": {"rounds": 1}}})
+    assert r.status_code == 422
+
+
+def test_la_vista_porta_la_referencia_nomes_el_primer_cop(api):
+    ref = reference(api)
+    run = finish(api, go(api, auto(api, ref, arch_kw={"objective": "new", "base": {"label": "b", "layers": T(8, 8)}}, limits={"rounds": 1})))
+    assert run["reference"]["id"] == ref["id"] and run["objective"] == "new" and run["base_arch"]["label"] == "b"
+    assert "reference" not in api.get(f"/api/runs/{run['id']}?since=1").json()

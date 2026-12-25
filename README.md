@@ -2,6 +2,8 @@
 
 Explora els pesos d'un model, modifica'ls a mà o amb un LLM i mesura què millora i què empitjora. Cada edició és una versió reversible i l'original no es toca mai.
 
+També pots demanar a l'LLM una altra arquitectura, entrenar-la aquí i comparar-la amb l'actual.
+
 Aquesta primera versió treballa amb un MLP de classificació 2D.
 
 ## Engegar-lo
@@ -41,7 +43,7 @@ Els models de la llista són els que l'API ofereix a la teva clau.
 
 **Altres servidors compatibles amb l'API d'OpenAI.** Copia `llm.example.json` a `llm.json`, edita'l i reinicia el backend. `key_env` és el nom de la clau dins de `.secrets`, no la clau.
 
-Amb un proveïdor extern, l'aplicació ensenya la petició completa i no l'envia fins que ho confirmes (en mode automàtic, confirmes la primera i els límits). L'LLM rep els pesos i dades de validació, mai les de prova.
+Amb un proveïdor extern, l'aplicació ensenya la petició completa i no l'envia fins que ho confirmes (en mode automàtic, confirmes la primera i els límits). L'LLM rep dades de validació, mai les de prova. Els pesos només s'envien quan li demanes canvis de pesos.
 
 ## Iterar amb l'LLM
 
@@ -70,6 +72,32 @@ El cost és una estimació a partir dels tokens que informa l'API i dels preus d
 
 La iteració viu a la memòria del backend: continua si tanques la pàgina, però no si l'atures.
 
+## Demanar una arquitectura
+
+A la pestanya «Proposta», tria **Arquitectura** en lloc de **Pesos**. Funciona ronda a ronda i en automàtic.
+
+- **Millora l'actual.** L'LLM rep l'arquitectura i els seus errors, i proposa pocs canvis cada vegada (2 per defecte).
+- **Fes-ne una de nova.** Sense base, l'LLM no sap quina és l'arquitectura actual. Amb base (un model desat o una d'escrita a mà), la rep com a referència i se'n pot allunyar.
+
+**Com es compara.** La proposta i la referència (la base o, si no n'hi ha, l'arquitectura actual) s'entrenen des de zero amb la mateixa configuració i les mateixes llavors. Només surt «Millor» o «Pitjor» si els rangs d'encerts no se solapen i els punts arreglats i espatllats no s'expliquen per l'atzar (prova de signes, p < 0,05). Si no, és un empat. Es mostra la llavor mediana, no la millor.
+
+**Mida màxima.** 8 capes ocultes, 256 neurones per capa i 4.000 paràmetres, tot editable. Un camp buit vol dir sense límit, amb un topall d'un milió de paràmetres.
+
+**Quan para l'entrenament.**
+
+| Camp | Per defecte |
+|---|---|
+| Llavors | 5 |
+| Passos màxims | 3.000 |
+| Passos sense millorar | 500 (buit: no para sol) |
+| Mira | pèrdua (o encerts) |
+| Millora mínima | 0,0001 |
+| Punts d'entrenament separats per decidir-ho | 80 |
+
+**Activacions.** Cada capa té la seva: un nom de PyTorch (`tanh`, `gelu`, `silu`, `mish`…) o una fórmula amb `x`, com `x * sigmoid(1.5 * x)`. Les fórmules admeten nombres, `+ - * / **`, parèntesis i `exp log sqrt abs sin cos tanh sigmoid relu erf softplus min max`. Es llegeixen com a matemàtiques i no s'executa mai cap codi de l'LLM.
+
+**Desar.** L'arquitectura es desa com un model nou a `data/models`, amb l'origen anotat, i llavors es mesura la prova. El model de partida no canvia, i els seus canvis de pesos no passen al nou. Fins que no la desis, el resultat viu a la memòria del backend: si el reinicies, cal tornar-la a entrenar.
+
 ## Desenvolupament
 
 ```powershell
@@ -81,4 +109,6 @@ cd frontend; npm ci; npm run dev        # interfície amb recàrrega, amb el bac
 - `backend/weightspace/adapters.py`: el que és propi de cada família de models. L'autoencoder FDD hi serà un altre adaptador.
 - `backend/weightspace/llm.py`: connexió amb els LLM.
 - `backend/weightspace/rounds.py`: rondes i iteració automàtica.
+- `backend/weightspace/architecture.py`, `activations.py`, `training.py`: arquitectures, activacions i entrenament.
+- `backend/weightspace/arch_rounds.py`: rondes i iteració automàtica d'arquitectures.
 - `data/`: models i versions. No es puja a Git.

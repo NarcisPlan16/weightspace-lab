@@ -50,6 +50,7 @@ Pla. Les superfícies se separen amb to i línies d'un píxel.
 - Un sol botó principal a la barra inferior, amb l'acció següent del flux.
 - Cel·la editada: fons d'accent, valor nou destacat i valor anterior ratllat a sota.
 - Iteració automàtica: un sol panell amb l'estat, cada criteri amb el valor, la fita i si es compleix i cada consum al costat del seu límit.
+- Arquitectura: abans i després en una taula, amb cada canvi escrit, i el veredicte en una frase abans de les xifres.
 - Gràfic: frontera actual en tinta i la de comparació més fina; triangle amunt per als arreglats i avall per als espatllats.
 
 ## Do's and Don'ts

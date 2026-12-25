@@ -4,7 +4,7 @@ export interface Change {
   author: Author; proposed: number | null; reason: string
 }
 export interface DraftChange extends Change { on: boolean }
-export interface Result { split: Split; total: number; correct: number; pred: number[]; grid: number[][] }
+export interface Result { split: Split; total: number; correct: number; pred: number[]; grid: number[][]; loss?: number }
 export type Split = 'val' | 'test'
 export interface Proposal {
   id: string; provider: string; model: string; effort?: Effort | null; url: string; goal: string; summary: string; sent: string; created: string
@@ -21,7 +21,8 @@ export interface Model {
   name: string; sha256: string; bounds: [number, number, number, number]
   structure: { inputs: string[]; layers: Layer[]; params: number; note: string }
   points: Record<Split, { x: [number, number][]; y: number[] }>
-  versions: Version[]; metrics: Metric[]
+  versions: Version[]; metrics: Metric[]; arch_metrics: Metric[]
+  layers: ArchLayer[]; origin: Origin | null
 }
 export interface Metric {
   id: string; label: string; unit: string; better: 'max' | 'min'; min: number; max: number; integer: boolean; example: number
@@ -34,7 +35,7 @@ export interface Provider {
 export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 export interface Price { input: number; output: number }
 export interface AutoRound {
-  n: number; error: string | null; changes: Change[]; evaluation: string | null; val: Result | null; scores: Score[] | null; proposal: Proposal
+  n: number; error: string | null; changes: Change[]; evaluation: string | null; val: Result | null; trained: (Trained & { edits: number }) | null; scores: Score[] | null; proposal: Proposal
 }
 /** Els controls d'aturada. `null` vol dir sense límit. */
 export interface Limits {
@@ -42,12 +43,31 @@ export interface Limits {
   stalled: number | null; invalid: number | null; errors: number | null; wait: number | null
 }
 export interface Run {
+  mode: 'weights' | 'architecture'; reference?: Trained; objective?: Objective; base_arch?: BaseArch | null
   id: string; base: string; status: 'running' | 'done'; reason: string | null; message: string; warning: string; criteria: (Metric & Score & { target: number })[]
   limits: Limits; model: string; provider: string; chain: string[]
   total: number; best: number | null; tokens: Price; cost: number | null; elapsed: number; rounds: AutoRound[]
 }
 export interface Preview { id: string; local: boolean; url: string; request: unknown }
 export interface Slice { shape: [number, number]; row: number; col: number; window: number; max: number; values: number[][] }
+
+// Arquitectures
+export interface ArchLayer { units: number; activation: string; reason?: string }
+export interface BaseArch { label: string; layers: ArchLayer[] }
+export type Objective = 'improve' | 'new'
+/** `null` vol dir sense límit. */
+export interface Size { layers: number | null; units: number | null; params: number | null }
+export interface Recipe { seeds: number; steps: number; watch: 'loss' | 'accuracy'; patience: number | null; delta: number; held: number }
+export interface Verdict { kind: 'better' | 'worse' | 'tie' | null; p: number; fixed: number; broken: number }
+interface Trial { layers: ArchLayer[]; params: number; low: number; high: number; runs: { seed: number; step: number; correct: number; loss: number; train_loss: number }[] }
+export interface Trained extends Trial { id: string; loss: number; median: number; val: Result; recipe: Recipe; verdict: Verdict | null }
+export interface ArchProposal extends Proposal { layers: ArchLayer[]; params: number; edits: number }
+export interface Measured extends Trial { val: Pick<Result, 'total' | 'correct' | 'loss'>; test: Pick<Result, 'total' | 'correct' | 'loss'> }
+export interface Origin extends Measured {
+  model: string; version: string; version_name: string; objective: Objective; base: BaseArch | null; recipe: Recipe
+  reference: Measured; verdict: Verdict; proposals: Proposal[]; created: string
+}
+
 interface Job<T> { id: string; status: 'running' | 'done' | 'failed' | 'cancelled'; progress: number; result: T; error: string | null }
 
 export async function call<T>(path: string, body?: unknown, method = body === undefined ? 'GET' : 'POST'): Promise<T> {
