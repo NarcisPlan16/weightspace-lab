@@ -20,6 +20,7 @@ Frontend en React i TypeScript (Vite). Backend en Python amb FastAPI i PyTorch. 
 | `rounds.py` | Rondes i iteració automàtica de pesos, i control de propostes repetides. |
 | `arch_rounds.py` | El mateix per a arquitectures. |
 | `architecture.py` | Validació i mida de les capes. |
+| `maps.py` | Resum d'una matriu gran per zones. |
 | `activations.py` | Activacions per nom o per fórmula. |
 | `training.py` | Entrenament, parada i veredicte. |
 | `jobs.py` | Feines llargues amb progrés i cancel·lació. |
@@ -60,7 +61,7 @@ El nucli (`app.py`, `store.py`, `rounds.py`) només coneix els protocols d'`adap
 |---|---|
 | `family`, `state`, `origin` | Nom de la família, els pesos i d'on ve el model (o `None`). |
 | `max_llm_params` | Per sobre d'això, els pesos no s'envien a cap LLM. L'MLP 2D en permet 4.000. |
-| `structure()` | `family`, `inputs`, `layers`, `tree`, `params` i `note`. |
+| `structure()` | `family`, `inputs`, `layers`, `tree`, `flow`, `params` i `note`. `tree` posa les capes en blocs i `flow` és `series` o `unknown`: amb `unknown` no es dibuixen fletxes. |
 | `view()` | Dades fixes del panell d'avaluació. L'MLP 2D dona `points` i `bounds`. |
 | `evaluate(state, split)` | Va informant del progrés i torna el resultat de `val` o `test`. |
 | `metrics()`, `score(...)` | Què pot ser un criteri de la iteració automàtica, i quant val. |
@@ -86,6 +87,7 @@ Per afegir una família:
 | `POST /api/models/example` | Entrena l'MLP d'exemple. |
 | `GET /api/models/{name}` | Família, estructura, dades, mètriques i versions. |
 | `GET /api/models/{name}/versions/{vid}/params/{param}` | Fragment d'una matriu. |
+| `GET /api/models/{name}/versions/{vid}/params/{param}/map` | Mitjana i màxim absolut d'una matriu per zones. `rows` i `cols`, d'1 a 64, diuen quantes. |
 | `GET /api/models/{name}/versions/{vid}/export` | Baixa la versió com un model complet. `?lang=en` o `ca` tria l'idioma. |
 | `POST /api/models/{name}/evaluate` | Avalua una millora. |
 | `POST /api/models/{name}/versions` | Desa una versió. |

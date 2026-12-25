@@ -29,7 +29,8 @@ class Adapter(Protocol):
     max_llm_params: int  # Above this the weights are not sent to an LLM.
 
     def structure(self) -> dict[str, Any]:
-        """The layers in a flat list, and in `tree` the same ones nested in blocks (see `blocks.py`)."""
+        """The layers in a flat list, and in `tree` the same ones nested in blocks (see `blocks.py`).
+        `flow` is "series" if the top blocks run one after another, and "unknown" otherwise."""
     def view(self) -> dict[str, Any]:
         """Fixed data that the family's evaluation panel needs. It is added to the model's description."""
     def evaluate(self, state: State, split: str) -> Steps:
@@ -182,6 +183,7 @@ class MLP2D:
             "inputs": ["x", "y"],
             "layers": layers,
             "tree": outline(layers, "series"),
+            "flow": "series",
             "params": sum(x["params"] for x in layers),
             "note": self.note,
         }

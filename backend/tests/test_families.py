@@ -27,7 +27,7 @@ class TinyAE:
     def structure(self):
         layers = [{"id": k, "name": k, "type": "Linear", "inputs": a, "outputs": b, "activation": "identity",
                    "params": a * b + b, "weight": f"{k}.weight", "bias": f"{k}.bias"} for k, a, b in (("enc", 4, 2), ("dec", 2, 4))]
-        return {"family": self.family, "inputs": ["a", "b", "c", "d"], "layers": layers, "tree": outline(layers, "series"),
+        return {"family": self.family, "inputs": ["a", "b", "c", "d"], "layers": layers, "tree": outline(layers, "series"), "flow": "series",
                 "params": 22, "note": ""}
 
     def view(self):
