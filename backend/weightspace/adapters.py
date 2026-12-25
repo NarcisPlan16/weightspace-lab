@@ -1,0 +1,195 @@
+"""Adaptadors: tot el que és específic d'una família de models viu aquí."""
+from __future__ import annotations
+
+from collections.abc import Generator
+from pathlib import Path
+from typing import Any, Protocol
+
+import numpy as np
+import torch
+from torch import nn
+
+State = dict[str, torch.Tensor]
+Steps = Generator[float, None, dict[str, Any]]
+
+
+class Adapter(Protocol):
+    family: str
+    state: State
+
+    def structure(self) -> dict[str, Any]: ...
+    def evaluate(self, state: State, split: str) -> Steps:
+        """Fa `yield` del progrés (0 a 1) i retorna el resultat."""
+    def metrics(self) -> list[dict[str, str]]:
+        """Mètriques de validació que poden fer de fita. Totes van de 0 a 100, i més és millor."""
+    def score(self, metric: str, result: dict[str, Any]) -> float: ...
+    def llm_context(self, state: State, result: dict[str, Any]) -> str: ...
+    def llm_effect(self, base: dict[str, Any], result: dict[str, Any]) -> str:
+        """Què ha arreglat i què ha espatllat un pegat, amb detall."""
+    def llm_line(self, base: dict[str, Any], result: dict[str, Any]) -> str:
+        """El mateix en una línia."""
+
+
+FORMAT = "weightspace-mlp-2d-1"
+GRID = 72
+ACTIVATIONS = {"tanh": torch.tanh, "relu": torch.relu}
+
+
+class MLP2D:
+    family = "mlp-2d"
+
+    def __init__(self, blob: dict[str, Any]):
+        if blob.get("format") != FORMAT:
+            raise ValueError("El fitxer no és un MLP 2D de WeightSpace Lab.")
+        self.sizes: list[int] = blob["sizes"]
+        self.activation: str = blob["activation"]
+        self.state: State = blob["state"]
+        self.data: dict[str, tuple[torch.Tensor, torch.Tensor]] = blob["data"]
+        self.note: str = blob.get("note", "")
+        x = torch.cat([self.data["val"][0], self.data["test"][0]])
+        lo, hi = x.min(0).values - 0.3, x.max(0).values + 0.3
+        self.bounds = [round(v, 3) for v in (*lo.tolist(), *hi.tolist())]
+
+    @classmethod
+    def load(cls, path: Path) -> MLP2D:
+        return cls(torch.load(path, map_location="cpu", weights_only=True))
+
+    def _forward(self, state: State, x: torch.Tensor) -> torch.Tensor:
+        n = len(self.sizes) - 1
+        for i in range(1, n + 1):
+            x = x @ state[f"capa{i}.weight"].T + state[f"capa{i}.bias"]
+            if i < n:
+                x = ACTIVATIONS[self.activation](x)
+        return torch.sigmoid(x).squeeze(-1)
+
+    def structure(self) -> dict[str, Any]:
+        n = len(self.sizes) - 1
+        layers = []
+        for i in range(1, n + 1):
+            a, b = self.sizes[i - 1], self.sizes[i]
+            layers.append({
+                "id": f"capa{i}",
+                "name": "Sortida" if i == n else f"Capa {i}",
+                "type": "Linear",
+                "inputs": a,
+                "outputs": b,
+                "activation": "sigmoid" if i == n else self.activation,
+                "params": a * b + b,
+                "weight": f"capa{i}.weight",
+                "bias": f"capa{i}.bias",
+            })
+        return {
+            "family": self.family,
+            "inputs": ["x", "y"],
+            "layers": layers,
+            "params": sum(x["params"] for x in layers),
+            "note": self.note,
+        }
+
+    def points(self) -> dict[str, Any]:
+        return {
+            split: {"x": [[round(v, 4) for v in p] for p in self.data[split][0].tolist()],
+                    "y": self.data[split][1].int().tolist()}
+            for split in ("val", "test")
+        }
+
+    @torch.no_grad()
+    def evaluate(self, state: State, split: str) -> Steps:
+        x, y = self.data[split]
+        pred = (self._forward(state, x) >= 0.5).int()
+        result = {"split": split, "total": len(y), "correct": int((pred == y.int()).sum()),
+                  "pred": pred.tolist()}
+        yield 0.1
+        x0, y0, x1, y1 = self.bounds
+        xs, rows = torch.linspace(x0, x1, GRID), []
+        for i, yy in enumerate(torch.linspace(y0, y1, GRID)):
+            line = torch.stack([xs, yy.expand(GRID)], 1)
+            rows.append([round(v, 3) for v in self._forward(state, line).tolist()])
+            if i % 8 == 7:
+                yield 0.1 + 0.9 * (i + 1) / GRID
+        result["grid"] = rows
+        return result
+
+    def metrics(self) -> list[dict[str, str]]:
+        return [{"id": "accuracy", "label": "Precisió de validació"}]
+
+    def score(self, metric: str, result: dict[str, Any]) -> float:
+        return result["correct"] * 100 / result["total"]
+
+    def _diff(self, base: dict[str, Any], result: dict[str, Any]) -> tuple[list[int], list[int], list[int]]:
+        ok = [(a == t, b == t) for a, b, t in zip(base["pred"], result["pred"], self.data["val"][1].tolist())]
+        return ([i for i, o in enumerate(ok) if o == (False, True)], [i for i, o in enumerate(ok) if o == (True, False)],
+                [i for i, o in enumerate(ok) if o == (False, False)])
+
+    def _points(self, ids: list[int], most: int) -> str:
+        x, y = self.data["val"]
+        more = f" i {len(ids) - most} més" if len(ids) > most else ""
+        return ", ".join(f"({x[i][0]:.3f}, {x[i][1]:.3f}, {int(y[i])})" for i in ids[:most]) + more or "cap"
+
+    def llm_line(self, base: dict[str, Any], result: dict[str, Any]) -> str:
+        fixed, broken, _ = self._diff(base, result)
+        return (f"{result['correct']} encerts de {result['total']} (amb els pesos de partida, {base['correct']}); "
+                f"{len(fixed)} punts arreglats i {len(broken)} espatllats")
+
+    def llm_effect(self, base: dict[str, Any], result: dict[str, Any]) -> str:
+        fixed, broken, still = self._diff(base, result)
+        return "\n".join([f"Resultat: {self.llm_line(base, result)}.", "Punts com a (x, y, classe real).",
+                          f"Arreglats ({len(fixed)}): {self._points(fixed, 60)}",
+                          f"Espatllats ({len(broken)}): {self._points(broken, 60)}",
+                          f"Encara malament ({len(still)}): {self._points(still, 60)}"])
+
+    def llm_context(self, state: State, result: dict[str, Any]) -> str:
+        x, y = self.data["val"]
+        lines = [
+            f"Xarxa: MLP {'-'.join(map(str, self.sizes))}, activació {self.activation}, sortida sigmoide.",
+            "Tasca: classificar punts (x, y) en les classes 0 i 1. La sortida és P(classe 1), amb llindar 0,5.",
+            "weight[i][j] connecta l'entrada j amb la neurona i. bias[i] és el biaix de la neurona i.",
+            "", "Pesos actuals:",
+        ]
+        for name, t in state.items():
+            vals = np.round(t.double().numpy(), 4).tolist()
+            lines.append(f"{name} (forma {list(t.shape)}): {vals}")
+        lines += ["", f"Validació: {result['correct']} encerts de {result['total']}.",
+                  "Punts mal classificats, com a (x, y, classe real):"]
+        wrong = [i for i, p in enumerate(result["pred"]) if p != int(y[i])]
+        lines += [f"({x[i][0]:.3f}, {x[i][1]:.3f}, {int(y[i])})" for i in wrong[:80]]
+        lines += ["", "Mostra de punts ben classificats:"]
+        right = [i for i, p in enumerate(result["pred"]) if p == int(y[i])]
+        lines += [f"({x[i][0]:.3f}, {x[i][1]:.3f}, {int(y[i])})" for i in right[:40]]
+        return "\n".join(lines)
+
+
+def moons(n: int, noise: float, rng: np.random.Generator) -> tuple[torch.Tensor, torch.Tensor]:
+    t = rng.uniform(0, np.pi, n)
+    y = np.arange(n) % 2
+    x = np.where(y == 0, np.cos(t), 1 - np.cos(t))
+    z = np.where(y == 0, np.sin(t), 0.5 - np.sin(t))
+    pts = np.stack([x, z], 1) + rng.normal(0, noise, (n, 2))
+    return torch.tensor(pts, dtype=torch.float32), torch.tensor(y, dtype=torch.int64)
+
+
+def train_example(path: Path, seed: int = 7, steps: int = 150) -> None:
+    """Entrena l'MLP d'exemple. S'atura aviat a propòsit perquè hi hagi marge de millora."""
+    rng = np.random.default_rng(seed)
+    data = {"train": moons(400, 0.2, rng), "val": moons(200, 0.2, rng), "test": moons(200, 0.2, rng)}
+    sizes = [2, 8, 8, 1]
+    gen = torch.Generator().manual_seed(seed)
+    state: State = {}
+    for i in range(1, len(sizes)):
+        a, b = sizes[i - 1], sizes[i]
+        state[f"capa{i}.weight"] = torch.randn(b, a, generator=gen) / a**0.5
+        state[f"capa{i}.bias"] = torch.zeros(b)
+    blob = {"format": FORMAT, "sizes": sizes, "activation": "tanh", "state": state, "data": data,
+            "note": f"MLP d'exemple entrenat {steps} passos amb dades sintètiques (dues llunes, llavor {seed})."}
+    model = MLP2D(blob)
+    for p in state.values():
+        p.requires_grad_(True)
+    opt = torch.optim.SGD(list(state.values()), lr=0.1)
+    x, y = data["train"]
+    for _ in range(steps):
+        opt.zero_grad()
+        nn.functional.binary_cross_entropy(model._forward(state, x), y.float()).backward()
+        opt.step()
+    blob["state"] = {k: v.detach().clone() for k, v in state.items()}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    torch.save(blob, path)

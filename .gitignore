@@ -1,0 +1,15 @@
+node_modules/
+dist/
+__pycache__/
+.venv/
+.pytest_cache/
+/data/
+.env
+
+# Claus dels proveïdors
+.secrets
+.secrets.*
+!.secrets.example
+
+.impeccable/review/
+/llm.json

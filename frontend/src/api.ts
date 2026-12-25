@@ -1,0 +1,69 @@
+export type Author = 'llm' | 'manual'
+export interface Change {
+  param: string; index: number[]; before: number; after: number
+  author: Author; proposed: number | null; reason: string
+}
+export interface DraftChange extends Change { on: boolean }
+export interface Result { split: Split; total: number; correct: number; pred: number[]; grid: number[][] }
+export type Split = 'val' | 'test'
+export interface Proposal {
+  id: string; provider: string; model: string; url: string; goal: string; summary: string; sent: string; created: string
+}
+export interface Version {
+  id: string; name: string; parent: string | null; created: string | null; changes: Change[]
+  provenance?: Proposal[]; evaluation: Record<Split, Result>
+}
+export interface Layer {
+  id: string; name: string; type: string; inputs: number; outputs: number
+  activation: string; params: number; weight: string; bias: string
+}
+export interface Model {
+  name: string; sha256: string; bounds: [number, number, number, number]
+  structure: { inputs: string[]; layers: Layer[]; params: number; note: string }
+  points: Record<Split, { x: [number, number][]; y: number[] }>
+  versions: Version[]; metrics: { id: string; label: string }[]
+}
+export interface Provider {
+  id: string; label: string; local: boolean; host: string; error: string | null
+  models: { id: string; name: string; price: Price | null }[]
+}
+export interface Price { input: number; output: number }
+export interface AutoRound {
+  n: number; error: string | null; changes: Change[]; evaluation: string | null; val: Result | null; score: number | null; proposal: Proposal
+}
+export interface Run {
+  id: string; base: string; status: 'running' | 'done'; reason: string | null; message: string; metric: string; target: number
+  limits: { rounds: number; seconds: number | null; usd: number | null }; model: string; provider: string; chain: string[]
+  total: number; best: number | null; score: number; tokens: Price; cost: number | null; elapsed: number; rounds: AutoRound[]
+}
+export interface Preview { id: string; local: boolean; url: string; request: unknown }
+export interface Slice { shape: [number, number]; row: number; col: number; window: number; max: number; values: number[][] }
+interface Job<T> { id: string; status: 'running' | 'done' | 'failed' | 'cancelled'; progress: number; result: T; error: string | null }
+
+export async function call<T>(path: string, body?: unknown, method = body === undefined ? 'GET' : 'POST'): Promise<T> {
+  let r: Response
+  try {
+    r = await fetch('/api' + path, {
+      method, headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    })
+  } catch {
+    throw new Error('No hi ha connexió amb el backend. Comprova que estigui en marxa i torna-ho a provar.')
+  }
+  const data = await r.json().catch(() => null)
+  if (!r.ok) throw new Error(data?.error ?? `El backend ha respost amb l'error ${r.status}. Comprova que estigui en marxa.`)
+  return data as T
+}
+
+/** Engega una feina i l'espera. Retorna null si es cancel·la. */
+export async function run<T>(path: string, body: unknown, onStart: (id: string) => void, onProgress?: (p: number) => void): Promise<T | null> {
+  let job = await call<Job<T>>(path, body, 'POST')
+  onStart(job.id)
+  while (job.status === 'running') {
+    await new Promise(r => setTimeout(r, 150))
+    job = await call<Job<T>>(`/jobs/${job.id}`)
+    onProgress?.(job.progress)
+  }
+  if (job.status === 'failed') throw new Error(job.error ?? 'La feina ha fallat.')
+  return job.status === 'done' ? job.result : null
+}

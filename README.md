@@ -1,0 +1,64 @@
+# WeightSpace Lab
+
+Explora els pesos d'un model, modifica'ls a mà o amb un LLM i mesura què millora i què empitjora. Cada edició és una versió reversible i l'original no es toca mai.
+
+Aquesta primera versió treballa amb un MLP de classificació 2D.
+
+## Engegar-lo
+
+Cal Python 3.11 o posterior. A PowerShell, des d'aquesta carpeta:
+
+```powershell
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+pip install -r backend/requirements.txt
+cd backend
+python -m uvicorn --factory weightspace.app:create_app --port 8000
+```
+
+Obre http://localhost:8000. La primera vegada, l'aplicació t'ofereix entrenar l'MLP d'exemple.
+
+El backend serveix la interfície de `frontend/dist`. Si no hi és, genera-la amb `npm ci` i `npm run build` dins de `frontend` (cal Node 20.19 o posterior).
+
+## Connectar un LLM
+
+Les claus van al fitxer `.secrets`, a l'arrel del projecte. Git l'ignora i no arriba mai al navegador. Crea'l a partir de l'exemple i omple-hi les que facis servir:
+
+```powershell
+Copy-Item .secrets.example .secrets
+notepad .secrets
+```
+
+Una variable d'entorn amb el mateix nom té preferència sobre el fitxer. El fitxer és text sense xifrar: no el comparteixis.
+
+**Claude.** Escriu la clau a `ANTHROPIC_API_KEY`.
+
+Els models de la llista són els que l'API ofereix a la teva clau.
+
+**Ollama.** Si està en marxa a `localhost:11434`, els models descarregats surten sols.
+
+**Altres servidors compatibles amb l'API d'OpenAI.** Copia `llm.example.json` a `llm.json`, edita'l i reinicia el backend. `key_env` és el nom de la clau dins de `.secrets`, no la clau.
+
+Amb un proveïdor extern, l'aplicació ensenya la petició completa i no l'envia fins que ho confirmes (en mode automàtic, confirmes la primera i el límit de peticions). L'LLM rep els pesos i dades de validació, mai les de prova.
+
+## Iterar amb l'LLM
+
+- **Ronda a ronda.** Quan el pegat està avaluat, la petició següent explica a l'LLM què ha arreglat i què ha espatllat. Cada ronda avaluada queda en una llista i es pot recuperar.
+- **Automàtic.** Defineixes una fita, per exemple un 90 % de precisió de validació, i l'aplicació proposa i avalua sola. S'atura a la fita, al màxim de rondes (fins a 50), al límit de temps o de cost si n'hi poses, després de 5 rondes sense millorar o de 2 propostes no vàlides seguides, o quan prems «Atura». El millor pegat queda en esborrany: desar-lo és cosa teva.
+
+El cost és una estimació a partir dels tokens que informa l'API i dels preus del formulari. Amb Claude, l'aplicació retalla la resposta màxima perquè una ronda no superi el que queda. Amb altres proveïdors només ho pot comprovar entre rondes i l'última pot passar-se. Una petició interrompuda es pot cobrar sense sortir al càlcul. Per tenir un topall segur, posa també un límit de despesa al compte del proveïdor.
+
+La iteració viu a la memòria del backend: continua si tanques la pàgina, però no si l'atures.
+
+## Desenvolupament
+
+```powershell
+cd backend; python -m pytest            # tests
+cd frontend; npm ci; npm run dev        # interfície amb recàrrega, amb el backend al port 8000
+```
+
+- `backend/weightspace/store.py`: nucli comú (pegats i versions).
+- `backend/weightspace/adapters.py`: el que és propi de cada família de models. L'autoencoder FDD hi serà un altre adaptador.
+- `backend/weightspace/llm.py`: connexió amb els LLM.
+- `backend/weightspace/rounds.py`: rondes i iteració automàtica.
+- `data/`: models i versions. No es puja a Git.

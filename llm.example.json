@@ -1,0 +1,5 @@
+[
+  {"id": "claude", "label": "Claude (API d'Anthropic)", "kind": "claude", "base_url": "https://api.anthropic.com/v1", "key_env": "ANTHROPIC_API_KEY"},
+  {"id": "ollama", "label": "Ollama", "kind": "openai", "base_url": "http://localhost:11434/v1"},
+  {"id": "altre", "label": "El meu servidor", "kind": "openai", "base_url": "https://exemple.com/v1", "key_env": "EL_MEU_SERVIDOR_KEY"}
+]

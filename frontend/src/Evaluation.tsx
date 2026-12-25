@@ -1,0 +1,120 @@
+import { ArrowDown, ArrowUp, TriangleAlert } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import type { Model, Result, Split, Version } from './api'
+import { compare, de, plural, signed } from './model'
+
+interface Props {
+  model: Model; title: string; now: Partial<Record<Split, Result>>; ref_: Version | null
+  options: Version[]; choice: string; auto: string | null; onChoice: (id: string) => void; stale: boolean; pending: boolean
+}
+const SPLITS: Record<Split, string> = { val: 'Validació', test: 'Prova' }
+
+export default function Evaluation({ model, title, now, ref_, options, choice, auto, onChoice, stale, pending }: Props) {
+  const [want, setSplit] = useState<Split>('val')
+  const split: Split = now[want] ? want : 'val'
+  const r = now[split]!, y = model.points[split].y
+  const refR = ref_?.evaluation[split]
+  const d = useMemo(() => refR ? compare(r, refR, y) : null, [r, refR, y])
+  return (
+    <aside className="evaluation" aria-label="Avaluació">
+      <div className="eval-head">
+        <h2>Avaluació {title === 'el pegat' ? 'del pegat' : de(title)}</h2>
+        {options.length > 0 && <label>Compara amb
+          <select value={choice} onChange={e => onChoice(e.target.value)}>
+            <option value="auto">{auto ? `Versió de partida (${auto})` : 'Cap versió'}</option>
+            {options.map(v => <option key={v.id} value={v.id}>{v.name}</option>)}
+          </select></label>}
+      </div>
+      {stale && <p className="warn" role="status"><TriangleAlert size={16} aria-hidden />Resultat desfasat: el pegat ha canviat des d'aquesta avaluació.</p>}
+      {pending && <p className="note">El pegat encara no s'ha avaluat. Aquest resultat és {de(title)}.</p>}
+      <div className="segmented" role="group" aria-label="Conjunt de dades">
+        {(['val', 'test'] as Split[]).map(s => <button key={s} aria-pressed={split === s} disabled={!now[s]} onClick={() => setSplit(s)}>{SPLITS[s]}</button>)}
+      </div>
+      <Plot model={model} split={split} now={r} before={refR} fixed={d?.fixed ?? []} broken={d?.broken ?? []} />
+      <ul className="legend plot-legend">
+        <li><svg width="12" height="12" aria-hidden><circle cx="6" cy="6" r="4" className="p1" /></svg>Classe 1</li>
+        <li><svg width="12" height="12" aria-hidden><rect x="2" y="2" width="8" height="8" className="p0" /></svg>Classe 0</li>
+        <li><svg width="22" height="8" aria-hidden><path d="M0 4H22" className="line" /></svg>Frontera</li>
+        <li><svg width="14" height="14" aria-hidden><circle cx="7" cy="7" r="4" className="miss" /></svg>Mal classificat</li>
+        {refR && <li><svg width="22" height="8" aria-hidden><path d="M0 4H22" className="line old" /></svg>{ref_!.name}</li>}
+        {d && <li><svg width="14" height="14" aria-hidden><path d="M7 2l5.5 10h-11z" className="mark fixed" /></svg>Arreglat</li>}
+        {d && <li><svg width="14" height="14" aria-hidden><path d="M7 12l5.5-10h-11z" className="mark broken" /></svg>Espatllat</li>}
+      </ul>
+      <p className="score"><strong>{r.correct}</strong> encerts de {r.total}{refR && <span> ({signed(r.correct - refR.correct)} respecte {de(ref_!.name)})</span>}</p>
+      {d && (
+        <ul className="effects">
+          <li className="good"><ArrowUp size={16} aria-hidden />{plural(d.fixed.length, 'punt arreglat', 'punts arreglats')}</li>
+          <li className="bad"><ArrowDown size={16} aria-hidden />{plural(d.broken.length, 'punt espatllat', 'punts espatllats')}</li>
+        </ul>
+      )}
+      {d && !d.fixed.length && <p className="note">No hi ha cap punt arreglat{d.broken.length ? ', només regressions' : '. La classificació és la mateixa'}.</p>}
+      <table className="summary">
+        <thead><tr><th scope="col">Conjunt</th><th scope="col" className="num">{ref_ ? ref_.name : 'Encerts'}</th>{ref_ && <><th scope="col" className="num">Ara</th><th scope="col" className="num">Dif.</th></>}</tr></thead>
+        <tbody>
+          {(['val', 'test'] as Split[]).map(s => {
+            const n = now[s], b = ref_?.evaluation[s]
+            return <tr key={s}><th scope="row">{SPLITS[s]}</th>
+              {ref_ && <td className="num">{b!.correct}</td>}
+              {n ? <td className="num">{n.correct}</td> : <td className="num" colSpan={2}>en desar</td>}
+              {ref_ && n && <td className="num">{signed(n.correct - b!.correct)}</td>}</tr>
+          })}
+        </tbody>
+      </table>
+      <p className="muted small">L'LLM pot veure la validació, però mai la prova.</p>
+    </aside>
+  )
+}
+
+const W = 340
+
+function Plot({ model, split, now, before, fixed, broken }: { model: Model; split: Split; now: Result; before?: Result; fixed: number[]; broken: number[] }) {
+  const canvas = useRef<HTMLCanvasElement>(null)
+  const [x0, y0, x1, y1] = model.bounds
+  const H = Math.round(W * (y1 - y0) / (x1 - x0))
+  const n = now.grid.length
+  const line = useMemo(() => contour(now.grid, W, H), [now, H])
+  const old = useMemo(() => before && contour(before.grid, W, H), [before, H])
+  useEffect(() => {
+    const c = canvas.current!, ctx = c.getContext('2d')!, css = getComputedStyle(document.documentElement)
+    c.width = c.height = n
+    for (const [i, row] of now.grid.entries()) for (const [j, p] of row.entries()) {
+      ctx.globalAlpha = 0.04 + 0.42 * Math.abs(p - 0.5)
+      ctx.fillStyle = css.getPropertyValue(p >= 0.5 ? '--c1' : '--c0')
+      ctx.fillRect(j, n - 1 - i, 1, 1)
+    }
+    return () => ctx.clearRect(0, 0, n, n)
+  }, [now, n])
+  const { x, y } = model.points[split]
+  const X = (v: number) => (v - x0) / (x1 - x0) * W, Y = (v: number) => H - (v - y0) / (y1 - y0) * H
+  return (
+    <div className="plot" style={{ aspectRatio: `${W} / ${H}` }}>
+      <canvas ref={canvas} aria-hidden />
+      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Frontera de decisió. ${now.correct} encerts de ${now.total}${before ? `, ${fixed.length} punts arreglats i ${broken.length} espatllats` : ''}.`}>
+        {x.map(([a, b], i) => {
+          const wrong = now.pred[i] !== y[i], cls = `p${y[i]}${wrong ? ' wrong' : ''}`
+          return y[i] ? <circle key={i} cx={X(a)} cy={Y(b)} r="2.6" className={cls} /> : <rect key={i} x={X(a) - 2.4} y={Y(b) - 2.4} width="4.8" height="4.8" className={cls} />
+        })}
+        {old && <path d={old} className="line old" />}
+        <path d={line} className="line" />
+        {fixed.map(i => <path key={i} d={`M${X(x[i][0])} ${Y(x[i][1]) - 8}l7 13h-14z`} className="mark fixed" />)}
+        {broken.map(i => <path key={i} d={`M${X(x[i][0])} ${Y(x[i][1]) + 8}l7 -13h-14z`} className="mark broken" />)}
+      </svg>
+    </div>
+  )
+}
+
+/** Corba P = 0,5 amb marching squares. */
+function contour(g: number[][], w: number, h: number) {
+  const n = g.length, out: string[] = []
+  const px = (j: number) => j / (n - 1) * w, py = (i: number) => h - i / (n - 1) * h
+  for (let i = 0; i < n - 1; i++) for (let j = 0; j < n - 1; j++) {
+    const a = g[i][j] - 0.5, b = g[i][j + 1] - 0.5, c = g[i + 1][j + 1] - 0.5, d = g[i + 1][j] - 0.5
+    const p: string[] = []
+    if (a >= 0 !== b >= 0) p.push(`${px(j + a / (a - b)).toFixed(1)} ${py(i).toFixed(1)}`)
+    if (b >= 0 !== c >= 0) p.push(`${px(j + 1).toFixed(1)} ${py(i + b / (b - c)).toFixed(1)}`)
+    if (c >= 0 !== d >= 0) p.push(`${px(j + d / (d - c)).toFixed(1)} ${py(i + 1).toFixed(1)}`)
+    if (d >= 0 !== a >= 0) p.push(`${px(j).toFixed(1)} ${py(i + a / (a - d)).toFixed(1)}`)
+    for (let k = 0; k + 1 < p.length; k += 2) out.push(`M${p[k]}L${p[k + 1]}`)
+  }
+  return out.join('')
+}

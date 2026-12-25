@@ -1,0 +1,207 @@
+import json
+import time
+
+import httpx
+import pytest
+import torch
+from fastapi.testclient import TestClient
+
+from weightspace.app import create_app
+from weightspace.llm import DEFAULTS, LLM, is_local
+
+CHANGE = {"param": "capa1.weight", "index": [0, 1], "after": 1.5, "author": "manual"}
+
+
+class FakeLLM:
+    def __init__(self):
+        self.requests, self.reply, self.stop, self.status = [], None, "end_turn", 200
+
+    def __call__(self, r: httpx.Request) -> httpx.Response:
+        self.requests.append(r)
+        if r.url.path.endswith("/models"):
+            return httpx.Response(200, json={"data": [{"id": "m", "display_name": "Model M"}]})
+        if self.status != 200:
+            return httpx.Response(self.status, json={"error": {"message": "ai"}})
+        text = json.dumps(self.reply) if not isinstance(self.reply, str) else self.reply
+        if r.url.path.endswith("/messages"):
+            return httpx.Response(200, json={"stop_reason": self.stop, "content": [
+                {"type": "thinking", "thinking": "..."}, {"type": "text", "text": text}]})
+        return httpx.Response(200, json={"choices": [{"message": {"content": text}}]})
+
+
+@pytest.fixture
+def fake():
+    return FakeLLM()
+
+
+@pytest.fixture
+def make(tmp_path, fake, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "clau-de-prova")
+    return lambda: TestClient(create_app(tmp_path, LLM(DEFAULTS, httpx.MockTransport(fake))))
+
+
+@pytest.fixture
+def api(make):
+    c = make()
+    assert c.get("/api/models").json() == []
+    assert c.post("/api/models/example").json() == {"name": "mlp-2d"}
+    return c
+
+
+def wait(c, r):
+    assert r.status_code == 200, r.text
+    j = r.json()
+    for _ in range(500):
+        if j["status"] != "running":
+            return j
+        time.sleep(0.01)
+        j = c.get(f"/api/jobs/{j['id']}").json()
+    raise AssertionError("la feina no acaba")
+
+
+def evaluate(c, base="original", changes=(CHANGE,)):
+    return wait(c, c.post("/api/models/mlp-2d/evaluate", json={"base": base, "changes": list(changes)}))
+
+
+def propose(c, provider="claude"):
+    p = c.post("/api/models/mlp-2d/preview", json={"provider": provider, "model": "m", "base": "original", "goal": "Millora"})
+    assert p.status_code == 200, p.text
+    return p.json(), wait(c, c.post(f"/api/previews/{p.json()['id']}/send"))
+
+
+def test_original_te_marge_i_no_es_toca(api, tmp_path):
+    m = api.get("/api/models/mlp-2d").json()
+    val = m["versions"][0]["evaluation"]["val"]
+    assert 0.6 < val["correct"] / val["total"] < 0.97
+    before = (tmp_path / "models/mlp-2d.pt").read_bytes()
+    e = evaluate(api)
+    api.post("/api/models/mlp-2d/versions", json={"evaluation": e["result"]["evaluation"]})
+    assert (tmp_path / "models/mlp-2d.pt").read_bytes() == before
+
+
+def test_desar_encadenar_i_reproduir(api, make, tmp_path):
+    e = evaluate(api)
+    v1 = api.post("/api/models/mlp-2d/versions", json={"evaluation": e["result"]["evaluation"], "name": "Prova"}).json()
+    assert v1["id"] == "v1" and v1["evaluation"]["val"] == e["result"]["val"]
+    assert v1["changes"][0]["before"] != 1.5 and "test" in v1["evaluation"]
+    e2 = evaluate(api, "v1", [{**CHANGE, "param": "capa3.bias", "index": [0], "after": -0.5}])
+    assert api.post("/api/models/mlp-2d/versions", json={"evaluation": e2["result"]["evaluation"]}).json()["parent"] == "v1"
+    again = make()
+    assert [v["id"] for v in again.get("/api/models/mlp-2d").json()["versions"]] == ["original", "v1", "v2"]
+    f = tmp_path / "x.pt"
+    f.write_bytes(again.get("/api/models/mlp-2d/versions/v2/export").content)
+    s = torch.load(f, weights_only=True)
+    assert s["capa1.weight"][0, 1] == 1.5 and s["capa3.bias"][0] == -0.5
+
+
+def test_una_avaluacio_nomes_es_desa_un_cop(api):
+    eid = evaluate(api)["result"]["evaluation"]
+    assert api.post("/api/models/mlp-2d/versions", json={"evaluation": eid}).status_code == 200
+    assert api.post("/api/models/mlp-2d/versions", json={"evaluation": eid}).status_code == 409
+
+
+@pytest.mark.parametrize("bad", [{"param": "res"}, {"index": [0]}, {"index": [-1, 0]}, {"index": [8, 0]}, {"after": 101}])
+def test_canvis_no_valids(api, bad):
+    r = api.post("/api/models/mlp-2d/evaluate", json={"base": "original", "changes": [{**CHANGE, **bad}]})
+    assert r.status_code == 422 and r.json()["error"]
+
+
+def test_cancellar(api, monkeypatch):
+    from weightspace.adapters import MLP2D
+
+    def slow(self, state, split):
+        for i in range(500):
+            time.sleep(0.01)
+            yield i / 500
+        return {}
+
+    api.get("/api/models/mlp-2d")
+    monkeypatch.setattr(MLP2D, "evaluate", slow)
+    j = api.post("/api/models/mlp-2d/evaluate", json={"base": "original", "changes": [CHANGE]}).json()
+    assert api.post(f"/api/jobs/{j['id']}/cancel").json()["status"] == "cancelled"
+    time.sleep(0.1)
+    assert api.get(f"/api/jobs/{j['id']}").json()["status"] == "cancelled"
+
+
+GOOD = {"summary": "s", "changes": [{"param": "capa1.bias", "index": [2], "value": 0.7, "reason": "r"}]}
+
+
+@pytest.mark.parametrize("provider", ["claude", "ollama"])
+def test_proposta_envia_exactament_el_que_es_mostra(api, fake, provider):
+    fake.reply = GOOD
+    pre, j = propose(api, provider)
+    assert j["status"] == "done" and j["result"]["changes"][0]["after"] == 0.7
+    assert json.loads(fake.requests[-1].content) == pre["request"]
+    assert pre["local"] is (provider == "ollama")
+    r = fake.requests[-1]
+    if provider == "claude":
+        assert str(r.url) == "https://api.anthropic.com/v1/messages"
+        assert r.headers["authorization"] == "Bearer clau-de-prova"
+        assert r.headers["anthropic-version"] == "2026-10-21"
+        assert "output_config" in pre["request"]
+    else:
+        assert "authorization" not in r.headers
+
+
+def test_l_origen_sobreviu_a_un_reinici(api, make, fake):
+    fake.reply = GOOD
+    _, j = propose(api)
+    again = make()
+    eid = evaluate(again)["result"]["evaluation"]
+    v = again.post("/api/models/mlp-2d/versions", json={"evaluation": eid, "proposals": [j["result"]["id"], "../x"]}).json()
+    assert [p["model"] for p in v["provenance"]] == ["m"] and v["provenance"][0]["sent"]
+
+
+def test_l_llm_no_veu_la_prova(api):
+    m = api.get("/api/models/mlp-2d").json()
+    pre = api.post("/api/models/mlp-2d/preview", json={"provider": "claude", "model": "m", "base": "original", "goal": "g"}).json()
+    text = json.dumps(pre["request"])
+    shown = lambda s: sum(f"({x:.3f}, {y:.3f}," in text for x, y in m["points"][s]["x"])
+    assert shown("val") > 0 and shown("test") == 0
+
+
+@pytest.mark.parametrize("reply", ["no és json", {"changes": []}, [], {"changes": ["x"]},
+                                   {"changes": [{"param": "capa9.weight", "index": [0, 0], "value": 1}]},
+                                   {"changes": [{"param": "capa1.bias", "index": [0], "value": None}]},
+                                   {"changes": GOOD["changes"] * 2}])
+def test_proposta_no_valida(api, fake, reply):
+    fake.reply = reply
+    _, j = propose(api)
+    assert j["status"] == "failed" and j["error"] and j["result"] is None
+
+
+def test_claude_tallat_i_errors(api, fake):
+    fake.reply, fake.stop = GOOD, "max_tokens"
+    assert "max_tokens" in propose(api)[1]["error"]
+    fake.status = 401
+    assert "ANTHROPIC_API_KEY" in propose(api)[1]["error"]
+
+
+def test_sense_clau_no_es_fa_cap_peticio(api, fake, monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY")
+    claude, ollama = api.get("/api/llm").json()
+    assert "ANTHROPIC_API_KEY" in claude["error"] and ollama["models"] == [{"id": "m", "name": "Model M", "price": None}]
+    assert all("anthropic" not in r.url.host for r in fake.requests)
+
+
+def test_local_i_host(api):
+    assert is_local("http://127.0.0.1:1/v1") and not is_local("http://localhost.example.com/v1")
+    assert api.get("/api/models", headers={"host": "evil.example"}).status_code == 400
+
+
+def test_claus_de_secrets(tmp_path, fake, monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    f = tmp_path / ".secrets"
+    c = TestClient(create_app(tmp_path, LLM(DEFAULTS, httpx.MockTransport(fake), f)))
+    assert ".secrets" in c.get("/api/llm").json()[0]["error"]
+    f.write_text("# comentari\n\nANTHROPIC_API_KEY=\n", "utf-8")
+    assert c.get("/api/llm").json()[0]["error"]
+    # Amb BOM, com el pot desar el Bloc de notes, i sense reiniciar.
+    f.write_text('ANTHROPIC_API_KEY = "del=fitxer"\n', "utf-8-sig")
+    r = c.get("/api/llm")
+    assert r.json()[0]["error"] is None and "del=fitxer" not in r.text
+    auth = lambda: next(r.headers["authorization"] for r in reversed(fake.requests) if "anthropic" in r.url.host)
+    assert auth() == "Bearer del=fitxer"
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "de-l-entorn")
+    c.get("/api/llm")
+    assert auth() == "Bearer de-l-entorn"
