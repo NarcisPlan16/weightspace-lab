@@ -18,15 +18,15 @@ export default function Evaluation({ model, title, now, ref_, options, choice, a
   return (
     <aside className="evaluation" aria-label="Avaluació">
       <div className="eval-head">
-        <h2>Avaluació {title === 'el pegat' ? 'del pegat' : de(title)}</h2>
+        <h2>Avaluació {de(title)}</h2>
         {options.length > 0 && <label>Compara amb
           <select value={choice} onChange={e => onChoice(e.target.value)}>
             <option value="auto">{auto ? `Versió de partida (${auto})` : 'Cap versió'}</option>
             {options.map(v => <option key={v.id} value={v.id}>{v.name}</option>)}
           </select></label>}
       </div>
-      {stale && <p className="warn" role="status"><TriangleAlert size={16} aria-hidden />Resultat desfasat: el pegat ha canviat des d'aquesta avaluació.</p>}
-      {pending && <p className="note">El pegat encara no s'ha avaluat. Aquest resultat és {de(title)}.</p>}
+      {stale && <p className="warn" role="status"><TriangleAlert size={16} aria-hidden />Resultat desfasat: la millora ha canviat des d'aquesta avaluació.</p>}
+      {pending && <p className="note">La millora encara no s'ha avaluat. Aquest resultat és {de(title)}.</p>}
       <div className="segmented" role="group" aria-label="Conjunt de dades">
         {(['val', 'test'] as Split[]).map(s => <button key={s} aria-pressed={split === s} disabled={!now[s]} onClick={() => setSplit(s)}>{SPLITS[s]}</button>)}
       </div>

@@ -164,13 +164,13 @@ function Explorer({ active, model, names, hello, onModel, onCreated, onVersion }
     setJob({ base, id: '', progress: 0 })
     try {
       const r = await run<{ evaluation: string; val: Result }>(`/models/${model.name}/evaluate`,
-        { base, changes: changes.filter(c => c.on).map(({ on: _, before: __, ...c }) => c) },
+        { base, changes: changes.filter(c => c.on).map(({ on: _, before: __, ...c }) => c), proposal: chain.at(-1) ?? null },
         id => setJob({ base, id, progress: 0 }), progress => setJob(j => j && { ...j, progress }))
       if (r) { update(base, d => addRound(
         // Si mentrestant s'ha recuperat una ronda ja avaluada, no se'n trepitja el resultat.
         d.evaluation && signature(d) !== sig && d.evaluation.sig === signature(d) ? d : { ...d, evaluation: { id: r.evaluation, sig, val: r.val } },
-        makeRound(changes, chain, r.evaluation, r.val, version.evaluation.val, model.points.val.y, false))); setNotice({ text: `Pegat avaluat: ${r.val.correct} encerts de ${r.val.total}.` }) }
-      else setNotice({ text: 'Avaluació cancel·lada. El pegat es conserva.' })
+        makeRound(changes, chain, r.evaluation, r.val, version.evaluation.val, model.points.val.y, false))); setNotice({ text: `Millora avaluada: ${r.val.correct} encerts de ${r.val.total}.` }) }
+      else setNotice({ text: 'Avaluació cancel·lada. La millora es conserva.' })
     } catch (e) { setError((e as Error).message) }
     setJob(null)
   }
@@ -215,7 +215,7 @@ function Explorer({ active, model, names, hello, onModel, onCreated, onVersion }
   const discard = () => {
     const base = sel, old = draft
     update(base, () => EMPTY); setError('')
-    setNotice({ text: 'Pegat descartat.', undo: () => { update(base, () => old); setNotice(null) } })
+    setNotice({ text: 'Millora descartada.', undo: () => { update(base, () => old); setNotice(null) } })
   }
   const tabKeys = (e: KeyboardEvent) => {
     const d = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0
@@ -257,7 +257,7 @@ function Explorer({ active, model, names, hello, onModel, onCreated, onVersion }
                 <span className="vname">{v.name}</span>
                 <span className="vmeta">{parent ? `${plural(v.changes.length, 'canvi', 'canvis')} sobre ${parent.name}` : 'No es modifica mai'}</span>
                 <span className="vscore">{v.evaluation.val.correct}/{v.evaluation.val.total}{delta !== undefined && <> ({delta > 0 ? '+' : delta < 0 ? '−' : ''}{Math.abs(delta)})</>}</span>
-                {!!drafts[v.id]?.changes.length && <span className="vdraft">Pegat en esborrany</span>}
+                {!!drafts[v.id]?.changes.length && <span className="vdraft">Millora en esborrany</span>}
               </button></li>
             })}
           </ul>
@@ -279,7 +279,7 @@ function Explorer({ active, model, names, hello, onModel, onCreated, onVersion }
               model={model} base={sel} baseName={version.name} draft={draft} fresh={!!ev && !stale && on > 0} run={auto}
               onRun={r => void follow(r)} onError={setError}
               onRecover={r => { update(sel, d => recover(d, r)); setError(''); setNotice({ text: r.evaluation ? 'Ronda recuperada.' : 'Ronda recuperada. Torna-la a avaluar per desar-la.' }) }}
-              onProposal={(b, p) => { update(b, d => mergeProposal(d, p)); setNotice({ text: `${plural(p.changes.length, 'canvi proposat', 'canvis proposats')}. Revisa'ls i avalua el pegat.` }) }}
+              onProposal={(b, p) => { update(b, d => mergeProposal(d, p)); setNotice({ text: `${plural(p.changes.length, 'canvi proposat', 'canvis proposats')}. Revisa'ls i avalua la millora.` }) }}
               onToggle={(ks, v) => { setNotice(null); update(sel, d => ({ ...d, changes: d.changes.map(c => ks.includes(key(c)) ? { ...c, on: v } : c) })) }}
               onRemove={k => { setNotice(null); update(sel, d => ({ ...d, changes: d.changes.filter(c => key(c) !== k) })) }} />
             {model.origin && <OriginPanel name={model.name} o={model.origin} />}
@@ -322,7 +322,7 @@ function Explorer({ active, model, names, hello, onModel, onCreated, onVersion }
       {design && sketch.trained && sketch.reference
         ? <Evaluation model={model} title="la proposta" now={{ val: sketch.trained.val }} ref_={{ name: 'la referència', evaluation: { val: sketch.reference.val } }}
             options={[]} choice="auto" auto={null} onChoice={() => {}} stale={false} pending={false} />
-        : <Evaluation model={model} title={ev ? 'el pegat' : version.name} now={ev ? { val: ev.val } : version.evaluation} ref_={ref}
+        : <Evaluation model={model} title={ev ? 'la millora' : version.name} now={ev ? { val: ev.val } : version.evaluation} ref_={ref}
         options={options} choice={choice} auto={model.versions.find(v => v.id === autoId)?.name ?? null}
         onChoice={setChoice} stale={stale} pending={!ev && draft.changes.length > 0} />}
     </div>

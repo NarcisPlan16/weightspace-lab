@@ -33,6 +33,8 @@ class FakeLLM:
         self.sent.append(json.loads(r.content))
         time.sleep(self.delay)
         reply = self.replies[min(len(self.sent), len(self.replies)) - 1]
+        if callable(reply):  # Una resposta diferent a cada petició.
+            reply = reply(len(self.sent))
         if reply == "tallada":
             return sse(json.dumps(patch(0.0)), usage=self.usage, cut=True)
         if isinstance(reply, int):
@@ -142,6 +144,12 @@ def test_els_pesos_s_envien_sense_soroll(api):
     assert "00000" not in text and "99999" not in text
 
 
+def test_la_peticio_parla_de_millora(api):
+    e = evaluate(api, manual(0.1))
+    r = json.dumps(ask(api, evaluation=e["evaluation"]).json()["request"], ensure_ascii=False).lower()
+    assert "millora" in r and "pegat" not in r
+
+
 # Iteració automàtica
 
 def test_arriba_a_la_fita_i_s_atura(api, fake):
@@ -170,7 +178,7 @@ def test_parteix_del_millor_i_explica_l_ultim_intent(api, fake):
 
 def test_sense_millora_nomes_s_atura_si_es_demana(api, fake):
     _, bad, _, _ = values(api)
-    fake.replies = [patch(bad)]
+    fake.replies = [lambda n: patch(bad + n / 1000)]
     run = finish(api, go(api, auto(api, limits={"rounds": 60})))
     assert run["reason"] == "rounds" and len(run["rounds"]) == 60 and run["best"] is None
     run = finish(api, go(api, auto(api, limits={"stalled": 3})))
@@ -180,17 +188,77 @@ def test_sense_millora_nomes_s_atura_si_es_demana(api, fake):
 def test_cal_un_limit_de_rondes_temps_o_cost(api, fake):
     r = auto(api, limits={"rounds": None, "stalled": 5})
     assert r.status_code == 422 and "límit" in r.json()["error"]
-    fake.delay = 0.05
+    fake.delay, fake.replies = 0.05, [lambda n: patch(n / 1000)]
     assert finish(api, go(api, auto(api, limits={"rounds": None, "seconds": 0.5})))["reason"] == "time"
 
 
-def test_el_millor_pegat_no_caduca_en_una_execucio_llarga(api, fake):
+def test_la_millor_ronda_no_caduca_en_una_execucio_llarga(api, fake):
     good, bad, *_ = values(api)
-    fake.replies = [patch(good), patch(bad)]
+    fake.replies = [patch(good), lambda n: patch(bad + n / 1000)]
     run = finish(api, go(api, auto(api, limits={"rounds": 120})))
     assert run["best"] == 1 and len(run["rounds"]) == 120
     r = api.post(f"{M}/versions", json={"evaluation": run["rounds"][0]["evaluation"]})
     assert r.status_code == 200, r.text
+
+
+# Canvis ja provats
+
+def outcome(c, r):
+    j = c.post(f"/api/previews/{r.json()['id']}/send").json()
+    while j["status"] == "running":
+        time.sleep(0.01)
+        j = c.get(f"/api/jobs/{j['id']}").json()
+    return j
+
+
+def test_l_historial_diu_els_canvis(api):
+    e = evaluate(api, manual(0.25))
+    assert "canvis: capa3.bias[0] = 0.25" in ask(api, history=[e["evaluation"]]).json()["request"]["messages"][0]["content"]
+
+
+def test_una_millora_repetida_no_es_valida(api, fake):
+    fake.replies = [patch(0.1), patch(0.10001), patch(0.2)]
+    run = finish(api, go(api, auto(api, limits={"rounds": 3})))
+    assert [bool(r["error"]) for r in run["rounds"]] == [False, True, False]
+    assert "ja s'han provat" in run["rounds"][1]["error"] and "ja s'han provat" in fake.text(2)
+
+
+def test_no_canviar_res_no_es_valid(api, fake):
+    old = api.get(f"{M}/versions/original/params/capa3.bias").json()["values"][0][0]
+    # L'LLM veu els pesos amb 4 decimals: tornar-los així tampoc no canvia res.
+    fake.replies = [patch(round(old, 4))]
+    run = finish(api, go(api, auto(api, limits={"rounds": 1})))
+    assert "no canvia cap pes" in run["rounds"][0]["error"]
+
+
+def test_ronda_a_ronda_tambe_es_rebutja(api, fake):
+    e = evaluate(api, manual(0.1))
+    fake.replies = [patch(0.1)]
+    j = outcome(api, ask(api, evaluation=e["evaluation"]))
+    assert j["status"] == "failed" and "ja s'han provat" in j["error"] and "No s'ha afegit res" in j["error"]
+
+
+def test_l_automatic_coneix_les_rondes_anteriors(api, fake):
+    e = evaluate(api, manual(0.1))
+    fake.replies = [patch(0.1)]
+    run = finish(api, go(api, auto(api, history=[e["evaluation"]], limits={"rounds": 1})))
+    assert "ja s'han provat" in run["rounds"][0]["error"] and "canvis: capa3.bias[0] = 0.1" in fake.text(0)
+
+
+def test_repetida_amb_canvis_fets_a_ma(api, fake):
+    mine = {"param": "capa1.bias", "index": [1], "value": 0.3, "reason": "r"}
+    e = evaluate(api, manual(0.4, author="manual"), manual(0.3, "capa1.bias", (1,)))
+    fake.replies = [{"summary": "s", "changes": [mine, {**BIAS, "value": 0.9}]}]
+    run = finish(api, go(api, auto(api, evaluation=e["evaluation"], limits={"rounds": 1})))
+    assert "ja s'han provat" in run["rounds"][0]["error"]
+    assert "ja s'han provat" in outcome(api, ask(api, evaluation=e["evaluation"]))["error"]
+
+
+def test_l_historial_talla_les_llistes_llargues(api):
+    e = evaluate(api, *[manual(0.1, "capa2.weight", (i // 8, i % 8)) for i in range(15)])
+    text = ask(api, history=[e["evaluation"]]).json()["request"]["messages"][0]["content"]
+    line = next(x for x in text.splitlines() if "canvis: " in x)
+    assert line.count("capa2.weight") == 12 and line.endswith("i 3 més")
 
 
 # Criteris
@@ -230,7 +298,7 @@ def test_no_s_atura_fins_que_es_compleixen_tots(api, fake):
 
 def test_les_condicions_passen_davant_de_la_metrica_principal(api, fake):
     good, bad, scored, base = values(api)
-    # El pegat bo espatlla algun punt: amb la condició de no espatllar-ne cap, no pot guanyar el punt de partida.
+    # La millora bona espatlla algun punt: amb la condició de no espatllar-ne cap, no pot guanyar el punt de partida.
     fake.replies = [patch(good)]
     run = finish(api, go(api, auto(api, also=[{"metric": "broken", "target": 0}], limits={"rounds": 1})))
     spoils = {s["id"]: s["value"] for s in run["rounds"][0]["scores"]}["broken"]
@@ -257,7 +325,7 @@ def test_tokens_maxims(api, provider, default):
     assert first["max_tokens"] == 9000
 
 
-def test_canvis_per_pegat(api, fake):
+def test_canvis_per_proposta(api, fake):
     many = {"summary": "s", "changes": [{"param": "capa2.weight", "index": [i, j], "value": 0.1, "reason": "r"}
                                         for i in range(8) for j in range(8)] + patch(0.0)["changes"]}
     fake.replies = [many]

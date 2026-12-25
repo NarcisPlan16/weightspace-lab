@@ -2,14 +2,14 @@ import type { AutoRound, Change, DraftChange, Layer, Metric, Model, Proposal, Re
 
 export interface Draft {
   changes: DraftChange[]
-  /** Propostes que han portat fins al pegat actual, per ordre. El contingut és a `library`. */
+  /** Propostes que han portat fins a la millora actual, per ordre. El contingut és a `library`. */
   chain: string[]
   library: Record<string, Proposal>
   rounds: Round[]
   evaluation?: Evaluated
 }
 export interface Evaluated { id: string; sig: string; val: Result }
-/** Un pegat avaluat amb almenys una proposta de l'LLM al darrere. */
+/** Una millora avaluada amb almenys una proposta de l'LLM al darrere. */
 export interface Round {
   sig: string; chain: string[]; changes: DraftChange[]; auto: boolean
   correct: number; total: number; fixed: number; broken: number; evaluation?: Evaluated
@@ -118,7 +118,7 @@ export function compare(now: Result, ref: Result, y: number[]) {
   return { fixed, broken }
 }
 
-/** Afegeix una ronda. Si ja hi havia el mateix pegat, només en refresca l'avaluació. */
+/** Afegeix una ronda. Si ja hi havia la mateixa millora, només en refresca l'avaluació. */
 export function addRound(d: Draft, r: Round): Draft {
   if (!r.chain.length) return d
   const i = d.rounds.findIndex(x => x.sig === r.sig)
@@ -129,7 +129,7 @@ export function makeRound(changes: DraftChange[], chain: string[], id: string, v
   return { sig, chain, changes, auto, correct: val.correct, total: val.total, fixed: fixed.length, broken: broken.length, evaluation: { id, sig, val } }
 }
 
-/** Incorpora les rondes noves d'una iteració automàtica, sense tocar el pegat que hi ha en pantalla. */
+/** Incorpora les rondes noves d'una iteració automàtica, sense tocar la millora que hi ha en pantalla. */
 export function addRun(d: Draft, run: Run, news: AutoRound[], ref: Result, y: number[]): Draft {
   let out = d, chain = [...run.chain, ...run.rounds.filter(r => r.n < (news[0]?.n ?? 0)).map(r => r.proposal.id)]
   for (const r of news) {

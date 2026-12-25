@@ -50,7 +50,7 @@ El símbol és una «W» de cinc nodes i quatre connexions; la tercera, més gru
 Public Sans per a tot, amb xifres tabulars a les taules. La lletra monoespaiada queda per als identificadors de pesos i les dades enviades.
 
 ## Layout
-Tres columnes: model i versions (236 px), treball (flexible) i avaluació (388 px). Per sota de 1240 px l'avaluació passa a sota; per sota de 820 px l'arbre es plega. La barra inferior conté l'estat i les accions del pegat a totes les pestanyes.
+Tres columnes: model i versions (236 px), treball (flexible) i avaluació (388 px). Per sota de 1240 px l'avaluació passa a sota; per sota de 820 px l'arbre es plega. La barra inferior conté l'estat i les accions de la millora a totes les pestanyes.
 
 ## Elevation & Depth
 Pla. Les superfícies se separen amb to i línies d'un píxel.
