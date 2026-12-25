@@ -27,39 +27,40 @@ export default function Evaluation({ model, title, now, ref_, options, choice, a
       </div>
       {stale && <p className="warn" role="status"><TriangleAlert size={16} aria-hidden />Resultat desfasat: la millora ha canviat des d'aquesta avaluació.</p>}
       {pending && <p className="note">La millora encara no s'ha avaluat. Aquest resultat és {de(title)}.</p>}
-      <div className="segmented" role="group" aria-label="Conjunt de dades">
-        {(['val', 'test'] as Split[]).map(s => <button key={s} aria-pressed={split === s} disabled={!now[s]} onClick={() => setSplit(s)}>{SPLITS[s]}</button>)}
-      </div>
-      <Plot model={model} split={split} now={r} before={refR} fixed={d?.fixed ?? []} broken={d?.broken ?? []} />
-      <ul className="legend plot-legend">
-        <li><svg width="12" height="12" aria-hidden><circle cx="6" cy="6" r="4" className="p1" /></svg>Classe 1</li>
-        <li><svg width="12" height="12" aria-hidden><rect x="2" y="2" width="8" height="8" className="p0" /></svg>Classe 0</li>
-        <li><svg width="22" height="8" aria-hidden><path d="M0 4H22" className="line" /></svg>Frontera</li>
-        <li><svg width="14" height="14" aria-hidden><circle cx="7" cy="7" r="4" className="miss" /></svg>Mal classificat</li>
-        {refR && <li><svg width="22" height="8" aria-hidden><path d="M0 4H22" className="line old" /></svg>{ref_!.name}</li>}
-        {d && <li><svg width="14" height="14" aria-hidden><path d="M7 2l5.5 10h-11z" className="mark fixed" /></svg>Arreglat</li>}
-        {d && <li><svg width="14" height="14" aria-hidden><path d="M7 12l5.5-10h-11z" className="mark broken" /></svg>Espatllat</li>}
-      </ul>
-      <p className="score"><strong>{r.correct}</strong> encerts de {r.total}{refR && <span> ({signed(r.correct - refR.correct)} respecte {de(ref_!.name)})</span>}</p>
-      {d && (
-        <ul className="effects">
-          <li className="good"><ArrowUp size={16} aria-hidden />{plural(d.fixed.length, 'punt arreglat', 'punts arreglats')}</li>
-          <li className="bad"><ArrowDown size={16} aria-hidden />{plural(d.broken.length, 'punt espatllat', 'punts espatllats')}</li>
-        </ul>
-      )}
-      {d && !d.fixed.length && <p className="note">No hi ha cap punt arreglat{d.broken.length ? ', només regressions' : '. La classificació és la mateixa'}.</p>}
       <table className="summary">
-        <thead><tr><th scope="col">Conjunt</th><th scope="col" className="num">{ref_ ? ref_.name : 'Encerts'}</th>{ref_ && <><th scope="col" className="num">Ara</th><th scope="col" className="num">Dif.</th></>}</tr></thead>
+        <thead><tr><th scope="col">Encerts</th>{ref_ ? <><th scope="col" className="num">{ref_.name}</th><th scope="col" className="num">Ara</th><th scope="col" className="num">Dif.</th></> : <th scope="col" className="num"><span className="sr">Ara</span></th>}</tr></thead>
         <tbody>
           {(['val', 'test'] as Split[]).map(s => {
-            const n = now[s], b = ref_?.evaluation[s]
-            return <tr key={s}><th scope="row">{SPLITS[s]}</th>
-              {ref_ && <td className="num">{b ? b.correct : '…'}</td>}
-              {n ? <td className="num">{n.correct}</td> : <td className="num" colSpan={2}>en desar</td>}
-              {ref_ && n && <td className="num">{b ? signed(n.correct - b.correct) : '…'}</td>}</tr>
+            const n = now[s], b = ref_?.evaluation[s], diff = n && b ? n.correct - b.correct : null
+            return <tr key={s} data-on={split === s} onClick={() => n && setSplit(s)}>
+              <th scope="row"><button aria-pressed={split === s} disabled={!n} onClick={() => setSplit(s)}>{SPLITS[s]}</button></th>
+              {ref_ && <td className="num was">{b ? b.correct : '…'}</td>}
+              {n ? <td className="num now">{n.correct}<small>/{n.total}</small></td> : <td className="num was" colSpan={2}>en desar</td>}
+              {ref_ && n && <td className={`num${diff ? diff > 0 ? ' good' : ' bad' : ''}`}>{diff === null ? '…' : signed(diff)}</td>}</tr>
           })}
         </tbody>
       </table>
+      {d && (
+        <ul className="effects">
+          <li className="good"><ArrowUp size={14} aria-hidden />{plural(d.fixed.length, 'punt arreglat', 'punts arreglats')}</li>
+          <li className="bad"><ArrowDown size={14} aria-hidden />{plural(d.broken.length, 'punt espatllat', 'punts espatllats')}</li>
+        </ul>
+      )}
+      {d && !d.fixed.length && <p className="note">No hi ha cap punt arreglat{d.broken.length ? ', només regressions' : '. La classificació és la mateixa'}.</p>}
+      <Plot model={model} split={split} now={r} before={refR} fixed={d?.fixed ?? []} broken={d?.broken ?? []} />
+      <div className="plot-legends">
+        <ul className="legend plot-legend" aria-label="Punts">
+          <li><svg width="12" height="12" aria-hidden><circle cx="6" cy="6" r="4" className="p1" /></svg>Classe 1</li>
+          <li><svg width="12" height="12" aria-hidden><rect x="2" y="2" width="8" height="8" className="p0" /></svg>Classe 0</li>
+          <li><svg width="14" height="14" aria-hidden><circle cx="7" cy="7" r="4" className="miss" /></svg>Mal classificat</li>
+          {d && <li><svg width="14" height="14" aria-hidden><path d="M7 2l5.5 10h-11z" className="mark fixed" /></svg>Arreglat</li>}
+          {d && <li><svg width="14" height="14" aria-hidden><path d="M7 12l5.5-10h-11z" className="mark broken" /></svg>Espatllat</li>}
+        </ul>
+        <ul className="legend plot-legend" aria-label="Fronteres">
+          <li><svg width="22" height="8" aria-hidden><path d="M0 4H22" className="line" /></svg>Frontera</li>
+          {refR && <li><svg width="22" height="8" aria-hidden><path d="M0 4H22" className="line old" /></svg>Frontera {de(ref_!.name)}</li>}
+        </ul>
+      </div>
       <p className="muted small">L'LLM pot veure la validació, però mai la prova.</p>
     </aside>
   )

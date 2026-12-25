@@ -24,13 +24,18 @@ export interface Props {
 export default function Patch(p: Props) {
   const active = p.run?.status === 'running'
   const design = p.mode === 'architecture', library = design ? (p.arch.drafts[p.base] ?? emptyArch(p.model)) : p.draft
+  // Quan hi ha alguna cosa per revisar, va abans del formulari. Les claus eviten que es torni a muntar.
+  const filled = design ? !!(library as ReturnType<typeof emptyArch>).proposal : p.draft.changes.length > 0
+  const ask = <div key="ask" className="ask-slot" hidden={active}><Ask {...p} /></div>
+  const results = <div key="results" className="results-slot">
+    {design ? <Architecture model={p.model} draft={library as ReturnType<typeof emptyArch>} version={p.model.versions.find(v => v.id === p.base)!} settings={p.arch.settings} onRecover={p.onRecoverArch} />
+      : <><Changes {...p} /><Rounds {...p} /></>}
+  </div>
   return (
     <div className="pane">
-      <div className="pane-head"><div><h2>Proposta</h2><p className="muted">Parteix {de(p.baseName)}. {design ? "L'LLM proposa una arquitectura, que s'entrena i es compara aquí." : 'Demana canvis a un LLM o edita pesos a la matriu.'}</p></div></div>
+      <div className="pane-head"><div><h2 className="sr">Proposta</h2><p className="muted">Parteix {de(p.baseName)}. {design ? "L'LLM proposa una arquitectura, que s'entrena i es compara aquí." : 'Demana canvis a un LLM o edita pesos a la matriu.'}</p></div></div>
       {p.run && (active || p.run.base === p.base) && <RunPanel key={p.run.id} run={p.run} here={p.run.base === p.base} />}
-      <div hidden={active}><Ask {...p} /></div>
-      {design ? <Architecture model={p.model} draft={library as ReturnType<typeof emptyArch>} version={p.model.versions.find(v => v.id === p.base)!} settings={p.arch.settings} onRecover={p.onRecoverArch} />
-        : <><Rounds {...p} /><Changes {...p} /></>}
+      {filled ? [results, ask] : [ask, results]}
       {library.chain.map(id => library.library[id]).filter(Boolean).map(x => <Provenance key={x.id} p={x} />)}
     </div>
   )

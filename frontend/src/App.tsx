@@ -1,4 +1,4 @@
-import { ChevronDown, Download, Layers, Pencil, Play, Save, Trash2, X } from 'lucide-react'
+import { ChevronDown, Download, Pencil, Play, Save, Trash2, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { call, run, type Layer, type Model, type AutoRound, type Result, type Run, type Version } from './api'
 import Evaluation from './Evaluation'
@@ -11,12 +11,14 @@ import Structure, { changedIn } from './Structure'
 import { useArch } from './useArch'
 import { addRound, addRun, differing, editByHand, EMPTY, key, makeRound, mergeProposal, plural, readDrafts, recover, signature, writeDrafts, type Draft } from './model'
 
+const MOD = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl'
+
 type Tab = 'structure' | 'matrix' | 'patch'
 const TABS: [Tab, string][] = [['structure', 'Estructura'], ['matrix', 'Matriu'], ['patch', 'Proposta']]
 
 /** El símbol i el nom. El text ja diu què és, així que la imatge no en porta d'alternatiu. */
 function Brand({ size }: { size: number }) {
-  return <h1 className="brand"><img src="/simbol.svg" alt="" width={size} height={size} /><span>WeightSpace Lab</span></h1>
+  return <h1 className="brand"><img src="/simbol.svg" alt="" width={size} height={size} /><span>WeightSpace <span className="lab">Lab</span></span></h1>
 }
 
 export default function App() {
@@ -59,11 +61,16 @@ export default function App() {
     onVersion={v => setOpened(o => ({ ...o, [m.name]: { ...o[m.name], model: { ...o[m.name].model, versions: [...o[m.name].model.versions, v] } } }))} />)
   return <>{explorers}{!model && (
     <main className="welcome">
-      <Brand size={48} />
+      <Brand size={40} />
       {error ? <><p className="error" role="alert">{error}</p><button className="btn" onClick={() => void start()}>Torna-ho a provar</button></>
         : names === null || names.length ? <p role="status">Carregant el model…</p>
         : <>
           <h2>Encara no hi ha cap model</h2>
+          <ol className="steps">
+            <li>Mira els pesos del model, capa a capa.</li>
+            <li>Canvia'ls a mà o demana-ho a un LLM.</li>
+            <li>Mesura què millora i què empitjora. L'original no es toca mai.</li>
+          </ol>
           <p>Entrena l'MLP d'exemple, que classifica punts en dues classes. Triga uns segons i es queda en aquest ordinador.</p>
           <button className="btn primary" disabled={busy} onClick={() => void example()}><Play size={16} aria-hidden />{busy ? 'Entrenant…' : "Entrena l'MLP d'exemple"}</button>
           <p className="muted small">Si ja tens un MLP 2D desat per WeightSpace Lab, copia'l a <code>data/models</code> i recarrega la pàgina.</p>
@@ -217,6 +224,21 @@ function Explorer({ active, model, names, hello, onModel, onCreated, onVersion }
     update(base, () => EMPTY); setError('')
     setNotice({ text: 'Millora descartada.', undo: () => { update(base, () => old); setNotice(null) } })
   }
+  const canSave = !!ev && !stale && on > 0 && !saving
+  const canEvaluate = draft.changes.length > 0 && on > 0 && !job && !canSave
+  /** Ctrl o ⌘ amb Retorn avalua i amb S desa. Retorn no fa res dins d'un camp, per no trepitjar el que s'hi escriu. */
+  const keys = useRef<(e: globalThis.KeyboardEvent) => void>(() => {})
+  keys.current = e => {
+    if (!active || design || !(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.repeat) return
+    const field = (e.target as HTMLElement).closest('textarea, input:not([type=checkbox]), select')
+    if (e.key === 'Enter' && canEvaluate && !field) { e.preventDefault(); void evaluate() }
+    if (e.key.toLowerCase() === 's' && canSave) { e.preventDefault(); void save() }
+  }
+  useEffect(() => {
+    const f = (e: globalThis.KeyboardEvent) => keys.current(e)
+    window.addEventListener('keydown', f)
+    return () => window.removeEventListener('keydown', f)
+  }, [])
   const tabKeys = (e: KeyboardEvent) => {
     const d = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0
     if (!d) return
@@ -230,7 +252,10 @@ function Explorer({ active, model, names, hello, onModel, onCreated, onVersion }
     <div className="app">
       <header className="top">
         <Brand size={28} />
+        <span className="crumb" aria-hidden />
         <label className="model"><span className="sr">Model</span><select value={model.name} onChange={e => onModel(e.target.value)}>{names.map(n => <option key={n}>{n}</option>)}</select></label>
+        <span className="crumb" aria-hidden />
+        <span className="current"><span className="sr">Versió oberta: </span>{version.name}{draft.changes.length > 0 && <span className="draft">esborrany</span>}</span>
         <a className="btn" href={`/api/models/${model.name}/versions/${sel}/export`} download><Download size={16} aria-hidden />Exporta {version.name}</a>
       </header>
 
@@ -241,8 +266,8 @@ function Explorer({ active, model, names, hello, onModel, onCreated, onVersion }
             {layers.map(l => {
               const n = changedIn(l, changed)
               return <li key={l.id}>
-                <button aria-current={layerId === l.id || undefined} onClick={() => { setLayerId(l.id); setRow(null) }}><Layers size={16} aria-hidden />{l.name}{n > 0 && <span className="count"><Pencil size={12} aria-hidden />{n}<span className="sr"> {n === 1 ? 'pes canviat' : 'pesos canviats'}</span></span>}</button>
-                <button className="sub" onClick={() => openLayer(l)}>Pesos {l.outputs} × {l.inputs}, biaixos {l.outputs}</button>
+                <button aria-current={layerId === l.id || undefined} onClick={() => { setLayerId(l.id); setRow(null) }}>{l.name}{n > 0 && <span className="count"><Pencil size={11} aria-hidden />{n}<span className="sr"> {n === 1 ? 'pes canviat' : 'pesos canviats'}</span></span>}</button>
+                <button className="dims" title={`Obre la matriu: pesos ${l.outputs} × ${l.inputs}, biaixos ${l.outputs}`} onClick={() => openLayer(l)}>{l.outputs} × {l.inputs}<span className="sr">, obre la matriu de {l.name}</span></button>
               </li>
             })}
           </ul>
@@ -312,9 +337,9 @@ function Explorer({ active, model, names, hello, onModel, onCreated, onVersion }
               {ev && !stale && on > 0
                 ? <form className="save" onSubmit={e => { e.preventDefault(); void save() }}>
                     <input aria-label="Nom de la versió" placeholder="Nom de la versió" maxLength={80} value={name} onChange={e => setName(e.target.value)} />
-                    <button className="btn primary" disabled={saving}><Save size={16} aria-hidden />{saving ? 'Desant…' : 'Desa la versió'}</button>
+                    <button className="btn primary" disabled={saving} aria-keyshortcuts="Control+S Meta+S"><Save size={16} aria-hidden />{saving ? 'Desant…' : 'Desa la versió'}<kbd aria-hidden>{MOD} S</kbd></button>
                   </form>
-                : <button className="btn primary" disabled={!on || !!job} onClick={() => void evaluate()}><Play size={16} aria-hidden />{ev ? 'Torna a avaluar' : 'Avalua'}{on > 0 && ` ${plural(on, 'canvi', 'canvis')}`}</button>}
+                : <button className="btn primary" disabled={!on || !!job} aria-keyshortcuts="Control+Enter Meta+Enter" onClick={() => void evaluate()}><Play size={16} aria-hidden />{ev ? 'Torna a avaluar' : 'Avalua'}{on > 0 && ` ${plural(on, 'canvi', 'canvis')}`}<kbd aria-hidden>{MOD} ↵</kbd></button>}
             </> : tab !== 'patch' && <button className="btn primary" onClick={() => { setTab('patch'); setTimeout(() => document.getElementById('goal')?.focus()) }}>Demana una proposta a l'LLM</button>}
         </footer>
       </main>

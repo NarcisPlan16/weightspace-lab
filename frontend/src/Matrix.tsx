@@ -105,7 +105,7 @@ function Grid({ model, version, layer, draft, focusRow, onEdit, param, title, co
                       style={c?.on ? undefined : { background: `color-mix(in oklab, var(${v0 < 0 ? '--c0' : '--c1'}) ${tint}%, var(--surface))` }}
                       onFocus={() => { if (!editing && !here) setCur([i, j]) }} onDoubleClick={() => begin(i, j)}
                       onKeyDown={e => {
-                        if (editing) return
+                        if (editing || e.ctrlKey || e.metaKey) return  // Ctrl+Retorn avalua, no edita.
                         const d = ({ ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] } as Record<string, number[]>)[e.key]
                         if (d) { e.preventDefault(); move(i + d[0], j + d[1]) }
                         else if (e.key === 'Home') { e.preventDefault(); move(i, 0) }

@@ -44,6 +44,7 @@ export default function Ask({ model, base, draft, fresh, mode, names, arch, onMo
   const [preview, setPreview] = useState<Preview | null>(null)
   const [meta, setMeta] = useState<Meta | null>(null)
   const [busy, setBusy] = useState<'' | 'prep' | 'send'>('')
+  const [more, setMore] = useState({ stops: false, reply: false })
   const [job, setJob] = useState('')
   const [error, setError] = useState('')
   const load = () => {
@@ -147,10 +148,13 @@ export default function Ask({ model, base, draft, fresh, mode, names, arch, onMo
     setError('')
     if (!design && !auto && !goal.trim()) { setError("Escriu què vols que intenti l'LLM."); return }
     const tokens = dec(f.tokens), edits = dec(f.edits), most = provider?.models.find(m => m.id === mid)?.max_tokens
-    if (f.tokens.trim() ? tokens === null || !Number.isInteger(tokens) || tokens < 1 || tokens > (most ?? 1e7) : pid === 'claude') { setError(`«Tokens màxims»: escriu un enter entre 1 i ${(most ?? 1e7).toLocaleString('ca')}.`); return }
-    if (!design && (edits === null || !Number.isInteger(edits) || edits < 1 || edits > model.structure.params)) { setError(`«Canvis màxims per proposta»: escriu un enter entre 1 i ${model.structure.params}, que són els paràmetres del model.`); return }
+    if (f.tokens.trim() ? tokens === null || !Number.isInteger(tokens) || tokens < 1 || tokens > (most ?? 1e7) : pid === 'claude') { setMore(m => ({ ...m, reply: true })); setError(`«Tokens màxims»: escriu un enter entre 1 i ${(most ?? 1e7).toLocaleString('ca')}.`); return }
+    if (!design && (edits === null || !Number.isInteger(edits) || edits < 1 || edits > model.structure.params)) { setMore(m => ({ ...m, reply: true })); setError(`«Canvis màxims per proposta»: escriu un enter entre 1 i ${model.structure.params}, que són els paràmetres del model.`); return }
     const spec = auto ? readAuto() : null
-    if (typeof spec === 'string') { setError(spec); return }
+    if (typeof spec === 'string') {
+      if (STOPS.slice(3).some(x => spec.startsWith(`«${x.text}»`))) setMore(m => ({ ...m, stops: true }))
+      setError(spec); return
+    }
     setBusy('prep')
     try {
       try { localStorage.setItem(PREF, JSON.stringify({ provider: pid, model: mid, effort })) } catch { /* sense emmagatzematge */ }
@@ -182,6 +186,7 @@ export default function Ask({ model, base, draft, fresh, mode, names, arch, onMo
   const dead = provider?.error
   return (
     <form className="ask" onSubmit={e => { e.preventDefault(); void prepare() }}>
+      <div className="ask-modes">
       <div className="segmented" role="group" aria-label="Què ha de proposar l'LLM">
         <button type="button" aria-pressed={!design} disabled={busy !== ''} onClick={() => { onMode('weights'); setError('') }}>Pesos</button>
         <button type="button" aria-pressed={design} disabled={busy !== ''} onClick={() => { onMode('architecture'); setError('') }}>Arquitectura</button>
@@ -189,6 +194,7 @@ export default function Ask({ model, base, draft, fresh, mode, names, arch, onMo
       <div className="segmented" role="group" aria-label="Com itera l'LLM">
         <button type="button" aria-pressed={!auto} disabled={busy !== ''} onClick={() => { setAuto(false); setError('') }}>Ronda a ronda</button>
         <button type="button" aria-pressed={auto} disabled={busy !== ''} onClick={() => { setAuto(true); setError('') }}>Automàtic</button>
+      </div>
       </div>
       {auto && <>
         <p className="muted">L'LLM proposa, {design ? "s'entrena" : "s'avalua"} i torna a proposar, sense demanar-te res, fins que es compleixen tots els criteris o salta un control d'aturada.</p>
@@ -215,7 +221,11 @@ export default function Ask({ model, base, draft, fresh, mode, names, arch, onMo
         </fieldset>
         <fieldset>
           <legend>Quan s'atura</legend>
-          <div className="stops">{STOPS.map(s => <Fragment key={s.id}>{field(s.id, s.text, s.unit, 'Sense límit')}</Fragment>)}</div>
+          <div className="stops">{STOPS.slice(0, 3).map(s => <Fragment key={s.id}>{field(s.id, s.text, s.unit, 'Sense límit')}</Fragment>)}</div>
+          <details className="settings" open={more.stops} onToggle={e => { const stops = e.currentTarget.open; setMore(m => ({ ...m, stops })) }}>
+            <summary>Més controls d'aturada</summary>
+            <div className="stops">{STOPS.slice(3).map(s => <Fragment key={s.id}>{field(s.id, s.text, s.unit, 'Sense límit')}</Fragment>)}</div>
+          </details>
           <p className="muted small">Un camp buit no atura res, però cal posar rondes, temps o cost. També s'atura si es compleixen tots els criteris, si el proveïdor rebutja la clau o la petició, o si prems «Atura».</p>
         </fieldset>
         {f.usd.trim() !== '' && <div className="ask-row fields">
@@ -247,15 +257,15 @@ export default function Ask({ model, base, draft, fresh, mode, names, arch, onMo
             {efforts.map(x => <option key={x} value={x}>{EFFORT[x]}</option>)}
           </select>
         </label>
-        {busy === 'send'
-          ? <button type="button" className="btn" disabled={!job} onClick={() => job && void call(`/jobs/${job}/cancel`, undefined, 'POST').catch(e => setError(e.message))}><X size={16} aria-hidden />Deixa d'esperar</button>
-          : <button className="btn primary" disabled={!mid || busy !== '' || !!preview || !!arch.job}><Sparkles size={16} aria-hidden />{provider && !provider.local ? (auto ? 'Revisa i engega' : again ? 'Revisa una altra ronda' : 'Revisa la petició') : auto ? 'Engega' : again ? 'Demana una altra ronda' : design ? 'Demana una arquitectura' : 'Demana una millora'}</button>}
       </div>
-      <div className="ask-row fields">
-        {field('tokens', 'Tokens màxims per resposta', 'tokens', 'Sense límit')}
-        {!design && field('edits', 'Canvis màxims per proposta', 'canvis')}
-        <p className="muted small">El raonament també gasta tokens. Si les respostes surten tallades, apuja'ls o baixa l'effort.</p>
-      </div>
+      <details className="settings" open={more.reply} onToggle={e => { const reply = e.currentTarget.open; setMore(m => ({ ...m, reply })) }}>
+        <summary>Opcions de la resposta <span className="muted small">{f.tokens.trim() || 'sense límit de'} tokens{!design && `, ${f.edits} canvis`}</span></summary>
+        <div className="ask-row fields">
+          {field('tokens', 'Tokens màxims per resposta', 'tokens', 'Sense límit')}
+          {!design && field('edits', 'Canvis màxims per proposta', 'canvis')}
+          <p className="muted small">El raonament també gasta tokens. Si les respostes surten tallades, apuja'ls o baixa l'effort.</p>
+        </div>
+      </details>
       {design && again && <p className="note">L'LLM rebrà la proposta en pantalla i el seu resultat, i en partirà, si la referència és la mateixa. Si en vols fer servir una altra, recupera-la de la llista.</p>}
       {design && sketch.proposal && !sketch.trained && <p className="note">La proposta en pantalla no està entrenada. Si demanes una altra ronda, l'LLM no en sabrà res i la substituirà.</p>}
       {!design && !auto && on > 0 && <p className="note">{fresh ? "L'LLM rebrà la millora actual i què ha arreglat i espatllat. La proposta nova la substituirà, i la podràs recuperar." : "La millora no està avaluada. Si vols que l'LLM en sàpiga l'efecte, avalua-la abans."}</p>}
@@ -263,6 +273,11 @@ export default function Ask({ model, base, draft, fresh, mode, names, arch, onMo
       {busy === 'send' && <p className="working" role="status">{auto ? 'Engegant…' : `${provider?.label} està preparant una proposta…`}</p>}
       {dead && <p className="note">{dead} <button type="button" className="link" onClick={load}><RefreshCw size={14} aria-hidden />Torna-ho a comprovar</button></p>}
       <p id="ask-error" className="error" aria-live="polite">{error}</p>
+      <div className="actions">
+        {busy === 'send'
+          ? <button type="button" className="btn" disabled={!job} onClick={() => job && void call(`/jobs/${job}/cancel`, undefined, 'POST').catch(e => setError(e.message))}><X size={16} aria-hidden />Deixa d'esperar</button>
+          : <button className={on && !design ? 'btn' : 'btn primary'} disabled={!mid || busy !== '' || !!preview || !!arch.job}><Sparkles size={16} aria-hidden />{provider && !provider.local ? (auto ? 'Revisa i engega' : again ? 'Revisa una altra ronda' : 'Revisa la petició') : auto ? 'Engega' : again ? 'Demana una altra ronda' : design ? 'Demana una arquitectura' : 'Demana una millora'}</button>}
+      </div>
       {preview && (
         <div className="preview">
           <h3>Això sortirà del teu ordinador cap a {host}</h3>

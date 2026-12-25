@@ -25,12 +25,12 @@ export default function Structure({ model, version, draft, changed, against, lay
     <div className="pane structure">
       <div className="pane-head">
         <div>
-          <h2>Estructura</h2>
+          <h2 className="sr">Estructura</h2>
           <p className="muted">{plural(layers.length, 'capa', 'capes')} i {params} paràmetres. {note}</p>
         </div>
         {small && <label className="check"><input type="checkbox" checked={open} onChange={e => setOpen(e.target.checked)} />Neurones i connexions</label>}
       </div>
-      <div className="diagram">
+      <div className="diagram" data-network={small && open}>
         <div className="layers" style={cols}>
           <div className="layer input">
             <strong>Entrada</strong>
