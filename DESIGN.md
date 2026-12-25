@@ -5,11 +5,12 @@ colors:
   accent: "#274bb5"
   accent-hover: "#1e3c95"
   accent-tint: "#e6ebfa"
-  background: "#f3f4f5"
+  accent-light: "#93a5da"
+  background: "#faf7f0"
   surface: "#ffffff"
-  sunken: "#eceeef"
-  line: "#d9dcdf"
-  line-strong: "#82898f"
+  sunken: "#f1ede4"
+  line: "#e4dfd3"
+  line-strong: "#8a857a"
   ink: "#1b1f23"
   ink-secondary: "#555d65"
   data-negative: "#0c7a74"
@@ -32,7 +33,7 @@ components:
 ---
 
 ## Overview
-L'estàndard de les eines de ML, ben executat: panells neutres, un sol accent i controls coneguts. Tema clar, pensat per a moltes hores davant d'un monitor.
+L'estàndard de les eines de ML, ben executat: panells clars de to càlid, un sol accent i controls coneguts. Tema clar, pensat per a moltes hores davant d'un monitor.
 
 ## Colors
 L'accent blau marca tres coses: l'acció principal, la selecció i tot el que ha canviat. El verd blavós i el taronja són només per a dades: pesos negatius i positius, classe 0 i classe 1. Verd i vermell indiquen punts arreglats i espatllats. Cap color va sol: el signe, la forma, el traç o el text diuen el mateix.
@@ -42,7 +43,8 @@ El símbol és una «W» de cinc nodes i quatre connexions; la tercera, més gru
 
 - A la capçalera i a la pantalla de benvinguda: `simbol.svg` i el nom en Public Sans 650 i tinta. Per sota de 640 px la capçalera només ensenya el símbol.
 - Pestanya del navegador: `favicon.svg`. Els dos fitxers que fa servir l'app són còpies a `frontend/public/`.
-- El fons `#faf7f0` i el blau clar `#93a5da` són de la marca: no es fan servir a la interfície.
+- El blanc trencat `#faf7f0` de la marca és el fons de la capçalera, les columnes laterals i la barra inferior; el treball central és blanc.
+- El blau clar `#93a5da` és només per a detalls: fletxes entre capes i vora en passar el ratolí per capes i pestanyes. No arriba a 3:1 sobre blanc, així que no porta mai text ni estat.
 
 ## Typography
 Public Sans per a tot, amb xifres tabulars a les taules. La lletra monoespaiada queda per als identificadors de pesos i les dades enviades.
