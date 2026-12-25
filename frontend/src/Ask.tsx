@@ -1,9 +1,14 @@
 import { Plus, RefreshCw, Send, Sparkles, TriangleAlert, X } from 'lucide-react'
 import { Fragment, useEffect, useState } from 'react'
-import { call, run, type Effort, type Limits, type Preview, type Provider, type Change, type Proposal, type Run } from './api'
+import { call, run, type ArchProposal, type Change, type Effort, type Limits, type Model, type Preview, type Proposal, type Provider, type Run, type Trained } from './api'
+import ArchFields from './ArchFields'
+import { emptyArch, HAND, parseSettings, propose, recipeKey, sigOf } from './arch'
 import { plural, sign, signature } from './model'
 import type { Props } from './Patch'
 import { EFFORT } from './Provenance'
+
+/** El que cal per enviar una petició d'arquitectura i per desar-ne la resposta. */
+type Meta = Parameters<typeof propose>[2]
 
 const PREF = 'weightspace-llm'
 interface Pref { provider?: string; model?: string; effort?: Effort | '' }
@@ -25,7 +30,9 @@ const START = Object.fromEntries(STOPS.map(s => [s.id, s.start])) as Record<keyo
 
 const dec = (s: string) => { const n = Number(s.trim().replace(',', '.')); return s.trim() && Number.isFinite(n) ? n : null }
 
-export default function Ask({ model, base, draft, fresh, onProposal, onRun }: Props) {
+export default function Ask({ model, base, draft, fresh, mode, names, arch, onMode, onProposal, onArchProposal, onRun }: Props) {
+  const design = mode === 'architecture', metrics = design ? model.arch_metrics : model.metrics
+  const sketch = arch.drafts[base] ?? emptyArch(model)
   const [providers, setProviders] = useState<Provider[] | null>(null)
   const [pid, setPid] = useState(pref().provider ?? '')
   const [mid, setMid] = useState(pref().model ?? '')
@@ -35,6 +42,7 @@ export default function Ask({ model, base, draft, fresh, onProposal, onRun }: Pr
   const [f, setF] = useState({ ...START, input: '', output: '', tokens: '', edits: '64' })
   const [crit, setCrit] = useState([{ metric: model.metrics[0].id, target: '' }])
   const [preview, setPreview] = useState<Preview | null>(null)
+  const [meta, setMeta] = useState<Meta | null>(null)
   const [busy, setBusy] = useState<'' | 'prep' | 'send'>('')
   const [job, setJob] = useState('')
   const [error, setError] = useState('')
@@ -55,19 +63,23 @@ export default function Ask({ model, base, draft, fresh, onProposal, onRun }: Pr
   const choose = (p: Provider, model?: string) => { setPid(p.id); chooseModel(p, p.models.find(m => m.id === model)?.id ?? p.models[0]?.id ?? ''); setPreview(null) }
   const sig = signature(draft)
   useEffect(load, [])
-  useEffect(() => setPreview(null), [base, goal, mid, effort, auto, f, crit, sig, fresh])
+  useEffect(() => setPreview(null), [base, goal, mid, effort, auto, f, crit, sig, fresh, mode, arch.settings, sketch.trained])
+  useEffect(() => setCrit(cs => { const ok = cs.filter(c => metrics.some(m => m.id === c.metric)); return ok.length === cs.length ? cs : ok.length ? ok : [{ metric: metrics[0].id, target: '' }] }), [mode])
   const provider = providers?.find(x => x.id === pid)
   const efforts = provider?.models.find(m => m.id === mid)?.efforts ?? []
   // Un nivell que el model triat no admet no s'envia.
   const level = effort && efforts.includes(effort) ? effort : ''
   const on = draft.changes.filter(c => c.on).length
-  const again = fresh && draft.chain.length > 0
+  const again = design ? !!sketch.trained : fresh && draft.chain.length > 0
 
-  const send = async (pre: Preview) => {
+  const send = async (pre: Preview, about: Meta | null) => {
     setBusy('send'); setPreview(null)
     try {
       if (auto) onRun(await call<Run>(`/previews/${pre.id}/start`, undefined, 'POST'))
-      else {
+      else if (about) {
+        const r = await run<ArchProposal>(`/previews/${pre.id}/send`, undefined, setJob)
+        if (r) onArchProposal(base, r, about)
+      } else {
         const r = await run<Proposal & { changes: Change[] }>(`/previews/${pre.id}/send`, undefined, setJob)
         if (r) onProposal(base, r)
       }
@@ -92,50 +104,82 @@ export default function Ask({ model, base, draft, fresh, onProposal, onRun }: Pr
     const input = dec(f.input), output = dec(f.output), cost = limits.usd
     const priced = input !== null && output !== null && input >= 0 && output >= 0
     if (cost !== null && !priced) return "Per limitar el cost, escriu els preus d'entrada i de sortida del model."
-    if (on > 0 && !fresh) return 'Avalua el pegat abans, perquè la iteració parteixi del seu resultat. També el pots descartar.'
+    if (!design && on > 0 && !fresh) return 'Avalua el pegat abans, perquè la iteració parteixi del seu resultat. També el pots descartar.'
     return {
-      criteria, limits, chain: draft.chain.slice(-200), price: priced ? { input, output } : null,
+      criteria, limits, chain: (design ? sketch : draft).chain.slice(-200), price: priced ? { input, output } : null,
+    }
+  }
+  /** Entrena la referència, que l'LLM ha de conèixer, i reuneix el que ja s'ha provat. Null si es cancel·la. */
+  const prepareArch = async () => {
+    const p = parseSettings(arch.settings), { objective, source } = arch.settings
+    if (typeof p === 'string') throw new Error(p)
+    const picked = objective === 'new' && source
+      ? source === HAND ? { label: 'Base escrita a mà', layers: p.hand! } : { label: source, layers: (await call<Model>(`/models/${source}`)).layers } : null
+    const against = picked ?? { label: model.name, layers: model.layers }
+    let reference: Trained | null
+    try { reference = await arch.train(base, against.layers, p.recipe, 'Entrenant la referència', null, picked ? p.size : undefined) }
+    catch (e) { throw picked ? new Error(`Base: ${(e as Error).message}`) : e }
+    if (!reference) return null
+    // Es parteix de la proposta en pantalla si ja està entrenada i es compara amb el mateix.
+    const go = sketch.trained && sketch.proposal && sigOf(sketch.against.layers) === sigOf(against.layers) ? sketch.proposal.layers : null
+    const start = go && await arch.train(base, go, p.recipe, 'Tornant a entrenar la proposta', reference.id)
+    if (go && !start) return null
+    const rounds = sketch.rounds.filter(r => r.recipe === recipeKey(p.recipe) && r.ref === sigOf(against.layers))
+    return {
+      about: { from: start?.layers ?? against.layers, against, objective, base: picked, reference },
+      arch: {
+        objective, base: picked, size: p.size, recipe: p.recipe, max_edits: p.edits, reference: reference.id, start: start?.id ?? null,
+        history: rounds.flatMap(r => r.trained && r.trained.id !== start?.id ? r.trained.id : []).slice(-20), tried: rounds.map(r => r.layers),
+      },
     }
   }
   const prepare = async () => {
     setError('')
-    if (!auto && !goal.trim()) { setError("Escriu què vols que intenti l'LLM."); return }
+    if (!design && !auto && !goal.trim()) { setError("Escriu què vols que intenti l'LLM."); return }
     const tokens = dec(f.tokens), edits = dec(f.edits), most = provider?.models.find(m => m.id === mid)?.max_tokens
     if (f.tokens.trim() ? tokens === null || !Number.isInteger(tokens) || tokens < 1 || tokens > (most ?? 1e7) : pid === 'claude') { setError(`«Tokens màxims»: escriu un enter entre 1 i ${(most ?? 1e7).toLocaleString('ca')}.`); return }
-    if (edits === null || !Number.isInteger(edits) || edits < 1 || edits > model.structure.params) { setError(`«Canvis màxims per pegat»: escriu un enter entre 1 i ${model.structure.params}, que són els paràmetres del model.`); return }
+    if (!design && (edits === null || !Number.isInteger(edits) || edits < 1 || edits > model.structure.params)) { setError(`«Canvis màxims per pegat»: escriu un enter entre 1 i ${model.structure.params}, que són els paràmetres del model.`); return }
     const spec = auto ? readAuto() : null
     if (typeof spec === 'string') { setError(spec); return }
     setBusy('prep')
     try {
       try { localStorage.setItem(PREF, JSON.stringify({ provider: pid, model: mid, effort })) } catch { /* sense emmagatzematge */ }
-      const pre = await call<Preview>(`/models/${model.name}/preview`, {
-        provider: pid, model: mid, effort: level || null, max_tokens: tokens, max_changes: edits, base, goal, auto: spec,
+      const common = { mode, provider: pid, model: mid, effort: level || null, max_tokens: tokens, base, goal, auto: spec }
+      const ready = design ? await prepareArch() : null
+      if (design && !ready) { setBusy(''); return }
+      const pre = await call<Preview>(`/models/${model.name}/preview`, ready ? { ...common, arch: ready.arch } : {
+        ...common, max_changes: edits,
         evaluation: fresh ? draft.evaluation!.id : null,
         excluded: draft.changes.filter(c => !c.on).map(({ on: _, before: __, ...c }) => c),
         history: draft.rounds.filter(r => r.sig !== sig).flatMap(r => r.evaluation?.id ?? []).slice(-20),
       })
       setBusy('')
-      if (pre.local) await send(pre); else setPreview(pre)
+      setMeta(ready?.about ?? null)
+      if (pre.local) await send(pre, ready?.about ?? null); else setPreview(pre)
     } catch (e) { setError((e as Error).message); setBusy('') }
   }
   const field = (k: keyof typeof f, text: string, unit: string, hint?: string) => (
     <label>{text}<span className="unit"><input inputMode="decimal" value={f[k]} placeholder={hint} onChange={e => { setF({ ...f, [k]: e.target.value }); setError('') }} />{unit}</span></label>
   )
-  const metric = (id: string) => model.metrics.find(m => m.id === id)!
+  const metric = (id: string) => metrics.find(m => m.id === id) ?? metrics[0]
   const setCriterion = (i: number, c: Partial<(typeof crit)[0]>) => { setCrit(crit.map((x, j) => j === i ? { ...x, ...c } : x)); setError('') }
-  const free = model.metrics.filter(m => !crit.some(c => c.metric === m.id))
+  const free = metrics.filter(m => !crit.some(c => c.metric === m.id))
   /** Els límits que hi ha posats, per dir què s'autoritza. */
   const bounds = [f.rounds.trim() && plural(dec(f.rounds) ?? 0, 'ronda', 'rondes'), f.seconds.trim() && `${f.seconds.trim()} min`, f.usd.trim() && `${f.usd.trim()} $`].filter(Boolean).join(', ')
   const host = preview && new URL(preview.url).host
   const dead = provider?.error
   return (
     <form className="ask" onSubmit={e => { e.preventDefault(); void prepare() }}>
+      <div className="segmented" role="group" aria-label="Què ha de proposar l'LLM">
+        <button type="button" aria-pressed={!design} disabled={busy !== ''} onClick={() => { onMode('weights'); setError('') }}>Pesos</button>
+        <button type="button" aria-pressed={design} disabled={busy !== ''} onClick={() => { onMode('architecture'); setError('') }}>Arquitectura</button>
+      </div>
       <div className="segmented" role="group" aria-label="Com itera l'LLM">
         <button type="button" aria-pressed={!auto} disabled={busy !== ''} onClick={() => { setAuto(false); setError('') }}>Ronda a ronda</button>
         <button type="button" aria-pressed={auto} disabled={busy !== ''} onClick={() => { setAuto(true); setError('') }}>Automàtic</button>
       </div>
       {auto && <>
-        <p className="muted">L'LLM proposa, s'avalua i torna a proposar, sense demanar-te res, fins que es compleixen tots els criteris o salta un control d'aturada.</p>
+        <p className="muted">L'LLM proposa, {design ? "s'entrena" : "s'avalua"} i torna a proposar, sense demanar-te res, fins que es compleixen tots els criteris o salta un control d'aturada.</p>
         <fieldset>
           <legend>Criteris</legend>
           {crit.map((c, i) => {
@@ -143,14 +187,14 @@ export default function Ask({ model, base, draft, fresh, onProposal, onRun }: Pr
             return <div className="criterion" key={c.metric}>
               <span className="muted small">{name}</span>
               <select aria-label={name} value={c.metric} onChange={e => setCriterion(i, { metric: e.target.value, target: '' })}>
-                {model.metrics.filter(x => x.id === c.metric || free.includes(x)).map(x => <option key={x.id} value={x.id}>{x.label}</option>)}
+                {metrics.filter(x => x.id === c.metric || free.includes(x)).map(x => <option key={x.id} value={x.id}>{x.label}</option>)}
               </select>
               <span className="unit">{sign(m)}<input inputMode="decimal" aria-label={`${m.label}, ${m.better === 'max' ? 'mínim' : 'màxim'}`} value={c.target} placeholder={String(m.example).replace('.', ',')} onChange={e => setCriterion(i, { target: e.target.value })} /><span>{m.unit}</span></span>
               {i > 0 && <button type="button" className="icon" aria-label={`Treu la condició ${m.label}`} onClick={() => { setCrit(crit.filter((_, j) => j !== i)); setError('') }}><X size={16} /></button>}
             </div>
           })}
           {free.length > 0 && <button type="button" className="link" onClick={() => setCrit([...crit, { metric: free[0].id, target: '' }])}><Plus size={14} aria-hidden />Afegeix una condició</button>}
-          {crit.length > 1 && <p className="muted small">El millor pegat és el que compleix més condicions. Si empaten, decideix la mètrica principal.</p>}
+          {crit.length > 1 && <p className="muted small">{design ? 'La millor arquitectura és la' : 'El millor pegat és el'} que compleix més condicions. Si empaten, decideix la mètrica principal{design && ' i, després, tenir menys paràmetres'}.</p>}
         </fieldset>
         <fieldset>
           <legend>Quan s'atura</legend>
@@ -163,9 +207,10 @@ export default function Ask({ model, base, draft, fresh, onProposal, onRun }: Pr
           <p className="muted small">{provider?.models.find(m => m.id === mid)?.price ? "Preus d'Anthropic consultats el 25-12-2026. Corregeix-los si han canviat." : 'No tenim el preu d\'aquest model. Mira\'l al web del proveïdor.'}</p>
         </div>}
       </>}
-      <label htmlFor="goal">{auto ? "Indicació per a l'LLM (opcional)" : "Objectiu per a l'LLM"}</label>
+      {design && <ArchFields s={arch.settings} names={names} disabled={busy !== ''} onChange={s => { arch.setSettings(s); setError('') }} />}
+      <label htmlFor="goal">{auto || design ? "Indicació per a l'LLM (opcional)" : "Objectiu per a l'LLM"}</label>
       <textarea id="goal" rows={2} maxLength={2000} value={goal} onChange={e => { setGoal(e.target.value); setError('') }} aria-describedby="ask-error"
-        placeholder="Per exemple: arregla els errors de la classe 1 sense perdre encerts de la classe 0" />
+        placeholder={design ? 'Per exemple: la més petita que mantingui els encerts' : 'Per exemple: arregla els errors de la classe 1 sense perdre encerts de la classe 0'} />
       <div className="ask-row">
         <label>Proveïdor
           <select value={pid} disabled={!providers} onChange={e => { setError(''); choose(providers!.find(x => x.id === e.target.value)!) }}>
@@ -187,25 +232,28 @@ export default function Ask({ model, base, draft, fresh, onProposal, onRun }: Pr
         </label>
         {busy === 'send'
           ? <button type="button" className="btn" disabled={!job} onClick={() => job && void call(`/jobs/${job}/cancel`, undefined, 'POST').catch(e => setError(e.message))}><X size={16} aria-hidden />Deixa d'esperar</button>
-          : <button className="btn primary" disabled={!mid || busy !== '' || !!preview}><Sparkles size={16} aria-hidden />{provider && !provider.local ? (auto ? 'Revisa i engega' : again ? 'Revisa una altra ronda' : 'Revisa la petició') : auto ? 'Engega' : again ? 'Demana una altra ronda' : 'Demana un pegat'}</button>}
+          : <button className="btn primary" disabled={!mid || busy !== '' || !!preview || !!arch.job}><Sparkles size={16} aria-hidden />{provider && !provider.local ? (auto ? 'Revisa i engega' : again ? 'Revisa una altra ronda' : 'Revisa la petició') : auto ? 'Engega' : again ? 'Demana una altra ronda' : design ? 'Demana una arquitectura' : 'Demana un pegat'}</button>}
       </div>
       <div className="ask-row fields">
         {field('tokens', 'Tokens màxims per resposta', 'tokens', 'Sense límit')}
-        {field('edits', 'Canvis màxims per pegat', 'canvis')}
+        {!design && field('edits', 'Canvis màxims per pegat', 'canvis')}
         <p className="muted small">El raonament també gasta tokens. Si les respostes surten tallades, apuja'ls o baixa l'effort.</p>
       </div>
-      {!auto && on > 0 && <p className="note">{fresh ? "L'LLM rebrà el pegat actual i què ha arreglat i espatllat. La proposta nova el substituirà, i el podràs recuperar." : "El pegat no està avaluat. Si vols que l'LLM en sàpiga l'efecte, avalua'l abans."}</p>}
+      {design && sketch.trained && <p className="note">L'LLM rebrà la proposta en pantalla i el seu resultat, i en partirà. Si en vols fer servir una altra, recupera-la de la llista.</p>}
+      {design && sketch.proposal && !sketch.trained && <p className="note">La proposta en pantalla no està entrenada. Si demanes una altra ronda, l'LLM no en sabrà res i la substituirà.</p>}
+      {!design && !auto && on > 0 && <p className="note">{fresh ? "L'LLM rebrà el pegat actual i què ha arreglat i espatllat. La proposta nova el substituirà, i el podràs recuperar." : "El pegat no està avaluat. Si vols que l'LLM en sàpiga l'efecte, avalua'l abans."}</p>}
+      {busy === 'prep' && arch.job && <p className="working training" role="status">{arch.job.text}… <progress value={arch.job.progress} aria-label={arch.job.text} /><button type="button" className="btn" disabled={!arch.job.id} onClick={() => void arch.cancel().catch(e => setError(e.message))}><X size={16} aria-hidden />Cancel·la</button></p>}
       {busy === 'send' && <p className="working" role="status">{auto ? 'Engegant…' : `${provider?.label} està preparant una proposta…`}</p>}
       {dead && <p className="note">{dead} <button type="button" className="link" onClick={load}><RefreshCw size={14} aria-hidden />Torna-ho a comprovar</button></p>}
       <p id="ask-error" className="error" aria-live="polite">{error}</p>
       {preview && (
         <div className="preview">
           <h3>Això sortirà del teu ordinador cap a {host}</h3>
-          <p>Els pesos de la versió, els punts de validació de la llista{fresh && ", l'efecte del pegat actual"} i el teu objectiu. Els punts de prova no hi són.</p>
-          {auto && <p className="warn"><TriangleAlert size={16} aria-hidden />Autoritzes totes les peticions que calguin fins al primer límit: {bounds}. Aquesta és la primera. Les següents s'enviaran sense preguntar-te res i hi afegiran els pegats provats i els punts de validació que han arreglat o espatllat. Si tanques la pàgina, la iteració continua.</p>}
+          {design ? <p>{arch.settings.objective === 'new' && !arch.settings.source ? "El resultat de la referència, sense dir quina arquitectura és" : "L'arquitectura i els seus resultats"}, els punts de validació arreglats, espatllats o mal classificats i la teva indicació. No hi ha pesos, ni punts d'entrenament, ni de prova.</p> : <p>Els pesos de la versió, els punts de validació de la llista{fresh && ", l'efecte del pegat actual"} i el teu objectiu. Els punts de prova no hi són.</p>}
+          {auto && <p className="warn"><TriangleAlert size={16} aria-hidden />Autoritzes totes les peticions que calguin fins al primer límit: {bounds}. Aquesta és la primera. Les següents s'enviaran sense preguntar-te res i hi afegiran {design ? 'les arquitectures provades, els seus resultats' : 'els pegats provats'} i els punts de validació que han arreglat o espatllat. Si tanques la pàgina, la iteració continua.</p>}
           <pre tabIndex={0} aria-label="Contingut complet de la petició">{JSON.stringify(preview.request, null, 2).replaceAll('\\n', '\n')}</pre>
           <div className="actions">
-            <button type="button" className="btn primary" onClick={() => void send(preview)}><Send size={16} aria-hidden />{auto ? `Autoritza i engega amb ${host}` : `Envia a ${host}`}</button>
+            <button type="button" className="btn primary" onClick={() => void send(preview, meta)}><Send size={16} aria-hidden />{auto ? `Autoritza i engega amb ${host}` : `Envia a ${host}`}</button>
             <button type="button" className="btn" onClick={() => setPreview(null)}>{auto ? "No l'engeguis" : "No l'enviïs"}</button>
           </div>
         </div>

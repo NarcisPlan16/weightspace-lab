@@ -3,22 +3,26 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent }
 import { call, run, type Layer, type Model, type AutoRound, type Result, type Run, type Version } from './api'
 import Evaluation from './Evaluation'
 import Matrix from './Matrix'
-import Patch from './Patch'
+import { addArchRun, propose, recoverArch, recipeKey, parseSettings } from './arch'
+import { OriginPanel } from './Architecture'
+import Patch, { type Mode } from './Patch'
 import { Provenance } from './Provenance'
 import Structure, { changedIn } from './Structure'
+import { useArch } from './useArch'
 import { addRound, addRun, differing, editByHand, EMPTY, key, makeRound, mergeProposal, plural, readDrafts, recover, signature, writeDrafts, type Draft } from './model'
 
 type Tab = 'structure' | 'matrix' | 'patch'
-const TABS: [Tab, string][] = [['structure', 'Estructura'], ['matrix', 'Matriu'], ['patch', 'Pegat']]
+const TABS: [Tab, string][] = [['structure', 'Estructura'], ['matrix', 'Matriu'], ['patch', 'Proposta']]
 
 export default function App() {
   const [names, setNames] = useState<string[] | null>(null)
   const [model, setModel] = useState<Model | null>(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [hello, setHello] = useState('')
 
   const open = useCallback(async (name: string) => {
-    setError('')
+    setError(''); setHello('')
     try { setModel(await call<Model>(`/models/${name}`)) } catch (e) { setModel(null); setError((e as Error).message) }
   }, [])
   const start = useCallback(async () => {
@@ -30,13 +34,19 @@ export default function App() {
     } catch (e) { setError((e as Error).message) }
   }, [open])
   useEffect(() => { void start() }, [start])
+  /** Un model acabat de desar: refresca la llista i l'obre. */
+  const created = async (name: string) => {
+    try { setNames(await call<string[]>('/models')) } catch { /* la llista es refrescarà en recarregar */ }
+    await open(name)
+    setHello(`Model ${name} desat. Aquí tens el resultat a validació i a la prova.`)
+  }
   const example = async () => {
     setBusy(true); setError('')
     try { await call('/models/example', undefined, 'POST'); await start() } catch (e) { setError((e as Error).message) }
     setBusy(false)
   }
 
-  if (model) return <Explorer key={model.name} model={model} names={names ?? []} onModel={open} onVersion={v => setModel(m => m && { ...m, versions: [...m.versions, v] })} />
+  if (model) return <Explorer key={model.name} model={model} names={names ?? []} hello={hello} onModel={open} onCreated={created} onVersion={v => setModel(m => m && { ...m, versions: [...m.versions, v] })} />
   return (
     <main className="welcome">
       <h1>WeightSpace Lab</h1>
@@ -52,7 +62,7 @@ export default function App() {
   )
 }
 
-function Explorer({ model, names, onModel, onVersion }: { model: Model; names: string[]; onModel: (n: string) => void; onVersion: (v: Version) => void }) {
+function Explorer({ model, names, hello, onModel, onCreated, onVersion }: { model: Model; names: string[]; hello: string; onModel: (n: string) => void; onCreated: (n: string) => Promise<void>; onVersion: (v: Version) => void }) {
   const store = `weightspace-drafts-${model.sha256}`
   const { layers } = model.structure
   const [sel, setSel] = useState('original')
@@ -67,12 +77,18 @@ function Explorer({ model, names, onModel, onVersion }: { model: Model; names: s
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState<{ text: string; undo?: () => void } | null>(null)
+  const [mode, setMode] = useState<Mode>('weights')
+  const arch = useArch(model)
+  useEffect(() => { if (hello) setNotice({ text: hello }) }, [hello])
 
   useEffect(() => {
     try { localStorage.setItem(store, writeDrafts(drafts)) } catch { /* sense emmagatzematge */ }
   }, [drafts, store])
 
   const version = model.versions.find(v => v.id === sel)!
+  const sketch = arch.drafts[sel] ?? arch.empty
+  /** La proposta d'arquitectura només es barreja amb la seva pestanya: les altres mostren la versió. */
+  const design = tab === 'patch' && mode === 'architecture'
   const draft = drafts[sel] ?? EMPTY
   const update = (base: string, f: (d: Draft) => Draft) => setDrafts(ds => ({ ...ds, [base]: f(ds[base] ?? EMPTY) }))
   const layer = layers.find(l => l.id === layerId)!
@@ -95,15 +111,23 @@ function Explorer({ model, names, onModel, onVersion }: { model: Model; names: s
     const base = model.versions.find(v => v.id === first.base)!, y = model.points.val.y
     let all: AutoRound[] = [], now = first, before = ''
     setDrafts(ds => { before = signature(ds[first.base] ?? EMPTY); return ds })
+    let sketched: unknown
+    arch.setDrafts(ds => { sketched = ds[first.base]?.proposal; return ds })
+    if (first.mode === 'architecture') setMode('architecture')
     for (;;) {
-      const news = now.rounds, run: Run = { ...now, rounds: [...all, ...news] }
+      const news = now.rounds, run: Run = { ...first, ...now, rounds: [...all, ...news] }
       all = run.rounds
       setAuto(run)
       if (localStorage.getItem(seen)) return
-      if (news.length) setDrafts(ds => ({ ...ds, [run.base]: addRun(ds[run.base] ?? EMPTY, run, news, base.evaluation.val, y) }))
+      if (news.length && run.mode === 'architecture') arch.setDrafts(ds => ({ ...ds, [run.base]: addArchRun(ds[run.base] ?? arch.empty, run, news, model) }))
+      else if (news.length) setDrafts(ds => ({ ...ds, [run.base]: addRun(ds[run.base] ?? EMPTY, run, news, base.evaluation.val, y) }))
       if (run.status === 'done' && all.length === run.total) {
         const best = all.find(r => r.n === run.best)
-        if (best) setDrafts(ds => {
+        if (best?.trained) arch.setDrafts(ds => {
+          const d = ds[run.base] ?? arch.empty, r = d.rounds.find(x => x.trained?.id === best.trained!.id)
+          return r && d.proposal === sketched ? { ...ds, [run.base]: recoverArch(d, r) } : ds
+        })
+        else if (best) setDrafts(ds => {
           const d = ds[run.base] ?? EMPTY
           const r = d.rounds.find(x => x.evaluation?.id === best.evaluation)
           return r && signature(d) === before ? { ...ds, [run.base]: recover(d, r) } : ds
@@ -119,7 +143,7 @@ function Explorer({ model, names, onModel, onVersion }: { model: Model; names: s
         return
       }
     }
-  }, [model.versions, model.points])
+  }, [model.versions, model.points])  // `arch.setDrafts` és estable.
   useEffect(() => { void call<Run | null>(`/models/${model.name}/run`).then(r => { if (r) void follow(r) }, () => { /* ja es veurà en la pròxima acció */ }) }, [model.name, follow])
 
   const pick = (id: string) => { setSel(id); setChoice('auto'); setError(''); setNotice(null); setName('') }
@@ -156,6 +180,28 @@ function Explorer({ model, names, onModel, onVersion }: { model: Model; names: s
       setError((e as Error).message)
     }
     setSaving(false)
+  }
+  const [archName, setArchName] = useState('')
+  const settled = parseSettings(arch.settings)
+  /** Entrenada amb la configuració que hi ha ara al formulari. */
+  const current = !!sketch.trained && (typeof settled === 'string' || recipeKey(settled.recipe) === recipeKey(sketch.trained.recipe))
+  const trainArch = async () => {
+    setError(''); setNotice(null)
+    try {
+      const t = await arch.evaluate(sel)
+      setNotice({ text: t ? `Arquitectura entrenada: entre ${t.low} i ${t.high} encerts de ${t.val.total}.` : 'Entrenament cancel·lat. La proposta es conserva.' })
+    } catch (e) { setError((e as Error).message) }
+  }
+  const saveArch = async () => {
+    setSaving(true); setError('')
+    try { const base = sel, made = await arch.save(base, archName); arch.update(base, () => arch.empty); await onCreated(made) }
+    catch (e) { setError((e as Error).message) }
+    setSaving(false)
+  }
+  const discardArch = () => {
+    const base = sel, old = sketch
+    arch.update(base, d => ({ ...d, proposal: null, trained: undefined, reference: undefined, chain: [] })); setError('')
+    setNotice({ text: 'Proposta descartada. Les rondes es conserven.', undo: () => { arch.update(base, () => old); setNotice(null) } })
   }
   const discard = () => {
     const base = sel, old = draft
@@ -211,18 +257,22 @@ function Explorer({ model, names, onModel, onVersion }: { model: Model; names: s
 
       <main className="centre">
         <div className="tabs" role="tablist" aria-label="Vista" onKeyDown={tabKeys}>
-          {TABS.map(([id, text]) => <button key={id} id={`tab-${id}`} role="tab" aria-selected={tab === id} aria-controls="panel" tabIndex={tab === id ? 0 : -1} onClick={() => setTab(id)}>{text}{id === 'patch' && draft.changes.length > 0 && <span className="count">{draft.changes.length}</span>}</button>)}
+          {TABS.map(([id, text]) => <button key={id} id={`tab-${id}`} role="tab" aria-selected={tab === id} aria-controls="panel" tabIndex={tab === id ? 0 : -1} onClick={() => setTab(id)}>{text}{id === 'patch' && mode === 'weights' && draft.changes.length > 0 && <span className="count">{draft.changes.length}</span>}</button>)}
         </div>
         <div id="panel" className="panel" role="tabpanel" aria-labelledby={`tab-${tab}`}>
           {tab === 'structure' && <Structure model={model} version={sel} draft={draft.changes} changed={changed} against={changed.size ? against!.name : null} layer={layerId} onSelect={l => setLayerId(l.id)} onOpen={openLayer} />}
           {tab === 'matrix' && <Matrix model={model} version={sel} layer={layer} draft={draft.changes} focusRow={row} onEdit={(c, v) => { setRow(null); setNotice(null); update(sel, d => editByHand(d, c, v)) }} />}
           <div hidden={tab !== 'patch'}>
-            <Patch model={model} base={sel} baseName={version.name} draft={draft} fresh={!!ev && !stale && on > 0} run={auto}
+            <Patch mode={mode} names={names} arch={arch} onMode={m => { setMode(m); setError(''); setNotice(null) }}
+              onRecoverArch={r => { arch.update(sel, d => recoverArch(d, r)); setError(''); setNotice({ text: r.trained ? 'Ronda recuperada.' : 'Ronda recuperada. Torna-la a entrenar per desar-la.' }) }}
+              onArchProposal={(b, p, about) => { arch.update(b, d => propose(d, p, about)); setNotice({ text: "Arquitectura proposada. Revisa-la i entrena-la." }) }}
+              model={model} base={sel} baseName={version.name} draft={draft} fresh={!!ev && !stale && on > 0} run={auto}
               onRun={r => void follow(r)}
               onRecover={r => { update(sel, d => recover(d, r)); setError(''); setNotice({ text: r.evaluation ? 'Ronda recuperada.' : 'Ronda recuperada. Torna-la a avaluar per desar-la.' }) }}
               onProposal={(b, p) => { update(b, d => mergeProposal(d, p)); setNotice({ text: `${plural(p.changes.length, 'canvi proposat', 'canvis proposats')}. Revisa'ls i avalua el pegat.` }) }}
               onToggle={(ks, v) => { setNotice(null); update(sel, d => ({ ...d, changes: d.changes.map(c => ks.includes(key(c)) ? { ...c, on: v } : c) })) }}
               onRemove={k => { setNotice(null); update(sel, d => ({ ...d, changes: d.changes.filter(c => key(c) !== k) })) }} />
+            {model.origin && <OriginPanel name={model.name} o={model.origin} />}
             {version.changes.length > 0 && <div className="pane history">
               <h3>Com es va fer {version.name}</h3>
               <p className="muted">{plural(version.changes.filter(c => c.author === 'llm').length, "canvi de l'LLM", "canvis de l'LLM")} i {plural(version.changes.filter(c => c.author === 'manual').length, 'canvi fet a mà', 'canvis fets a mà')}.</p>
@@ -233,8 +283,19 @@ function Explorer({ model, names, onModel, onVersion }: { model: Model; names: s
         <footer className="bar">
           {error ? <p className="error" role="alert">{error}</p>
             : <p className="status" role="status">{notice ? <>{notice.text}{notice.undo && <button className="link" onClick={notice.undo}>Desfés</button>}</>
+              : design ? sketch.trained ? 'Proposta entrenada, sense desar' : sketch.proposal ? 'Proposta sense entrenar' : `Sense cap proposta sobre ${version.name}`
               : draft.changes.length ? `${on} de ${plural(draft.changes.length, 'canvi marcat', 'canvis marcats')}, sobre ${version.name}` : `Sense canvis sobre ${version.name}`}</p>}
-          {job?.base === sel
+          {design ? arch.job?.base === sel
+              ? <><span className="muted">{arch.job.text}</span><progress value={arch.job.progress} aria-label={arch.job.text} /><button className="btn" disabled={!arch.job.id} onClick={() => void arch.cancel().catch(e => setError(e.message))}><X size={16} aria-hidden />Cancel·la</button></>
+              : sketch.proposal && <>
+                <button className="btn quiet" onClick={discardArch}><Trash2 size={16} aria-hidden />Descarta</button>
+                {!current && <button className={sketch.trained ? 'btn' : 'btn primary'} disabled={!!arch.job || auto?.status === 'running'} onClick={() => void trainArch()}><Play size={16} aria-hidden />{sketch.trained ? 'Torna a entrenar' : 'Entrena i avalua'}</button>}
+                {sketch.trained && <form className="save" onSubmit={e => { e.preventDefault(); void saveArch() }}>
+                  <input aria-label="Nom del model nou" placeholder="Nom del model nou" maxLength={60} required value={archName} onChange={e => setArchName(e.target.value)} />
+                  <button className="btn primary" disabled={saving || !archName.trim()}><Save size={16} aria-hidden />{saving ? 'Desant…' : 'Desa com a model'}</button>
+                </form>}
+              </>
+            : job?.base === sel
             ? <><progress value={job.progress} aria-label="Progrés de l'avaluació" /><button className="btn" onClick={() => job.id && void call(`/jobs/${job.id}/cancel`, undefined, 'POST').catch(e => setError(e.message))}><X size={16} aria-hidden />Cancel·la</button></>
             : draft.changes.length > 0 ? <>
               <button className="btn quiet" onClick={discard}><Trash2 size={16} aria-hidden />Descarta</button>
@@ -244,13 +305,16 @@ function Explorer({ model, names, onModel, onVersion }: { model: Model; names: s
                     <button className="btn primary" disabled={saving}><Save size={16} aria-hidden />{saving ? 'Desant…' : 'Desa la versió'}</button>
                   </form>
                 : <button className="btn primary" disabled={!on || !!job} onClick={() => void evaluate()}><Play size={16} aria-hidden />{ev ? 'Torna a avaluar' : 'Avalua'}{on > 0 && ` ${plural(on, 'canvi', 'canvis')}`}</button>}
-            </> : tab !== 'patch' && <button className="btn primary" onClick={() => { setTab('patch'); setTimeout(() => document.getElementById('goal')?.focus()) }}>Demana un pegat a l'LLM</button>}
+            </> : tab !== 'patch' && <button className="btn primary" onClick={() => { setTab('patch'); setTimeout(() => document.getElementById('goal')?.focus()) }}>Demana una proposta a l'LLM</button>}
         </footer>
       </main>
 
-      <Evaluation model={model} title={ev ? 'el pegat' : version.name} now={ev ? { val: ev.val } : version.evaluation} ref_={ref}
+      {design && sketch.trained && sketch.reference
+        ? <Evaluation model={model} title="la proposta" now={{ val: sketch.trained.val }} ref_={{ name: 'la referència', evaluation: { val: sketch.reference.val } }}
+            options={[]} choice="auto" auto={null} onChoice={() => {}} stale={false} pending={false} />
+        : <Evaluation model={model} title={ev ? 'el pegat' : version.name} now={ev ? { val: ev.val } : version.evaluation} ref_={ref}
         options={options} choice={choice} auto={model.versions.find(v => v.id === autoId)?.name ?? null}
-        onChoice={setChoice} stale={stale} pending={!ev && draft.changes.length > 0} />
+        onChoice={setChoice} stale={stale} pending={!ev && draft.changes.length > 0} />}
     </div>
   )
 }

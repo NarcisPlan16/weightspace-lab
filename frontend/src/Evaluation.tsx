@@ -4,7 +4,7 @@ import type { Model, Result, Split, Version } from './api'
 import { compare, de, plural, signed } from './model'
 
 interface Props {
-  model: Model; title: string; now: Partial<Record<Split, Result>>; ref_: Version | null
+  model: Model; title: string; now: Partial<Record<Split, Result>>; ref_: { name: string; evaluation: Partial<Record<Split, Result>> } | null
   options: Version[]; choice: string; auto: string | null; onChoice: (id: string) => void; stale: boolean; pending: boolean
 }
 const SPLITS: Record<Split, string> = { val: 'Validació', test: 'Prova' }
@@ -54,9 +54,9 @@ export default function Evaluation({ model, title, now, ref_, options, choice, a
           {(['val', 'test'] as Split[]).map(s => {
             const n = now[s], b = ref_?.evaluation[s]
             return <tr key={s}><th scope="row">{SPLITS[s]}</th>
-              {ref_ && <td className="num">{b!.correct}</td>}
+              {ref_ && <td className="num">{b ? b.correct : '…'}</td>}
               {n ? <td className="num">{n.correct}</td> : <td className="num" colSpan={2}>en desar</td>}
-              {ref_ && n && <td className="num">{signed(n.correct - b!.correct)}</td>}</tr>
+              {ref_ && n && <td className="num">{b ? signed(n.correct - b.correct) : '…'}</td>}</tr>
           })}
         </tbody>
       </table>

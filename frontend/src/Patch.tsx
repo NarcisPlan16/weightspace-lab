@@ -1,29 +1,37 @@
 import { X } from 'lucide-react'
 import { Fragment } from 'react'
-import type { Change, DraftChange, Model, Proposal, Run } from './api'
+import type { ArchProposal, Change, DraftChange, Model, Proposal, Run } from './api'
+import { emptyArch, type propose, type ArchRound } from './arch'
+import Architecture from './Architecture'
 import Ask from './Ask'
 import { de, fmt, key, label, signature, signed, type Draft, type Round } from './model'
 import { Provenance } from './Provenance'
 import RunPanel from './RunPanel'
+import type { Arch } from './useArch'
+
+export type Mode = 'weights' | 'architecture'
 
 export interface Props {
   model: Model; base: string; baseName: string; draft: Draft; run: Run | null
   /** El pegat actual està avaluat i no ha canviat des d'aleshores. */
   fresh: boolean
+  mode: Mode; names: string[]; arch: Arch; onMode: (m: Mode) => void; onRecoverArch: (r: ArchRound) => void
+  onArchProposal: (base: string, p: ArchProposal, about: Parameters<typeof propose>[2]) => void
   onProposal: (base: string, p: Proposal & { changes: Change[] }) => void
   onRun: (r: Run) => void; onRecover: (r: Round) => void
   onToggle: (keys: string[], on: boolean) => void; onRemove: (k: string) => void
 }
 export default function Patch(p: Props) {
   const active = p.run?.status === 'running'
+  const design = p.mode === 'architecture', library = design ? (p.arch.drafts[p.base] ?? emptyArch(p.model)) : p.draft
   return (
     <div className="pane">
-      <div className="pane-head"><div><h2>Pegat</h2><p className="muted">Parteix {de(p.baseName)}. Demana canvis a un LLM o edita pesos a la matriu.</p></div></div>
+      <div className="pane-head"><div><h2>Proposta</h2><p className="muted">Parteix {de(p.baseName)}. {design ? "L'LLM proposa una arquitectura, que s'entrena i es compara aquí." : 'Demana canvis a un LLM o edita pesos a la matriu.'}</p></div></div>
       {p.run && (active || p.run.base === p.base) && <RunPanel key={p.run.id} run={p.run} here={p.run.base === p.base} />}
       <div hidden={active}><Ask {...p} /></div>
-      <Rounds {...p} />
-      <Changes {...p} />
-      {p.draft.chain.map(id => p.draft.library[id]).filter(Boolean).map(x => <Provenance key={x.id} p={x} />)}
+      {design ? <Architecture model={p.model} draft={library as ReturnType<typeof emptyArch>} version={p.model.versions.find(v => v.id === p.base)!} settings={p.arch.settings} onRecover={p.onRecoverArch} />
+        : <><Rounds {...p} /><Changes {...p} /></>}
+      {library.chain.map(id => library.library[id]).filter(Boolean).map(x => <Provenance key={x.id} p={x} />)}
     </div>
   )
 }
