@@ -100,6 +100,22 @@ A la pestanya «Proposta», tria **Arquitectura** en lloc de **Pesos**. Funciona
 
 **Desar.** L'arquitectura es desa com un model nou a `data/models`, amb l'origen anotat, i llavors es mesura la prova. El model de partida no canvia, i els seus canvis de pesos no passen al nou. Fins que no la desis, el resultat viu a la memòria del backend: si el reinicies, cal tornar-la a entrenar.
 
+## Exportar un model
+
+«Exporta» baixa la versió triada com un model complet (format `weightspace-mlp-2d-2`): mides, activacions, pesos i dades. Per tornar-lo a obrir, copia el fitxer a `data/models` i recarrega la pàgina. La versió exportada n'és l'«Original». L'origen d'una arquitectura només es conserva si exportes l'original.
+
+**El fitxer porta les dades**, també els punts de prova, perquè sense elles no es pot avaluar. Tingues-ho present abans de compartir-lo.
+
+Els pesos són a `state`:
+
+```python
+import torch
+
+model = torch.load("mlp-2d-v2.pt", weights_only=True)
+model["state"]["capa1.weight"]  # els pesos
+model["exported"]               # d'on surt: model, versió i data
+```
+
 ## Desenvolupament
 
 ```powershell

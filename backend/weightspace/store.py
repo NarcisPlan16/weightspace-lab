@@ -131,4 +131,11 @@ class Workspace:
         return v
 
     def export(self, vid: str, path: Path) -> None:
-        torch.save(self.state(vid), path)
+        """Un model complet, amb les dades, que es pot tornar a obrir copiant-lo a la carpeta de models."""
+        v = self.version(vid)
+        # L'origen són els resultats dels pesos originals: una versió canviada no els pot heretar.
+        origin = self.adapter.origin if vid == ORIGINAL else None
+        blob = self.adapter.with_network(self.adapter.layers, self.state(vid), f"Exportat de «{self.name}», {v['name']}.", origin)
+        blob["exported"] = {"model": self.name, "model_sha256": self.sha, "version": vid, "version_name": v["name"],
+                            "created": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+        torch.save(blob, path)

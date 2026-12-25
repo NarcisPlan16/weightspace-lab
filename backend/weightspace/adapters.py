@@ -21,8 +21,12 @@ Steps = Generator[float, None, dict[str, Any]]
 class Adapter(Protocol):
     family: str
     state: State
+    layers: Layers
+    origin: dict[str, Any] | None
 
     def structure(self) -> dict[str, Any]: ...
+    def with_network(self, layers: Layers, state: State, note: str, origin: dict[str, Any] | None) -> dict[str, Any]:
+        """El fitxer d'un model nou amb una altra xarxa i les mateixes dades."""
     def evaluate(self, state: State, split: str) -> Steps:
         """Fa `yield` del progrés (0 a 1) i retorna el resultat."""
     def metrics(self) -> list[dict[str, Any]]:
