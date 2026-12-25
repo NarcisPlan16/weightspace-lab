@@ -1,12 +1,11 @@
 import { ArrowRight, Pencil } from 'lucide-react'
 import { useState } from 'react'
 import { type DraftChange, type Layer, type Model } from './api'
-import Blocks, { type At } from './Blocks'
+import Blocks, { everyNeuron, type At } from './Blocks'
 import { grouped, t } from './i18n'
 import { de, plural } from './model'
 import Network, { WeightLegend, whole } from './Network'
 
-const NEURONS = 64, CONNECTIONS = 6000  // Beyond this, the model is seen by blocks.
 
 interface Props {
   model: Model; version: string; draft: DraftChange[]; changed: Map<string, string>; against: string | null
@@ -22,9 +21,7 @@ function changedIn(l: Layer, changed: Map<string, string>) {
 
 export default function Structure({ model, version, draft, changed, against, layer, onSelect, onOpen, at, onAt }: Props) {
   const { layers, inputs, params, note } = model.structure
-  // Every neuron is only drawn for a small chain of layers.
-  const small = inputs.length <= NEURONS && layers.every((l, i) => l.inputs <= NEURONS && l.outputs <= NEURONS && (!i || l.inputs === layers[i - 1].outputs))
-    && layers.reduce((n, l) => n + l.inputs * l.outputs, 0) <= CONNECTIONS
+  const small = everyNeuron(model)
   const [open, setOpen] = useState(true)
   const cols = { gridTemplateColumns: `repeat(${layers.length + 1}, minmax(0, 1fr))` }
   return (

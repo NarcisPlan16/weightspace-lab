@@ -20,7 +20,7 @@ El resum i les explicacions que escriu l'LLM surten en l'idioma triat en el mome
 
 **Estructura** mostra les capes de l'entrada a la sortida, amb dimensions, paràmetres i activació. En models petits, cada capa fa de capçalera de la seva columna de neurones. Les capes amb canvis porten una marca. Des d'aquí s'obre la matriu.
 
-Es dibuixen totes les neurones i connexions quan cap capa té més de 64 neurones o entrades i hi ha com a màxim 6.000 connexions. Els models més grans es veuen **per blocs**:
+Es dibuixen totes les neurones i connexions quan les capes són consecutives (cadascuna rep el que dona l'anterior), cap capa té més de 64 neurones o entrades i hi ha com a màxim 6.000 connexions. Els models més grans es veuen **per blocs**:
 
 - Del model s'entra en un grup repetit (×12), un bloc, una capa, un mapa de la seva matriu i les neurones d'una zona.
 - Un clic selecciona un bloc i en mostra les dades. Un doble clic, Retorn o **Obre** hi entren. Esc o la ruta de dalt tornen enrere. Dins d'un bloc, l'anterior i el següent són a un pas.

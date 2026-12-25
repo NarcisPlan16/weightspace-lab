@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { call, type DraftChange, type Layer, type Model, type Slice } from './api'
 import { decimal, t } from './i18n'
 import { fmt, inputName, key, parseNumber } from './model'
+import { range } from './Network'
 
 interface Props {
   model: Model; version: string; layer: Layer; draft: DraftChange[]; focusRow: number | null
@@ -83,7 +84,7 @@ function Grid({ model, version, layer, draft, focusRow, onEdit, param, title, co
       <h3>{title} <span className="muted">{bias ? R : `${R} × ${C}`}</span></h3>
       {(R > s.window || C > s.window) && (
         <div className="window">
-          <span>{t(`Rows ${s.row + 1}–${s.row + nr} of ${R}, columns ${s.col + 1}–${s.col + nc} of ${C}`, `Files ${s.row + 1}–${s.row + nr} de ${R}, columnes ${s.col + 1}–${s.col + nc} de ${C}`)}</span>
+          <span>{range('row', s.row, s.row + nr)} {t('of', 'de')} {R}, {range('col', s.col, s.col + nc).toLowerCase()} {t('of', 'de')} {C}</span>
           <button className="icon" aria-label={t('Previous rows', 'Files anteriors')} disabled={!s.row} onClick={() => setAt([s.row - s.window, s.col])}><ChevronLeft size={16} className="up" /></button>
           <button className="icon" aria-label={t('Next rows', 'Files següents')} disabled={s.row + nr >= R} onClick={() => setAt([s.row + s.window, s.col])}><ChevronRight size={16} className="up" /></button>
           <button className="icon" aria-label={t('Previous columns', 'Columnes anteriors')} disabled={!s.col} onClick={() => setAt([s.row, s.col - s.window])}><ChevronLeft size={16} /></button>

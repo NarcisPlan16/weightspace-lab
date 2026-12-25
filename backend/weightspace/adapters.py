@@ -151,6 +151,7 @@ class MLP2D:
             "inputs": ["x", "y"],
             "layers": layers,
             "tree": outline(layers, "series"),
+            "flow": "series",
             "params": sum(x["params"] for x in layers),
             "note": self.note,
         }

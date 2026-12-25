@@ -4,14 +4,15 @@ import { type Block, type DraftChange, type Layer, type Model } from './api'
 import Heatmap from './Heatmap'
 import { grouped, t } from './i18n'
 import { plural } from './model'
-import Network, { WeightLegend, whole } from './Network'
+import Network, { range, WeightLegend, whole } from './Network'
 
 const DIRECT = 64  // A matrix up to this size is drawn neuron by neuron.
+const NEURONS = 64, CONNECTIONS = 6000  // Beyond this, the model is seen by blocks.
 const SHOWN = 32  // Zones per side of a map, and neurons per side of an opened zone.
 const FOLD = 12  // With more layers, the sidebar shows the tree folded.
 
 /** Where the structure view is: the open block, the selected one and, inside a layer, a zone of its weights. */
-export interface At { open: string | null; sel: string | null; zone: { i: number; j: number; cell: string } | null; cell?: string }
+export interface At { open: string | null; sel: string | null; zone: { i: number; j: number; param: string } | null; cell?: string }
 export const TOP: At = { open: null, sel: null, zone: null }
 
 const inside = (n: Block): string[] => n.kind === 'layer' ? [n.layer] : n.children.flatMap(inside)
@@ -24,6 +25,12 @@ export function trail(nodes: Block[], id: string): Block[] {
     if (rest.length) return [n, ...rest]
   }
   return []
+}
+
+/** Every neuron is only drawn for a small chain of layers. */
+export function everyNeuron({ structure: { inputs, layers } }: Model) {
+  return inputs.length <= NEURONS && layers.every((l, i) => l.inputs <= NEURONS && l.outputs <= NEURONS && (!i || l.inputs === layers[i - 1].outputs))
+    && layers.reduce((n, l) => n + l.inputs * l.outputs, 0) <= CONNECTIONS
 }
 
 /** The level that shows a layer in its place. */
@@ -43,17 +50,14 @@ const parameters = (n: number) => `${grouped(n)} ${n === 1 ? t('parameter', 'par
 const layersIn = (n: number) => t(plural(n, 'layer', 'layers'), plural(n, 'capa', 'capes'))
 const residual = (n: Block) => n.residual ? <span>{t('+ input', '+ entrada')}</span> : null
 
-/** The names say nothing about the top level: it follows its blocks and, if it only has layers, their sizes. */
-function topFlow(tree: Block[], layers: Layer[]) {
-  const blocks = tree.flatMap(n => n.kind === 'layer' ? [] : [n.flow])
-  if (blocks.length) return blocks.every(f => f === 'series') ? 'series' : 'unknown'
-  return layers.every((l, i) => !i || l.inputs === layers[i - 1].outputs) ? 'series' : 'unknown'
-}
+/** Where the zones of a map start along a side of n, with n at the end. */
+const limits = (n: number) => Array.from({ length: Math.min(SHOWN, n) + 1 }, (_, z) => Math.floor(z * n / Math.min(SHOWN, n)))
+const zoneOf = (n: number, at: number) => limits(n).findIndex(x => x > at) - 1
 
 /** Where each piece of a side of the matrix starts: the zones of the map, cut so that none is larger than a view. */
 function pieces(n: number) {
-  const k = Math.min(SHOWN, n), out: number[] = []
-  for (let z = 0; z < k; z++) for (let a = Math.floor(z * n / k); a < Math.floor((z + 1) * n / k); a += SHOWN) out.push(a)
+  const lim = limits(n), out: number[] = []
+  for (let z = 0; z + 1 < lim.length; z++) for (let a = lim[z]; a < lim[z + 1]; a += SHOWN) out.push(a)
   return [...out, n]
 }
 
@@ -72,15 +76,21 @@ export default function Blocks(p: Props) {
   const root = useRef<HTMLDivElement>(null)
   const pending = useRef<string | null>(null)
 
-  // What gets the focus may still be loading.
+  // What gets the focus may still be loading: until then it waits on the name of the level.
   useEffect(() => {
-    const go = () => {
-      const el = pending.current && root.current!.querySelector<HTMLElement>(pending.current)
-      if (el) { el.focus(); pending.current = null }
-      return !pending.current
-    }
-    if (go()) return
-    const watch = new MutationObserver(() => { if (go()) watch.disconnect() })
+    const wanted = pending.current
+    if (!wanted) return
+    pending.current = null
+    const find = () => root.current!.querySelector<HTMLElement>(wanted)
+    const now = find()
+    if (now) { now.focus(); return }
+    const level = root.current!.querySelector<HTMLElement>('[data-level]')!
+    level.focus()
+    const watch = new MutationObserver(() => {
+      const el = find()
+      if (el && document.activeElement === level) el.focus()
+      if (el || document.activeElement !== level) watch.disconnect()
+    })
     watch.observe(root.current!, { childList: true, subtree: true })
     return () => watch.disconnect()
   }, [at])
@@ -90,19 +100,25 @@ export default function Blocks(p: Props) {
   const enter = (n: Block) => { pickLayer(n); move({ open: n.id, sel: null, zone: null }, '[data-first], .heat:not([data-bias=true]) [tabindex="0"]') }
   /** Back to the level `k` of the path (-1 is the whole model), on the block one comes from. */
   const back = (k: number) => move({ open: path[k]?.id ?? null, sel: path[k + 1].id, zone: null }, `[data-id="${CSS.escape(path[k + 1].id)}"]`)
-  const up = () => zone ? move({ ...at, zone: null, cell: zone.cell }, `[data-cell="${CSS.escape(zone.cell)}"]`) : back(path.length - 2)
+  const up = () => {
+    if (!zone) return back(path.length - 2)
+    // The cell of the map that holds what is on screen, which the arrows may have moved.
+    const col = zone.param === layer!.bias ? 0 : zoneOf(layer!.inputs, pieces(layer!.inputs)[zone.j])
+    const cell = `${zone.param}:${zoneOf(layer!.outputs, pieces(layer!.outputs)[zone.i])},${col}`
+    move({ ...at, zone: null, cell }, `[data-cell="${CSS.escape(cell)}"]`)
+  }
 
   const crumbs = [{ name: t('Model', 'Model'), go: () => back(-1) }, ...path.map((n, k) => ({ name: n.name, go: () => back(k) }))]
   let rows: number[] = [], cols: number[] = [], here = ''
   if (layer && zone) {
     rows = pieces(layer.outputs); cols = pieces(layer.inputs)
-    here = t(`Rows ${rows[zone.i] + 1}–${rows[zone.i + 1]}, columns ${cols[zone.j] + 1}–${cols[zone.j + 1]}`, `Files ${rows[zone.i] + 1}–${rows[zone.i + 1]}, columnes ${cols[zone.j] + 1}–${cols[zone.j + 1]}`)
+    here = `${range('row', rows[zone.i], rows[zone.i + 1])}, ${range('col', cols[zone.j], cols[zone.j + 1]).toLowerCase()}`
     crumbs.at(-1)!.go = up
     crumbs.push({ name: here, go: () => {} })
   }
 
   const children = !node ? tree : node.kind === 'layer' ? [] : node.children
-  const flow = !node ? topFlow(tree, layers) : node.kind === 'layer' ? 'unknown' : node.flow
+  const flow = !node ? model.structure.flow : node.kind === 'layer' ? 'unknown' : node.flow
   const selected = children.find(n => n.id === at.sel)
   const siblings = path.length > 1 ? (path.at(-2) as Exclude<Block, { kind: 'layer' }>).children : tree
   const k = node ? siblings.findIndex(n => n.id === node.id) : -1
@@ -120,7 +136,7 @@ export default function Blocks(p: Props) {
         <ol>
           {crumbs.map((c, i) => <li key={i}>
             {i > 0 && <ChevronRight size={14} aria-hidden />}
-            {i === crumbs.length - 1 ? <span aria-current="location">{c.name}</span> : <button className="link" onClick={c.go}>{c.name}</button>}
+            {i === crumbs.length - 1 ? <span aria-current="location" tabIndex={-1} data-level>{c.name}</span> : <button className="link" onClick={c.go}>{c.name}</button>}
           </li>)}
         </ol>
       </nav>
@@ -170,7 +186,7 @@ export default function Blocks(p: Props) {
           : <div className="heats">
             {[false, true].map(bias => <Heatmap key={`${layer.id} ${bias}`} model={model.name} version={p.version} param={bias ? layer.bias : layer.weight} bias={bias}
               title={bias ? t('Biases', 'Biaixos') : t('Weights', 'Pesos')} changed={changed} draft={p.draft} back={at.cell ?? null}
-              onOpen={(r, c, cell) => move({ ...at, cell: undefined, zone: { i: pieces(layer.outputs).indexOf(r), j: bias ? 0 : pieces(layer.inputs).indexOf(c), cell } }, '[data-first]')} />)}
+              onOpen={(r, c) => move({ ...at, cell: undefined, zone: { i: pieces(layer.outputs).indexOf(r), j: bias ? 0 : pieces(layer.inputs).indexOf(c), param: bias ? layer.bias : layer.weight } }, '[data-first]')} />)}
           </div>}
       </>}
 
@@ -212,16 +228,18 @@ function Facts({ node, model, changed, onOpen }: Props & { node: Block }) {
 }
 
 /** The layers in the sidebar: a flat list, or the folded tree when there are many. */
-export function LayerList({ model, changed, layer, onPick, onMatrix }: { model: Model; changed: Map<string, string>; layer: string; onPick: (l: Layer) => void; onMatrix: (l: Layer) => void }) {
+export function LayerList({ model, changed, current, onPick, onMatrix }: { model: Model; changed: Map<string, string>; current: string; onPick: (l: Layer) => void; onMatrix: (l: Layer) => void }) {
   const { layers, tree } = model.structure
   const [open, setOpen] = useState<Record<string, boolean>>({})
+  // The groups that hold the current block or layer are opened. They can be closed again.
+  useEffect(() => setOpen(o => ({ ...o, ...Object.fromEntries(trail(tree, current).slice(0, -1).map(n => [n.id, true])) })), [current])
   const count = (n: number) => n > 0 && <span className="count"><Pencil size={11} aria-hidden />{n}<span className="sr"> {n === 1 ? t('weight changed', 'pes canviat') : t('weights changed', 'pesos canviats')}</span></span>
   const row = (l: Layer, name: string) => <li key={l.id}>
-    <button aria-current={layer === l.id || undefined} onClick={() => onPick(l)}>{name}{count([...changed.values()].filter(p => p === l.weight || p === l.bias).length)}</button>
+    <button aria-current={current === l.id || undefined} onClick={() => onPick(l)}>{name}{count([...changed.values()].filter(p => p === l.weight || p === l.bias).length)}</button>
     <button className="dims" title={t(`Open the matrix: weights ${l.outputs} × ${l.inputs}, biases ${l.outputs}`, `Obre la matriu: pesos ${l.outputs} × ${l.inputs}, biaixos ${l.outputs}`)} onClick={() => onMatrix(l)}>{l.outputs} × {l.inputs}<span className="sr">, {t(`open the matrix of ${l.name}`, `obre la matriu de ${l.name}`)}</span></button>
   </li>
   const branch = (n: Block): React.ReactNode => n.kind === 'layer' ? row(layers.find(l => l.id === n.layer)!, n.name) : <li key={n.id} className="group">
-    <button aria-expanded={!!open[n.id]} onClick={() => setOpen({ ...open, [n.id]: !open[n.id] })}>
+    <button aria-current={current === n.id || undefined} aria-expanded={!!open[n.id]} onClick={() => setOpen({ ...open, [n.id]: !open[n.id] })}>
       <ChevronDown size={14} aria-hidden /><span>{n.name}{n.kind === 'repeat' && ` ×${n.children.length}`}</span>{count(changedUnder(n, model, changed))}
     </button>
     {open[n.id] && <ul className="tree">{n.children.map(branch)}</ul>}

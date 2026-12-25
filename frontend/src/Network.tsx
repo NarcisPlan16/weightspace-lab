@@ -1,6 +1,6 @@
 import { useEffect, useState, type FocusEvent } from 'react'
 import { call, type DraftChange, type Layer, type Model, type Slice } from './api'
-import { t } from './i18n'
+import { grouped, t } from './i18n'
 import { fmt, inputName, key } from './model'
 
 /** A layer, or the piece of it between `rows` (its neurons) and `cols` (its inputs). */
@@ -23,6 +23,13 @@ async function piece(url: string, [r0, r1]: [number, number], [c0, c1]: [number,
     values.push(...band); r += step
   }
   return { values, max }
+}
+
+/** Rows or columns `from` + 1 to `to`, in words. */
+export function range(side: 'row' | 'col', from: number, to: number) {
+  const one = to - from === 1
+  const word = side === 'row' ? one ? t('Row', 'Fila') : t('Rows', 'Files') : one ? t('Column', 'Columna') : t('Columns', 'Columnes')
+  return `${word} ${grouped(from + 1)}${one ? '' : `–${grouped(to)}`}`
 }
 
 interface Props {

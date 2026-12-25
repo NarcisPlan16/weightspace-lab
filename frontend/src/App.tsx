@@ -8,7 +8,7 @@ import { addArchRun, propose, recoverArch, recipeKey, parseSettings } from './ar
 import { OriginPanel } from './Architecture'
 import Patch, { type Mode } from './Patch'
 import { Provenance } from './Provenance'
-import { LayerList, placeOf, TOP, type At } from './Blocks'
+import { everyNeuron, LayerList, placeOf, TOP, type At } from './Blocks'
 import Structure from './Structure'
 import { useArch } from './useArch'
 import { addRound, addRun, differing, editByHand, EMPTY, key, makeRound, mergeProposal, plural, readDrafts, recover, signature, writeDrafts, type Draft } from './model'
@@ -296,7 +296,7 @@ function Explorer({ active, model, names, hello, picker, onModel, onCreated, onV
       <Sidebar>
         <nav aria-label={t('Model layers', 'Capes del model')}>
           <h2>{t('Model', 'Model')}</h2>
-          <LayerList model={model} changed={changed} layer={layerId} onPick={l => { setLayerId(l.id); setRow(null); setAt(placeOf(model, l.id)) }} onMatrix={openLayer} />
+          <LayerList model={model} changed={changed} current={tab === 'structure' && !everyNeuron(model) ? at.sel ?? at.open ?? layerId : layerId} onPick={l => { setLayerId(l.id); setRow(null); setAt(placeOf(model, l.id)) }} onMatrix={openLayer} />
         </nav>
         <nav aria-label={t('Versions', 'Versions')}>
           <h2>{t('Versions', 'Versions')}</h2>

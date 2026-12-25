@@ -2,6 +2,9 @@ import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { call, type DraftChange } from './api'
 import { grouped, t } from './i18n'
 import { fmt, plural } from './model'
+import { range } from './Network'
+
+const STRONGEST = 80  // Percent of the data colour. Up to here the dark ink keeps a 4.5:1 contrast on it.
 
 interface MapData { shape: [number, number]; rows: number[]; cols: number[]; mean: number[][]; peak: number[][]; max: number }
 
@@ -9,7 +12,7 @@ interface Props {
   model: string; version: string; param: string; bias?: boolean; title: string; changed: Map<string, string>; draft: DraftChange[]
   /** The cell to come back to, as `data-cell`. */
   back: string | null
-  onOpen: (row: number, col: number, cell: string) => void
+  onOpen: (row: number, col: number) => void
 }
 
 export default function Heatmap({ model, version, param, bias, title, changed, draft, back, onOpen }: Props) {
@@ -37,15 +40,13 @@ export default function Heatmap({ model, version, param, bias, title, changed, d
     marks.set(id, (marks.get(id) ?? 0) + 1)
   }
   const strongest = Math.max(...m.mean.flat().map(Math.abs)) || 1
-  const span = (lim: number[], i: number) => lim[i + 1] - lim[i] === 1 ? grouped(lim[i] + 1) : `${grouped(lim[i] + 1)}–${grouped(lim[i + 1])}`
-  const where = (i: number, j: number) => bias ? t(`Rows ${span(m.rows, i)}, bias`, `Files ${span(m.rows, i)}, biaix`)
-    : t(`Rows ${span(m.rows, i)}, columns ${span(m.cols, j)}`, `Files ${span(m.rows, i)}, columnes ${span(m.cols, j)}`)
+  const where = (i: number, j: number) => `${range('row', m.rows[i], m.rows[i + 1])}, ${bias ? t('bias', 'biaix') : range('col', m.cols[j], m.cols[j + 1]).toLowerCase()}`
   const text = (i: number, j: number) => {
     const n = marks.get(`${i},${j}`)
     return `${where(i, j)}: ${t('mean', 'mitjana')} ${fmt(m.mean[i][j])}, ${t('largest absolute value', 'màxim absolut')} ${fmt(m.peak[i][j])}${n ? `. ${t(plural(n, 'weight changed', 'weights changed'), plural(n, 'pes canviat', 'pesos canviats'))}` : ''}`
   }
   const at: [number, number] = [Math.min(cur[0], nr - 1), Math.min(cur[1], nc - 1)]
-  const open = (i: number, j: number) => onOpen(m.rows[i], m.cols[j], `${param}:${i},${j}`)
+  const open = (i: number, j: number) => onOpen(m.rows[i], m.cols[j])
   const keys = (e: KeyboardEvent, i: number, j: number) => {
     if (e.ctrlKey || e.metaKey) return  // Ctrl+Enter evaluates.
     const d = ({ ArrowUp: [i - 1, j], ArrowDown: [i + 1, j], ArrowLeft: [i, j - 1], ArrowRight: [i, j + 1], Home: [i, 0], End: [i, nc - 1] } as Record<string, number[]>)[e.key]
@@ -70,7 +71,7 @@ export default function Heatmap({ model, version, param, bias, title, changed, d
                 const n = marks.get(`${i},${j}`), here = at[0] === i && at[1] === j
                 return <button key={j} role="gridcell" data-cell={`${param}:${i},${j}`} data-mod={!!n} aria-selected={here} tabIndex={here ? 0 : -1}
                   aria-label={text(i, j)} title={text(i, j)} onClick={() => setCur([i, j])} onFocus={() => setCur([i, j])} onDoubleClick={() => open(i, j)} onKeyDown={e => keys(e, i, j)}
-                  style={n ? undefined : { background: `color-mix(in oklab, var(${v < 0 ? '--c0' : '--c1'}) ${Math.round(85 * Math.abs(v) / strongest)}%, var(--surface))`, color: Math.abs(v) / strongest > 0.6 ? '#fff' : undefined }}>
+                  style={n ? undefined : { background: `color-mix(in oklab, var(${v < 0 ? '--c0' : '--c1'}) ${Math.round(STRONGEST * Math.abs(v) / strongest)}%, var(--surface))` }}>
                   {n ?? (v < 0 ? '−' : '')}
                 </button>
               })}

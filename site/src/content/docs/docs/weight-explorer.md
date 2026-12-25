@@ -20,7 +20,7 @@ The summary and explanations written by the LLM come in the language selected wh
 
 **Structure** shows the layers from input to output, with dimensions, parameters and activation. In small models, each layer heads its column of neurons. Layers with changes are marked. The matrix opens from here.
 
-Every neuron and connection is drawn when no layer has more than 64 neurons or inputs and there are at most 6,000 connections. Larger models are shown **by blocks**:
+Every neuron and connection is drawn when the layers are consecutive (each one takes what the one before gives out), no layer has more than 64 neurons or inputs and there are at most 6,000 connections. Larger models are shown **by blocks**:
 
 - You go from the model into a repeated group (×12), a block, a layer, a map of its matrix and the neurons of one zone.
 - A click selects a block and shows its data. A double click, Enter or **Open** goes inside. Esc or the path at the top goes back. Inside a block, the previous and next ones are one step away.

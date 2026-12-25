@@ -55,4 +55,5 @@ def test_a_block_of_numbered_layers_is_kept():
 def test_the_example_is_a_flat_series(tmp_path):
     train_example(tmp_path / "m.pt")
     s = MLP2D.load(tmp_path / "m.pt").structure()
+    assert s["flow"] == "series"
     assert [n["layer"] for n in s["tree"]] == [x["id"] for x in s["layers"]] and all(n["kind"] == "layer" for n in s["tree"])
