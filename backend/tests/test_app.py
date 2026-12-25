@@ -12,6 +12,23 @@ from weightspace.llm import DEFAULTS, LLM, is_local
 CHANGE = {"param": "capa1.weight", "index": [0, 1], "after": 1.5, "author": "manual"}
 
 
+def sse(text, stop="end_turn", usage=None, cut=False):
+    """Una resposta de Claude en flux, amb un bloc de raonament i el text partit en dos trossos."""
+    half = len(text) // 2
+    events = [
+        {"type": "message_start", "message": {"usage": {**(usage or {}), "output_tokens": 1} if usage else {}}},
+        {"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": ""}},
+        {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "..."}},
+        {"type": "ping"},
+        {"type": "content_block_start", "index": 1, "content_block": {"type": "text", "text": ""}},
+        {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": text[:half]}},
+        {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": text[half:]}},
+        {"type": "message_delta", "delta": {"stop_reason": stop}, "usage": {"output_tokens": usage["output_tokens"]} if usage else {}},
+        {"type": "message_stop"}]
+    body = "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in (events[:-3] if cut else events))
+    return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body.encode())
+
+
 class FakeLLM:
     def __init__(self):
         self.requests, self.reply, self.stop, self.status = [], None, "end_turn", 200
@@ -24,8 +41,7 @@ class FakeLLM:
             return httpx.Response(self.status, json={"error": {"message": "ai"}})
         text = json.dumps(self.reply) if not isinstance(self.reply, str) else self.reply
         if r.url.path.endswith("/messages"):
-            return httpx.Response(200, json={"stop_reason": self.stop, "content": [
-                {"type": "thinking", "thinking": "..."}, {"type": "text", "text": text}]})
+            return sse(text, self.stop)
         return httpx.Response(200, json={"choices": [{"message": {"content": text}}]})
 
 
@@ -180,7 +196,7 @@ def test_claude_tallat_i_errors(api, fake):
 def test_sense_clau_no_es_fa_cap_peticio(api, fake, monkeypatch):
     monkeypatch.delenv("ANTHROPIC_API_KEY")
     claude, ollama = api.get("/api/llm").json()
-    assert "ANTHROPIC_API_KEY" in claude["error"] and ollama["models"] == [{"id": "m", "name": "Model M", "price": None}]
+    assert "ANTHROPIC_API_KEY" in claude["error"] and ollama["models"] == [{"id": "m", "name": "Model M", "price": None, "max_tokens": None, "efforts": ["low", "medium", "high"]}]
     assert all("anthropic" not in r.url.host for r in fake.requests)
 
 

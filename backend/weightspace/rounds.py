@@ -7,13 +7,18 @@ import uuid
 from collections.abc import Callable
 from typing import Any
 
-from .llm import LLM, MAX_TOKENS
+from .llm import LLM, MAX_TOKENS, Failure
 from .store import Problem, Workspace, apply, check_changes, drain
 
-STALL, INVALID, HISTORY = 5, 2, 20
+HISTORY = 20
+PAUSE = 5  # Segons abans de repetir una petició fallida. Es dobla a cada error seguit, fins a un minut.
 MIN_TOKENS = 4000  # Per sota d'això, la resposta sortiria tallada gairebé sempre.
 
 Changes = list[dict[str, Any]]
+
+
+class Halt(Exception):
+    """L'execució s'ha aturat mentre arribava una resposta."""
 
 
 def place(c: dict[str, Any]) -> tuple:
@@ -25,15 +30,17 @@ def num(x: float) -> str:
 
 
 def brief(w: Workspace, base: str, goal: str, best: dict[str, Any] | None = None, last: dict[str, Any] | None = None,
-          excluded: Changes = (), history: list[dict[str, Any]] = (), error: str = "") -> str:
-    """El text que rep l'LLM. `best` i `last` són avaluacions: {"changes", "val"}."""
+          excluded: Changes = (), history: list[dict[str, Any]] = (), error: str = "",
+          judge: Callable[[dict[str, Any]], str] | None = None) -> str:
+    """El text que rep l'LLM. `best` i `last` són avaluacions: {"changes", "val"}. `judge` en diu els criteris."""
     ref = w.version(base)["evaluation"]["val"]
     parts = [w.adapter.llm_context(w.state(base), ref)]
 
     def show(title: str, e: dict[str, Any]) -> None:
         lines = [f"{c['param']}{c['index']}: {num(c['before'])} -> {num(c['after'])}"
                  + (" (fet a mà)" if c["author"] == "manual" else "") for c in e["changes"]]
-        parts.append("\n".join([title, *lines, w.adapter.llm_effect(ref, e["val"])]))
+        parts.append("\n".join([title, *lines, w.adapter.llm_effect(ref, e["val"]),
+                                *([f"Criteris: {judge(e)}."] if judge else [])]))
 
     if best:
         show("Pegat avaluat del qual has de partir, sobre els pesos de dalt:", best)
@@ -46,7 +53,7 @@ def brief(w: Workspace, base: str, goal: str, best: dict[str, Any] | None = None
                      + ", ".join(f"{c['param']}{c['index']}" for c in excluded))
     if history:
         parts.append("\n".join(["Resultat de les rondes anteriors:",
-                                *(f"- {w.adapter.llm_line(ref, e['val'])}" for e in history[-HISTORY:])]))
+                                *(f"- {w.adapter.llm_line(ref, e['val'])}" + (f"; {judge(e)}" if judge else "") for e in history[-HISTORY:])]))
     if error:
         parts.append(f"La teva última resposta no era vàlida: {error}")
     parts.append(f"Objectiu de l'usuari: {goal}")
@@ -56,14 +63,26 @@ def brief(w: Workspace, base: str, goal: str, best: dict[str, Any] | None = None
 class Run:
     """Itera sense intervenció fins a la fita o fins que salta un límit."""
 
-    def __init__(self, w: Workspace, llm: LLM, spec: dict[str, Any], keep: Callable[[dict[str, Any]], str],
+    def __init__(self, w: Workspace, llm: LLM, spec: dict[str, Any], keep: Callable[[dict[str, Any], str | None], str],
                  record: Callable[..., dict[str, Any]]):
         self.id, self.w, self.llm, self.spec = uuid.uuid4().hex, w, llm, spec
         self.keep, self.record = keep, record
-        self.metric = next((m for m in w.adapter.metrics() if m["id"] == spec["metric"]), None)
-        if not self.metric:
+        known = {m["id"]: m for m in w.adapter.metrics()}
+        ids = [c["metric"] for c in spec["criteria"]]
+        if any(i not in known for i in ids):
             raise Problem("Aquest model no té aquesta mètrica.", 422)
-        self.ref = {"changes": [], "val": w.version(spec["base"])["evaluation"]["val"]}
+        if len(set(ids)) < len(ids):
+            raise Problem("Cada mètrica només pot sortir una vegada.", 422)
+        self.criteria = [{**known[c["metric"]], "target": c["target"]} for c in spec["criteria"]]
+        for c in self.criteria:
+            if not c["min"] <= c["target"] <= c["max"] or (c["integer"] and c["target"] % 1):
+                raise Problem(f"El valor de «{c['label']}» ha de ser {'un enter ' if c['integer'] else ''}entre {c['min']} i {c['max']}.", 422)
+        limits, price = spec["limits"], spec["price"]
+        if limits["rounds"] is None and limits["seconds"] is None and limits["usd"] is None:
+            raise Problem("Posa com a mínim un límit de rondes, de temps o de cost.", 422)
+        spec["aim"] = "; ".join(self.aim(c) for c in self.criteria)
+        # Es torna a mesurar: les versions desades fa temps poden no tenir totes les mètriques.
+        self.ref = {"changes": [], "val": drain(w.adapter.evaluate(w.state(spec["base"]), "val"))}
         self.best = spec["start"] or self.ref
         self.fixed = [c for c in self.best["changes"] if c["author"] == "manual"]
         self.skip = {place(c) for c in [*self.fixed, *spec["excluded"]]}
@@ -72,21 +91,44 @@ class Run:
         self.evals: list[dict[str, Any]] = []
         self.rounds: list[dict[str, Any]] = []
         self.best_n: int | None = None
+        self.best_id: str | None = None
+        self.risk = 0.0  # Cost màxim de les respostes interrompudes, que l'API no informa.
+        self.warning = ""
         self.tokens = {"input": 0, "output": 0}
         self.status, self.reason, self.message = "running", None, ""
         self.start = self.end = time.monotonic()
-        self.lock = threading.Lock()
-        if self.score(self.best) >= spec["target"]:
-            raise Problem(f"El punt de partida ja compleix la fita ({self.score(self.best):.1f} %). Posa'n una de més alta.", 422)
-        limits, price = spec["limits"], spec["price"]
+        self.lock, self.halt = threading.Lock(), threading.Event()
+        if self.done(self.best):
+            raise Problem("El punt de partida ja compleix tots els criteris. Fes-los més exigents o afegeix-ne algun.", 422)
         if limits["usd"] is not None and not price:
             raise Problem("Per limitar el cost calen els preus del model.", 422)
         self.first = self.request()
         if not self.first:
             raise Problem("El límit de cost no arriba ni per a una ronda. Apuja'l o tria un model més barat.", 422)
 
-    def score(self, e: dict[str, Any]) -> float:
-        return self.w.adapter.score(self.spec["metric"], e["val"])
+    @staticmethod
+    def aim(c: dict[str, Any]) -> str:
+        return f"{c['label']} {'≥' if c['better'] == 'max' else '≤'} {c['target']:g} {c['unit']}".rstrip()
+
+    def scores(self, e: dict[str, Any]) -> list[dict[str, Any]]:
+        """El valor de cada criteri i si es compleix, en l'ordre en què s'han definit."""
+        out = []
+        for c in self.criteria:
+            v = self.w.adapter.score(c["id"], self.ref["val"], e["val"])
+            out.append({"id": c["id"], "value": v, "ok": v >= c["target"] if c["better"] == "max" else v <= c["target"]})
+        return out
+
+    def done(self, e: dict[str, Any]) -> bool:
+        return all(s["ok"] for s in self.scores(e))
+
+    def rank(self, e: dict[str, Any]) -> tuple[int, float]:
+        """Primer, quantes condicions compleix; si empaten, la mètrica principal."""
+        main, *rest = self.scores(e)
+        return sum(s["ok"] for s in rest), main["value"] if self.criteria[0]["better"] == "max" else -main["value"]
+
+    def judge(self, e: dict[str, Any]) -> str:
+        return "; ".join(f"{c['label']}: {s['value']:.4g} {c['unit']}".rstrip() + (" (es compleix)" if s["ok"] else " (no es compleix)")
+                         for c, s in zip(self.criteria, self.scores(e)))
 
     @property
     def cost(self) -> float | None:
@@ -98,34 +140,45 @@ class Run:
     def request(self) -> tuple[str, dict[str, Any]] | None:
         """La petició següent, o None si la pitjor ronda possible superaria el límit de cost."""
         s = self.spec
-        goal = f"arribar a {self.metric['label'].lower()} ≥ {s['target']:g} %, sense dependre de cap punt concret."
+        main, *rest = [self.aim(c) for c in self.criteria]
+        goal = f"arribar a {main}" + (f", complint també: {'; '.join(rest)}" if rest else "") + ". No depenguis de cap punt concret."
+        goal += f" Ara, el millor punt té {self.judge(self.best)}."
         if s["goal"]:
             goal += f" Indicació: {s['goal']}"
         text = brief(self.w, s["base"], goal, self.best if self.best["changes"] else None, self.last,
-                     s["excluded"], self.evals, self.error)
-        body = self.llm.body(s["provider"], s["model"], text)
+                     s["excluded"], self.evals, self.error, self.judge)
+        cap = s["max_tokens"] or (MAX_TOKENS if s["provider"]["kind"] == "claude" else None)
+        body = self.llm.body(s["provider"], s["model"], text, cap, s["effort"], s["max_changes"])
         usd, price = s["limits"]["usd"], s["price"]
         if usd is None:
             return text, body
         # Compta 2 caràcters per token, a l'alça, perquè les xifres en gasten molts.
-        left = usd - (self.cost or 0) - len(str(body)) / 2 * price["input"] / 1e6
-        room = int(left * 1e6 / price["output"]) if price["output"] else MAX_TOKENS if left > 0 else 0
-        if room < MIN_TOKENS:
+        left = usd - (self.cost or 0) - self.risk - len(str(body)) / 2 * price["input"] / 1e6
+        room = int(left * 1e6 / price["output"]) if price["output"] else (cap or MAX_TOKENS) if left > 0 else 0
+        if room < min(MIN_TOKENS, cap or MIN_TOKENS):
             return None
-        return text, self.llm.body(s["provider"], s["model"], text, min(MAX_TOKENS, room))
+        return text, self.llm.body(s["provider"], s["model"], text, min(cap, room) if cap else None, s["effort"], s["max_changes"])
 
     def finish(self, reason: str, message: str) -> None:
         with self.lock:
             if self.status == "running":
                 self.status, self.reason, self.message, self.end = "done", reason, message, time.monotonic()
+                self.warning = ""
+                self.halt.set()
 
     def stop(self) -> None:
         self.finish("stopped", "Aturat a mà.")
+
+    def check(self) -> None:
+        if self.status != "running":
+            raise Halt
 
     def launch(self) -> None:
         def work() -> None:
             try:
                 self.loop()
+            except Halt:
+                pass
             except Problem as e:
                 self.finish("error", e.message)
             except Exception as e:
@@ -136,37 +189,49 @@ class Run:
 
     def loop(self) -> None:
         s, limits = self.spec, self.spec["limits"]
-        stalled = invalid = 0
+        stalled = invalid = errors = 0
+        nxt = self.first
         while self.status == "running":
             left = None if limits["seconds"] is None else limits["seconds"] - (time.monotonic() - self.start)
-            if len(self.rounds) >= limits["rounds"]:
+            if limits["rounds"] is not None and len(self.rounds) >= limits["rounds"]:
                 return self.finish("rounds", f"S'ha arribat al màxim de rondes ({limits['rounds']}).")
             if left is not None and left <= 0:
                 return self.finish("time", "S'ha acabat el temps.")
-            if stalled >= STALL:
-                return self.finish("stalled", f"{STALL} rondes seguides sense millorar.")
-            if invalid >= INVALID:
-                return self.finish("invalid", f"{INVALID} propostes no vàlides seguides.")
+            if limits["stalled"] is not None and stalled >= limits["stalled"]:
+                return self.finish("stalled", f"Rondes seguides sense millorar: {stalled}.")
+            if limits["invalid"] is not None and invalid >= limits["invalid"]:
+                return self.finish("invalid", f"Propostes no vàlides seguides: {invalid}.")
             if limits["usd"] is not None and self.rounds and self.cost is None:
                 return self.finish("cost", "El proveïdor no informa dels tokens i no es pot controlar el cost.")
-            nxt = self.request() if self.rounds else self.first
+            nxt = nxt or self.request()
             if not nxt:
                 return self.finish("cost", "Una altra ronda podria superar el límit de cost.")
-            text, body = nxt
+            (text, body), nxt = nxt, None
+            waits = [x for x in (limits["wait"], left) if x is not None]
             try:
-                reply = self.llm.ask(s["provider"], body, min(300, left) if left is not None else 300)
-            except Problem:
+                reply = self.llm.ask(s["provider"], body, min(waits, default=None), self.check)
+            except Failure as x:
                 if left is not None and time.monotonic() - self.start >= limits["seconds"]:
                     return self.finish("time", "S'ha acabat el temps mentre l'LLM responia.")
-                raise
+                errors += 1
+                if not x.retry or (limits["errors"] is not None and errors >= limits["errors"]):
+                    raise
+                cap = body.get("max_tokens") or body.get("max_completion_tokens")
+                if x.charged and s["price"] and cap:
+                    self.risk += (len(str(body)) / 2 * s["price"]["input"] + cap * s["price"]["output"]) / 1e6
+                pause = min(60, PAUSE * 2 ** min(errors - 1, 10))
+                self.warning = f"{x.message.rstrip('.')}. Errors seguits: {errors}. Es torna a provar d'aquí a {pause:g} s."
+                self.halt.wait(pause if left is None else max(0, min(pause, limits["seconds"] - (time.monotonic() - self.start))))
+                continue
             if self.status != "running":
                 return
+            errors, self.warning = 0, ""
             for k, v in (reply.usage or {}).items():
                 self.tokens[k] += v
-            entry = {"n": len(self.rounds) + 1, "error": None, "changes": [], "evaluation": None, "val": None, "score": None}
+            entry = {"n": len(self.rounds) + 1, "error": None, "changes": [], "evaluation": None, "val": None, "scores": None}
             summary, e = "", None
             try:
-                out = reply.proposal()
+                out = reply.proposal(s["max_changes"])
                 summary = out["summary"]
                 state = self.w.state(s["base"])
                 changes = [{**c, "author": "llm", "proposed": None} for c in check_changes(state, out["changes"])
@@ -180,22 +245,23 @@ class Run:
                 invalid, stalled = invalid + 1, stalled + 1
             entry["proposal"] = self.record(s, text, summary)
             if e:
-                entry.update(changes=e["changes"], val=e["val"], score=self.score(e), evaluation=self.keep(e))
+                entry.update(changes=e["changes"], val=e["val"], scores=self.scores(e), evaluation=self.keep(e, self.best_id))
                 self.error, invalid = "", 0
                 self.evals.append(e)
-                if self.score(e) > self.score(self.best):
+                if self.rank(e) > self.rank(self.best):
+                    self.best_id = entry["evaluation"]
                     self.best, self.best_n, self.last, stalled = e, entry["n"], None, 0
                 else:
                     self.last, stalled = e, stalled + 1
             self.rounds.append(entry)
-            if self.score(self.best) >= s["target"]:
-                return self.finish("target", f"Fita assolida: {self.score(self.best):.1f} % a validació.".replace(".", ",", 1))
+            if e and self.done(e):
+                return self.finish("target", f"La ronda {entry['n']} compleix tots els criteris a validació.")
 
     def view(self, since: int = 0) -> dict[str, Any]:
         s = self.spec
         end = time.monotonic() if self.status == "running" else self.end
         return {"id": self.id, "base": s["base"], "status": self.status, "reason": self.reason, "message": self.message,
-                "metric": self.metric["label"], "target": s["target"], "limits": s["limits"], "model": s["model"],
+                "warning": self.warning, "criteria": [{**c, **v} for c, v in zip(self.criteria, self.scores(self.best))], "limits": s["limits"], "model": s["model"],
                 "provider": s["provider"]["label"], "chain": s["chain"], "total": len(self.rounds), "best": self.best_n,
-                "score": self.score(self.best), "tokens": dict(self.tokens), "cost": self.cost,
+                "tokens": dict(self.tokens), "cost": self.cost,
                 "elapsed": round(end - self.start, 1), "rounds": self.rounds[since:]}

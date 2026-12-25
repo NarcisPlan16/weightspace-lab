@@ -7,7 +7,7 @@ export interface DraftChange extends Change { on: boolean }
 export interface Result { split: Split; total: number; correct: number; pred: number[]; grid: number[][] }
 export type Split = 'val' | 'test'
 export interface Proposal {
-  id: string; provider: string; model: string; url: string; goal: string; summary: string; sent: string; created: string
+  id: string; provider: string; model: string; effort?: Effort | null; url: string; goal: string; summary: string; sent: string; created: string
 }
 export interface Version {
   id: string; name: string; parent: string | null; created: string | null; changes: Change[]
@@ -21,20 +21,30 @@ export interface Model {
   name: string; sha256: string; bounds: [number, number, number, number]
   structure: { inputs: string[]; layers: Layer[]; params: number; note: string }
   points: Record<Split, { x: [number, number][]; y: number[] }>
-  versions: Version[]; metrics: { id: string; label: string }[]
+  versions: Version[]; metrics: Metric[]
 }
+export interface Metric {
+  id: string; label: string; unit: string; better: 'max' | 'min'; min: number; max: number; integer: boolean; example: number
+}
+export interface Score { id: string; value: number; ok: boolean }
 export interface Provider {
   id: string; label: string; local: boolean; host: string; error: string | null
-  models: { id: string; name: string; price: Price | null }[]
+  models: { id: string; name: string; price: Price | null; max_tokens: number | null; efforts: Effort[] }[]
 }
+export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 export interface Price { input: number; output: number }
 export interface AutoRound {
-  n: number; error: string | null; changes: Change[]; evaluation: string | null; val: Result | null; score: number | null; proposal: Proposal
+  n: number; error: string | null; changes: Change[]; evaluation: string | null; val: Result | null; scores: Score[] | null; proposal: Proposal
+}
+/** Els controls d'aturada. `null` vol dir sense límit. */
+export interface Limits {
+  rounds: number | null; seconds: number | null; usd: number | null
+  stalled: number | null; invalid: number | null; errors: number | null; wait: number | null
 }
 export interface Run {
-  id: string; base: string; status: 'running' | 'done'; reason: string | null; message: string; metric: string; target: number
-  limits: { rounds: number; seconds: number | null; usd: number | null }; model: string; provider: string; chain: string[]
-  total: number; best: number | null; score: number; tokens: Price; cost: number | null; elapsed: number; rounds: AutoRound[]
+  id: string; base: string; status: 'running' | 'done'; reason: string | null; message: string; warning: string; criteria: (Metric & Score & { target: number })[]
+  limits: Limits; model: string; provider: string; chain: string[]
+  total: number; best: number | null; tokens: Price; cost: number | null; elapsed: number; rounds: AutoRound[]
 }
 export interface Preview { id: string; local: boolean; url: string; request: unknown }
 export interface Slice { shape: [number, number]; row: number; col: number; window: number; max: number; values: number[][] }

@@ -20,7 +20,7 @@ from starlette.background import BackgroundTask
 
 from .adapters import train_example
 from .jobs import Job, Jobs
-from .llm import LLM, MAX_PARAMS, is_local, load_providers
+from .llm import LLM, MAX_CHANGES, MAX_PARAMS, is_local, load_providers
 from .rounds import Run, brief
 from .store import ORIGINAL, Problem, Workspace, apply, check_changes
 
@@ -39,7 +39,7 @@ class Change(BaseModel):
 
 class EvaluateIn(BaseModel):
     base: str
-    changes: list[Change] = Field(max_length=2000)
+    changes: list[Change] = Field(max_length=MAX_PARAMS)
 
 
 class SaveIn(BaseModel):
@@ -54,14 +54,23 @@ class Price(BaseModel):
 
 
 class Limits(BaseModel):
-    rounds: int = Field(10, ge=1, le=50)
+    """Cada control d'aturada. None vol dir sense límit."""
+    rounds: int | None = Field(10, ge=1, le=1_000_000)
     seconds: float | None = Field(None, gt=0, le=86400)
     usd: float | None = Field(None, gt=0, le=1000)
+    stalled: int | None = Field(None, ge=1, le=1_000_000)
+    invalid: int | None = Field(2, ge=1, le=1_000_000)
+    errors: int | None = Field(1, ge=1, le=1_000_000)
+    wait: float | None = Field(300, gt=0, le=86400)
+
+
+class Criterion(BaseModel):
+    metric: str
+    target: float = Field(allow_inf_nan=False)
 
 
 class AutoIn(BaseModel):
-    metric: str
-    target: float = Field(gt=0, le=100)
+    criteria: list[Criterion] = Field(min_length=1, max_length=20)  # El primer és el principal.
     limits: Limits
     price: Price | None = None
     chain: list[str] = Field(default_factory=list, max_length=200)
@@ -70,10 +79,13 @@ class AutoIn(BaseModel):
 class PreviewIn(BaseModel):
     provider: str
     model: str = Field(min_length=1, max_length=200)
+    effort: Literal["low", "medium", "high", "xhigh", "max"] | None = None
+    max_tokens: int | None = Field(None, ge=1, le=10_000_000)
+    max_changes: int = Field(MAX_CHANGES, ge=1, le=MAX_PARAMS)
     base: str
     goal: str = Field("", max_length=2000)
     evaluation: str | None = None
-    excluded: list[Change] = Field(default_factory=list, max_length=2000)
+    excluded: list[Change] = Field(default_factory=list, max_length=MAX_PARAMS)
     history: list[str] = Field(default_factory=list, max_length=50)
     auto: AutoIn | None = None
 
@@ -209,16 +221,24 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
         if body.evaluation and not start:
             raise Problem("Aquesta avaluació ja no és a la memòria. Torna a avaluar el pegat i demana la ronda.", 409)
         excluded = check_changes(w.state(body.base), [c.model_dump() for c in body.excluded])
-        common = {"name": name, "base": body.base, "provider": p, "model": body.model, "goal": goal}
+        common = {"name": name, "base": body.base, "provider": p, "model": body.model, "effort": body.effort, "goal": goal,
+                  "max_tokens": body.max_tokens, "max_changes": body.max_changes}
         view = {"local": is_local(p["base_url"]), "url": p["base_url"]}
         if body.auto:
             idle(name)
             spec = {**common, **body.auto.model_dump(), "start": start, "excluded": excluded}
-            run = Run(w, llm, spec, lambda e: evaluations.put({"model": name, "base": body.base, **e}), record)
+
+            def keep(e: dict[str, Any], best: str | None) -> str:
+                # Una execució llarga no ha de fer caducar l'avaluació del millor pegat.
+                if best in evaluations:
+                    evaluations.move_to_end(best)
+                return evaluations.put({"model": name, "base": body.base, **e})
+
+            run = Run(w, llm, spec, keep, record)
             return {**view, "id": previews.put({"run": run}), "request": run.first[1]}
         history = [e for h in body.history if (e := evaluation(h))]
         text = brief(w, body.base, goal, start, None, excluded, history)
-        request = llm.body(p, body.model, text)
+        request = llm.body(p, body.model, text, body.max_tokens, body.effort, body.max_changes)
         return {**view, "id": previews.put({**common, "body": request, "text": text}), "request": request}
 
     def idle(name: str) -> None:
@@ -227,9 +247,9 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
 
     def record(spec: dict[str, Any], text: str, summary: str) -> dict[str, Any]:
         """Desa què s'ha enviat i a qui, perquè la versió ho pugui citar."""
-        fita = f"Fita automàtica: ≥ {spec['target']:g} %. " if "target" in spec else ""
+        fita = f"Criteris automàtics: {spec['aim']}. " if "aim" in spec else ""
         r = {"model_name": spec["name"], "provider": spec["provider"]["label"], "model": spec["model"],
-             "url": spec["provider"]["base_url"], "goal": (fita + spec["goal"]).strip(), "summary": summary,
+             "effort": spec["effort"], "url": spec["provider"]["base_url"], "goal": (fita + spec["goal"]).strip(), "summary": summary,
              "sent": text, "created": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
         rid = uuid.uuid4().hex
         proposals.mkdir(parents=True, exist_ok=True)
@@ -247,7 +267,7 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
         state = space(pre["name"]).state(pre["base"])
 
         def work(job: Job):
-            out = llm.propose(pre["provider"], pre["body"])
+            out = llm.ask(pre["provider"], pre["body"], check=lambda: job.tick(job.progress)).proposal(pre["max_changes"])
             job.tick(0.9)
             try:
                 changes = check_changes(state, out["changes"])

@@ -20,9 +20,9 @@ class Adapter(Protocol):
     def structure(self) -> dict[str, Any]: ...
     def evaluate(self, state: State, split: str) -> Steps:
         """Fa `yield` del progrés (0 a 1) i retorna el resultat."""
-    def metrics(self) -> list[dict[str, str]]:
-        """Mètriques de validació que poden fer de fita. Totes van de 0 a 100, i més és millor."""
-    def score(self, metric: str, result: dict[str, Any]) -> float: ...
+    def metrics(self) -> list[dict[str, Any]]:
+        """Mètriques de validació que poden fer de criteri. `better` és "max" o "min"; la primera és la principal per defecte."""
+    def score(self, metric: str, base: dict[str, Any], result: dict[str, Any]) -> float: ...
     def llm_context(self, state: State, result: dict[str, Any]) -> str: ...
     def llm_effect(self, base: dict[str, Any], result: dict[str, Any]) -> str:
         """Què ha arreglat i què ha espatllat un pegat, amb detall."""
@@ -96,9 +96,11 @@ class MLP2D:
     @torch.no_grad()
     def evaluate(self, state: State, split: str) -> Steps:
         x, y = self.data[split]
-        pred = (self._forward(state, x) >= 0.5).int()
+        p = self._forward(state, x)
+        pred = (p >= 0.5).int()
+        loss = nn.functional.binary_cross_entropy(p.double().clamp(1e-7, 1 - 1e-7), y.double())
         result = {"split": split, "total": len(y), "correct": int((pred == y.int()).sum()),
-                  "pred": pred.tolist()}
+                  "loss": round(float(loss), 6), "pred": pred.tolist()}
         yield 0.1
         x0, y0, x1, y1 = self.bounds
         xs, rows = torch.linspace(x0, x1, GRID), []
@@ -110,11 +112,28 @@ class MLP2D:
         result["grid"] = rows
         return result
 
-    def metrics(self) -> list[dict[str, str]]:
-        return [{"id": "accuracy", "label": "Precisió de validació"}]
+    def metrics(self) -> list[dict[str, Any]]:
+        percent = {"unit": "%", "better": "max", "min": 0, "max": 100, "integer": False, "example": 90}
+        return [
+            {"id": "accuracy", "label": "Precisió de validació", **percent},
+            {"id": "recall0", "label": "Encerts de la classe 0", **percent},
+            {"id": "recall1", "label": "Encerts de la classe 1", **percent},
+            {"id": "loss", "label": "Pèrdua (entropia creuada)", "unit": "", "better": "min", "min": 0, "max": 100,
+             "integer": False, "example": 0.2},
+            {"id": "broken", "label": "Punts espatllats", "unit": "punts", "better": "min", "min": 0,
+             "max": len(self.data["val"][1]), "integer": True, "example": 3},
+        ]
 
-    def score(self, metric: str, result: dict[str, Any]) -> float:
-        return result["correct"] * 100 / result["total"]
+    def score(self, metric: str, base: dict[str, Any], result: dict[str, Any]) -> float:
+        if metric == "loss":
+            return result["loss"]
+        if metric == "broken":
+            return len(self._diff(base, result)[1])
+        if metric == "accuracy":
+            return result["correct"] * 100 / result["total"]
+        side = int(metric[-1])
+        hits = [p == side for p, t in zip(result["pred"], self.data["val"][1].tolist()) if t == side]
+        return sum(hits) * 100 / max(1, len(hits))
 
     def _diff(self, base: dict[str, Any], result: dict[str, Any]) -> tuple[list[int], list[int], list[int]]:
         ok = [(a == t, b == t) for a, b, t in zip(base["pred"], result["pred"], self.data["val"][1].tolist())]

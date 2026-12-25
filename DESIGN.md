@@ -49,7 +49,7 @@ Pla. Les superfícies se separen amb to i línies d'un píxel.
 ## Components
 - Un sol botó principal a la barra inferior, amb l'acció següent del flux.
 - Cel·la editada: fons d'accent, valor nou destacat i valor anterior ratllat a sota.
-- Iteració automàtica: un sol panell amb l'estat, la millor xifra al costat de la fita i cada consum al costat del seu límit.
+- Iteració automàtica: un sol panell amb l'estat, cada criteri amb el valor, la fita i si es compleix i cada consum al costat del seu límit.
 - Gràfic: frontera actual en tinta i la de comparació més fina; triangle amunt per als arreglats i avall per als espatllats.
 
 ## Do's and Don'ts

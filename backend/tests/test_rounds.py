@@ -5,6 +5,9 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from test_app import sse
+
+from weightspace import rounds
 from weightspace.app import create_app
 from weightspace.llm import DEFAULTS, LLM, price_of
 
@@ -30,11 +33,12 @@ class FakeLLM:
         self.sent.append(json.loads(r.content))
         time.sleep(self.delay)
         reply = self.replies[min(len(self.sent), len(self.replies)) - 1]
+        if reply == "tallada":
+            return sse(json.dumps(patch(0.0)), usage=self.usage, cut=True)
         if isinstance(reply, int):
             return httpx.Response(reply, json={"error": {"message": "ai"}})
         text = reply if isinstance(reply, str) else json.dumps(reply)
-        return httpx.Response(200, json={"stop_reason": self.stop, "usage": self.usage,
-                                         "content": [{"type": "text", "text": text}]})
+        return sse(text, self.stop, self.usage)
 
     def text(self, i=-1):
         return self.sent[i]["messages"][0]["content"]
@@ -67,8 +71,8 @@ def ask(c, **kw):
 
 def auto(c, target=100, **kw):
     limits = {"rounds": 10, **kw.pop("limits", {})}
-    return ask(c, goal=kw.pop("goal", ""), auto={"metric": "accuracy", "target": target, "limits": limits,
-                                                 **kw.pop("auto", {})}, **kw)
+    criteria = [{"metric": "accuracy", "target": target}, *kw.pop("also", [])]
+    return ask(c, goal=kw.pop("goal", ""), auto={"criteria": criteria, "limits": limits, **kw.pop("auto", {})}, **kw)
 
 
 def go(c, r):
@@ -149,7 +153,7 @@ def test_arriba_a_la_fita_i_s_atura(api, fake):
     assert fake.sent[0] == r.json()["request"]
     assert "Indicació meva" in fake.text(1) and "Espatllats" in fake.text(1)
     last = run["rounds"][-1]
-    assert last["score"] == scored[good] / 2 and last["proposal"]["sent"] == fake.text(1)
+    assert last["scores"] == [{"id": "accuracy", "value": scored[good] / 2, "ok": True}] and last["proposal"]["sent"] == fake.text(1)
     v = api.post(f"{M}/versions", json={"evaluation": last["evaluation"],
                                         "proposals": [x["proposal"]["id"] for x in run["rounds"]]}).json()
     assert len(v["provenance"]) == 2 and "test" in v["evaluation"]
@@ -164,11 +168,110 @@ def test_parteix_del_millor_i_explica_l_ultim_intent(api, fake):
     assert f"{scored[good]} encerts" in best and f"{scored[bad]} encerts" in last
 
 
-def test_s_atura_sense_millora(api, fake):
+def test_sense_millora_nomes_s_atura_si_es_demana(api, fake):
     _, bad, _, _ = values(api)
     fake.replies = [patch(bad)]
-    run = finish(api, go(api, auto(api)))
-    assert run["reason"] == "stalled" and len(run["rounds"]) == 5 and run["best"] is None
+    run = finish(api, go(api, auto(api, limits={"rounds": 60})))
+    assert run["reason"] == "rounds" and len(run["rounds"]) == 60 and run["best"] is None
+    run = finish(api, go(api, auto(api, limits={"stalled": 3})))
+    assert run["reason"] == "stalled" and len(run["rounds"]) == 3
+
+
+def test_cal_un_limit_de_rondes_temps_o_cost(api, fake):
+    r = auto(api, limits={"rounds": None, "stalled": 5})
+    assert r.status_code == 422 and "límit" in r.json()["error"]
+    fake.delay = 0.05
+    assert finish(api, go(api, auto(api, limits={"rounds": None, "seconds": 0.5})))["reason"] == "time"
+
+
+def test_el_millor_pegat_no_caduca_en_una_execucio_llarga(api, fake):
+    good, bad, *_ = values(api)
+    fake.replies = [patch(good), patch(bad)]
+    run = finish(api, go(api, auto(api, limits={"rounds": 120})))
+    assert run["best"] == 1 and len(run["rounds"]) == 120
+    r = api.post(f"{M}/versions", json={"evaluation": run["rounds"][0]["evaluation"]})
+    assert r.status_code == 200, r.text
+
+
+# Criteris
+
+def by_id(run):
+    return {c["id"]: c for c in run["criteria"]}
+
+
+def test_mesura_cada_criteri(api, fake):
+    good, bad, *_ = values(api)
+    fake.replies = [patch(bad)]
+    also = [{"metric": "recall0", "target": 100}, {"metric": "recall1", "target": 100}, {"metric": "loss", "target": 0.001},
+            {"metric": "broken", "target": 0}]
+    run = finish(api, go(api, auto(api, also=also, limits={"rounds": 1})))
+    m = api.get(M).json()
+    y, old = m["points"]["val"]["y"], m["versions"][0]["evaluation"]["val"]["pred"]
+    e = run["rounds"][0]
+    pred, got = e["val"]["pred"], {s["id"]: s["value"] for s in e["scores"]}
+    for k in (0, 1):
+        side = [p == k for p, t in zip(pred, y) if t == k]
+        assert got[f"recall{k}"] == pytest.approx(100 * sum(side) / len(side))
+    assert got["broken"] == sum(p != t and o == t for p, o, t in zip(pred, old, y)) > 0
+    assert got["loss"] == e["val"]["loss"] > 0
+    text = fake.text(0)
+    assert "Punts espatllats ≤ 0 punts" in text and "Pèrdua (entropia creuada) ≤ 0.001" in text and "no es compleix" in text
+
+
+def test_no_s_atura_fins_que_es_compleixen_tots(api, fake):
+    good, bad, scored, base = values(api)
+    n = evaluate(api, manual(good))["val"]
+    fake.replies = [patch(good)]
+    ok = finish(api, go(api, auto(api, target=scored[good] / 2, also=[{"metric": "loss", "target": n["loss"]}], limits={"rounds": 2})))
+    assert ok["reason"] == "target" and all(c["ok"] for c in ok["criteria"])
+    no = finish(api, go(api, auto(api, target=scored[good] / 2, also=[{"metric": "loss", "target": 0.0001}], limits={"rounds": 2})))
+    assert no["reason"] == "rounds" and by_id(no)["accuracy"]["ok"] and not by_id(no)["loss"]["ok"]
+
+
+def test_les_condicions_passen_davant_de_la_metrica_principal(api, fake):
+    good, bad, scored, base = values(api)
+    # El pegat bo espatlla algun punt: amb la condició de no espatllar-ne cap, no pot guanyar el punt de partida.
+    fake.replies = [patch(good)]
+    run = finish(api, go(api, auto(api, also=[{"metric": "broken", "target": 0}], limits={"rounds": 1})))
+    spoils = {s["id"]: s["value"] for s in run["rounds"][0]["scores"]}["broken"]
+    assert spoils > 0 and run["best"] is None
+    run = finish(api, go(api, auto(api, also=[{"metric": "broken", "target": spoils}], limits={"rounds": 1})))
+    assert run["best"] == 1
+
+
+def test_metrica_principal_a_minimitzar(api, fake):
+    good, bad, *_ = values(api)
+    fake.replies = [patch(good), patch(bad)]
+    run = finish(api, go(api, auto(api, auto={"criteria": [{"metric": "loss", "target": 0}]}, limits={"rounds": 2})))
+    a, b = (r["val"]["loss"] for r in run["rounds"])
+    assert run["criteria"][0]["value"] == min(a, b, api.get(M).json()["versions"][0]["evaluation"]["val"]["loss"])
+
+
+# Mida de la resposta
+
+@pytest.mark.parametrize("provider,default", [("claude", 64000), ("ollama", None)])
+def test_tokens_maxims(api, provider, default):
+    body = lambda **kw: ask(api, provider=provider, **kw).json()["request"]
+    assert body().get("max_tokens") == default and body(max_tokens=9000)["max_tokens"] == 9000
+    first = auto(api, provider=provider, max_tokens=9000).json()["request"]
+    assert first["max_tokens"] == 9000
+
+
+def test_canvis_per_pegat(api, fake):
+    many = {"summary": "s", "changes": [{"param": "capa2.weight", "index": [i, j], "value": 0.1, "reason": "r"}
+                                        for i in range(8) for j in range(8)] + patch(0.0)["changes"]}
+    fake.replies = [many]
+    pre = ask(api, max_changes=65).json()
+    assert "65 canvis" in pre["request"]["system"]
+    j = api.post(f"/api/previews/{pre['id']}/send").json()
+    while j["status"] == "running":
+        time.sleep(0.01)
+        j = api.get(f"/api/jobs/{j['id']}").json()
+    assert j["status"] == "done" and len(j["result"]["changes"]) == 65
+    run = finish(api, go(api, auto(api, limits={"rounds": 1})))
+    assert "el màxim és 64" in run["rounds"][0]["error"]
+    run = finish(api, go(api, auto(api, max_changes=65, limits={"rounds": 1})))
+    assert run["rounds"][0]["error"] is None
 
 
 def test_propostes_no_valides(api, fake):
@@ -180,6 +283,7 @@ def test_propostes_no_valides(api, fake):
     fake.sent.clear()
     fake.replies = ["no és json"]
     assert finish(api, go(api, auto(api)))["reason"] == "invalid" and len(fake.sent) == 2
+    assert finish(api, go(api, auto(api, limits={"invalid": None, "rounds": 7})))["reason"] == "rounds"
 
 
 def test_error_de_l_api_conserva_les_rondes(api, fake):
@@ -187,6 +291,45 @@ def test_error_de_l_api_conserva_les_rondes(api, fake):
     fake.replies = [patch(good), 429]
     run = finish(api, go(api, auto(api)))
     assert run["reason"] == "error" and run["best"] == 1 and "límit de peticions" in run["message"]
+
+
+def test_errors_de_l_api_tolerats(api, fake, monkeypatch):
+    monkeypatch.setattr(rounds, "PAUSE", 0.01)
+    fake.replies = [429, 529, patch(0.1), 500, patch(0.2)]
+    run = finish(api, go(api, auto(api, limits={"rounds": 2, "errors": 3})))
+    assert run["reason"] == "rounds" and len(run["rounds"]) == 2 and len(fake.sent) == 5
+    fake.sent.clear()
+    fake.replies = [500]
+    assert finish(api, go(api, auto(api, limits={"errors": 3})))["reason"] == "error" and len(fake.sent) == 3
+
+
+def test_una_clau_rebutjada_sempre_atura(api, fake):
+    fake.replies = [401]
+    run = finish(api, go(api, auto(api, limits={"errors": None})))
+    assert run["reason"] == "error" and len(fake.sent) == 1
+
+
+def test_una_resposta_tallada_compta_al_limit_de_cost(api, fake, monkeypatch):
+    monkeypatch.setattr(rounds, "PAUSE", 0.01)
+    fake.replies = ["tallada"]
+    run = finish(api, go(api, auto(api, max_tokens=10000, limits={"usd": 0.5, "errors": None},
+                                   auto={"price": {"input": 4, "output": 20}})))
+    # 10.000 tokens a 20 $/M són 0,20 $ com a màxim per intent.
+    assert run["reason"] == "cost" and len(fake.sent) <= 3
+
+
+def test_espera_maxima(api, fake):
+    fake.delay = 0.3
+    run = finish(api, go(api, auto(api, limits={"wait": 0.1})))
+    assert run["reason"] == "error" and "a temps" in run["message"] and not run["rounds"]
+
+
+def test_atura_durant_la_pausa(api, fake):
+    fake.replies = [500]
+    run = go(api, auto(api, limits={"errors": None}))
+    time.sleep(0.3)
+    assert "Es torna a provar" in api.get(f"/api/runs/{run['id']}").json()["warning"]
+    assert api.post(f"/api/runs/{run['id']}/stop").json()["reason"] == "stopped" and len(fake.sent) == 1
 
 
 def test_respecta_els_canvis_a_ma_i_els_desmarcats(api, fake):
@@ -251,8 +394,9 @@ def test_no_s_engega_sense_autoritzacio(api, fake):
     go(api, auto(api, limits={"rounds": 1}))
 
 
-@pytest.mark.parametrize("kw", [{"target": 101}, {"target": 50}, {"limits": {"rounds": 0}}, {"limits": {"rounds": 51}},
-                                {"auto": {"metric": "res"}}])
+@pytest.mark.parametrize("kw", [{"target": 101}, {"target": 50}, {"limits": {"rounds": 0}}, {"limits": {"errors": 0}},
+                                {"auto": {"criteria": [{"metric": "res", "target": 1}]}}, {"auto": {"criteria": []}},
+                                {"also": [{"metric": "accuracy", "target": 99}]}, {"also": [{"metric": "broken", "target": 1.5}]}])
 def test_fites_no_valides(api, kw):
     assert auto(api, **kw).status_code == 422
 

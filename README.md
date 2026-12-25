@@ -35,18 +35,38 @@ Una variable d'entorn amb el mateix nom té preferència sobre el fitxer. El fit
 
 Els models de la llista són els que l'API ofereix a la teva clau.
 
+**Effort.** Al costat del model es tria quant ha de raonar. Amb Claude surten els nivells que declara cada model; amb Ollama i els servidors compatibles amb l'API d'OpenAI, baix, mitjà i alt (s'envien com a `reasoning_effort`, i no tots els models l'admeten). Amb «Per defecte» no s'envia res.
+
 **Ollama.** Si està en marxa a `localhost:11434`, els models descarregats surten sols.
 
 **Altres servidors compatibles amb l'API d'OpenAI.** Copia `llm.example.json` a `llm.json`, edita'l i reinicia el backend. `key_env` és el nom de la clau dins de `.secrets`, no la clau.
 
-Amb un proveïdor extern, l'aplicació ensenya la petició completa i no l'envia fins que ho confirmes (en mode automàtic, confirmes la primera i el límit de peticions). L'LLM rep els pesos i dades de validació, mai les de prova.
+Amb un proveïdor extern, l'aplicació ensenya la petició completa i no l'envia fins que ho confirmes (en mode automàtic, confirmes la primera i els límits). L'LLM rep els pesos i dades de validació, mai les de prova.
 
 ## Iterar amb l'LLM
 
 - **Ronda a ronda.** Quan el pegat està avaluat, la petició següent explica a l'LLM què ha arreglat i què ha espatllat. Cada ronda avaluada queda en una llista i es pot recuperar.
-- **Automàtic.** Defineixes una fita, per exemple un 90 % de precisió de validació, i l'aplicació proposa i avalua sola. S'atura a la fita, al màxim de rondes (fins a 50), al límit de temps o de cost si n'hi poses, després de 5 rondes sense millorar o de 2 propostes no vàlides seguides, o quan prems «Atura». El millor pegat queda en esborrany: desar-lo és cosa teva.
+- **Automàtic.** Defineixes una mètrica principal i, si vols, més condicions. L'aplicació proposa i avalua sola fins que es compleixen totes a validació. El millor pegat queda en esborrany: desar-lo és cosa teva.
 
-El cost és una estimació a partir dels tokens que informa l'API i dels preus del formulari. Amb Claude, l'aplicació retalla la resposta màxima perquè una ronda no superi el que queda. Amb altres proveïdors només ho pot comprovar entre rondes i l'última pot passar-se. Una petició interrompuda es pot cobrar sense sortir al càlcul. Per tenir un topall segur, posa també un límit de despesa al compte del proveïdor.
+**Criteris.** Amb l'MLP 2D pots combinar la precisió, els encerts de cada classe, la pèrdua (entropia creuada) i el màxim de punts espatllats respecte de la versió de partida. El millor pegat és el que compleix més condicions; si empaten, decideix la mètrica principal.
+
+**Quan s'atura.** Tots els controls són al formulari i un camp buit vol dir sense límit:
+
+| Control | Per defecte |
+|---|---|
+| Rondes | 10 |
+| Temps total | sense límit |
+| Cost | sense límit |
+| Rondes seguides sense millorar | sense límit |
+| Propostes no vàlides seguides | 2 |
+| Errors seguits de l'API | 1 |
+| Espera per resposta | 5 min |
+
+Cal posar com a mínim rondes, temps o cost. Si toleres més d'un error de l'API, es torna a provar amb una pausa que creix fins a un minut. Una clau o una petició rebutjada atura sempre.
+
+**Mida de la resposta.** En tots dos modes pots triar els tokens màxims per resposta (amb Claude, 64.000 per defecte o el màxim del model si és més baix) i els canvis màxims per pegat (64 per defecte). El raonament també gasta tokens. Amb un effort alt, apuja també l'espera per resposta. Els models de més de 4.000 paràmetres encara no es poden enviar a l'LLM.
+
+El cost és una estimació a partir dels tokens que informa l'API i dels preus del formulari. Amb Claude, l'aplicació retalla la resposta màxima perquè una ronda no superi el que queda, i compta pel màxim les respostes que es tallen a mitges. Amb altres proveïdors només ho pot comprovar entre rondes i l'última pot passar-se. Una petició interrompuda es pot cobrar sense sortir al cost que es mostra. Per tenir un topall segur, posa també un límit de despesa al compte del proveïdor.
 
 La iteració viu a la memòria del backend: continua si tanques la pàgina, però no si l'atures.
 

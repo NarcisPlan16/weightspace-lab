@@ -1,4 +1,4 @@
-import type { AutoRound, Change, DraftChange, Layer, Model, Proposal, Result, Run, Version } from './api'
+import type { AutoRound, Change, DraftChange, Layer, Metric, Model, Proposal, Result, Run, Version } from './api'
 
 export interface Draft {
   changes: DraftChange[]
@@ -13,6 +13,8 @@ export interface Evaluated { id: string; sig: string; val: Result }
 export interface Round {
   sig: string; chain: string[]; changes: DraftChange[]; auto: boolean
   correct: number; total: number; fixed: number; broken: number; evaluation?: Evaluated
+  /** Els criteris de la iteració automàtica, ja escrits. */
+  criteria?: { text: string; ok: boolean }[]
 }
 export const EMPTY: Draft = { changes: [], chain: [], library: {}, rounds: [] }
 
@@ -133,11 +135,17 @@ export function addRun(d: Draft, run: Run, news: AutoRound[], ref: Result, y: nu
   for (const r of news) {
     chain = [...chain, r.proposal.id]
     out = { ...out, library: { ...out.library, [r.proposal.id]: r.proposal } }
-    if (r.val && r.evaluation) out = addRound(out, makeRound(r.changes.map(c => ({ ...c, on: true })), chain, r.evaluation, r.val, ref, y, true))
+    if (r.val && r.evaluation) out = addRound(out, {
+      ...makeRound(r.changes.map(c => ({ ...c, on: true })), chain, r.evaluation, r.val, ref, y, true),
+      criteria: run.criteria.map((c, i) => ({ text: `${c.label}: ${amount(c, r.scores![i].value)}`, ok: r.scores![i].ok })),
+    })
   }
   return out
 }
 export const recover = (d: Draft, r: Round): Draft => ({ ...d, changes: r.changes, chain: r.chain, evaluation: r.evaluation })
 
+/** Un valor amb la unitat i els decimals que calen per a la seva mètrica. */
+export const amount = (m: Metric, v: number) => `${m.integer ? v : fmt(v, m.unit === '%' ? 1 : 4)} ${m.unit === 'punts' && v === 1 ? 'punt' : m.unit}`.trim()
+export const sign = (m: Metric) => m.better === 'max' ? '≥' : '≤'
 export const usd = (n: number) => `${fmt(n, n < 0.1 ? 4 : 2)} $`
 export const clock = (s: number) => s < 60 ? `${Math.floor(s)} s` : `${Math.floor(s / 60)} min ${Math.floor(s % 60)} s`
