@@ -23,7 +23,7 @@ from .arch_rounds import ArchRun, accept, arch_brief
 from .architecture import CEILING, Size, check, params, signature
 from .jobs import Job, Jobs
 from .llm import LLM, MAX_CHANGES, MAX_PARAMS, architecture_task, is_local, load_providers
-from .rounds import Run, brief
+from .rounds import Run, brief, check_new, combine
 from .store import ORIGINAL, Problem, Workspace, apply, check_changes, save_model
 from .training import Recipe, verdict
 
@@ -339,9 +339,10 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
         common = {"name": name, "base": body.base, "provider": p, "model": body.model, "effort": body.effort, "goal": goal,
                   "max_tokens": body.max_tokens, "max_changes": body.max_changes}
         view = {"local": is_local(p["base_url"]), "url": p["base_url"]}
+        history = [e for h in body.history if (e := evaluation(h))]
         if body.auto:
             idle(name)
-            spec = {**common, **body.auto.model_dump(), "start": start, "excluded": excluded}
+            spec = {**common, **body.auto.model_dump(), "start": start, "excluded": excluded, "history": history}
 
             def keep(e: dict[str, Any], best: str | None) -> str:
                 # Una execució llarga no ha de fer caducar l'avaluació de la millor ronda.
@@ -351,10 +352,11 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
 
             run = Run(w, llm, spec, keep, record)
             return {**view, "id": previews.put({"run": run}), "request": run.first[1]}
-        history = [e for h in body.history if (e := evaluation(h))]
         text = brief(w, body.base, goal, start, None, excluded, history)
         request = llm.body(p, body.model, text, body.max_tokens, body.effort, body.max_changes)
-        return {**view, "id": previews.put({**common, "body": request, "text": text}), "request": request}
+        pre = {**common, "body": request, "text": text, "start": start, "excluded": excluded,
+               "tried": [e["changes"] for e in ([start] if start else []) + history]}
+        return {**view, "id": previews.put(pre), "request": request}
 
     def preview_architecture(w: Workspace, p: dict[str, Any], name: str, body: PreviewIn):
         a = body.arch
@@ -429,6 +431,8 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
             job.tick(0.9)
             try:
                 changes = check_changes(state, out["changes"])
+                fixed = [c for c in (pre["start"] or {}).get("changes", []) if c["author"] == "manual"]
+                check_new(combine(changes, fixed, pre["excluded"]), pre["tried"])
             except Problem as e:
                 raise Problem(f"Proposta no vàlida. {e.message} No s'ha afegit res a la millora.")
             return {**record(pre, pre["text"], out["summary"]), "changes": changes}

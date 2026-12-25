@@ -11,6 +11,7 @@ from .llm import LLM, MAX_TOKENS, Failure, Reply, Task, weights_task
 from .store import Problem, Workspace, apply, check_changes, drain
 
 HISTORY = 20
+LISTED = 12  # Canvis que es detallen a cada línia de l'historial.
 PAUSE = 5  # Segons abans de repetir una petició fallida. Es dobla a cada error seguit, fins a un minut.
 MIN_TOKENS = 4000  # Per sota d'això, la resposta sortiria tallada gairebé sempre.
 
@@ -27,6 +28,30 @@ def place(c: dict[str, Any]) -> tuple:
 
 def num(x: float) -> str:
     return f"{x:.6g}"
+
+
+def patch_key(changes: Changes) -> frozenset:
+    """El que distingeix una millora d'una altra, amb els 4 decimals que veu l'LLM."""
+    return frozenset((place(c), round(c["after"], 4)) for c in changes if round(c["after"], 4) != round(c["before"], 4))
+
+
+def combine(proposed: Changes, fixed: Changes, excluded: Changes) -> Changes:
+    """El conjunt que s'avaluaria: sense els pesos fets a mà o descartats, i amb els fets a mà."""
+    skip = {place(c) for c in [*fixed, *excluded]}
+    return [*(c for c in proposed if place(c) not in skip), *fixed]
+
+
+def check_new(changes: Changes, tried: list[Changes]) -> None:
+    key = patch_key(changes)
+    if not key:
+        raise Problem("La proposta no canvia cap pes.", 422)
+    if key in map(patch_key, tried):
+        raise Problem("Aquests canvis ja s'han provat.", 422)
+
+
+def listed(changes: Changes) -> str:
+    more = f" i {len(changes) - LISTED} més" if len(changes) > LISTED else ""
+    return ", ".join(f"{c['param']}{c['index']} = {num(c['after'])}" for c in changes[:LISTED]) + more
 
 
 def brief(w: Workspace, base: str, goal: str, best: dict[str, Any] | None = None, last: dict[str, Any] | None = None,
@@ -53,7 +78,8 @@ def brief(w: Workspace, base: str, goal: str, best: dict[str, Any] | None = None
                      + ", ".join(f"{c['param']}{c['index']}" for c in excluded))
     if history:
         parts.append("\n".join(["Resultat de les rondes anteriors:",
-                                *(f"- {w.adapter.llm_line(ref, e['val'])}" + (f"; {judge(e)}" if judge else "") for e in history[-HISTORY:])]))
+                                *(f"- {w.adapter.llm_line(ref, e['val'])}" + (f"; {judge(e)}" if judge else "")
+                                  + f"; canvis: {listed(e['changes'])}" for e in history[-HISTORY:])]))
     if error:
         parts.append(f"La teva última resposta no era vàlida: {error}")
     parts.append(f"Objectiu de l'usuari: {goal}")
@@ -123,7 +149,7 @@ class Run:
         self.ref = {"changes": [], "val": drain(self.w.adapter.evaluate(self.w.state(s["base"]), "val"))}
         self.best = s["start"] or self.ref
         self.fixed = [c for c in self.best["changes"] if c["author"] == "manual"]
-        self.skip = {place(c) for c in [*self.fixed, *s["excluded"]]}
+        self.tried: list[Changes] = [self.best["changes"], *(e["changes"] for e in s["history"])]
 
     def task(self) -> Task:
         return weights_task(self.spec["max_changes"])
@@ -131,7 +157,7 @@ class Run:
     def compose(self, goal: str) -> str:
         s = self.spec
         return brief(self.w, s["base"], goal, self.best if self.best["changes"] else None, self.last,
-                     s["excluded"], self.evals, self.error, self.judge)
+                     s["excluded"], [*s["history"], *self.evals], self.error, self.judge)
 
     def read(self, reply: Reply) -> dict[str, Any]:
         return reply.proposal(self.spec["max_changes"])
@@ -139,10 +165,12 @@ class Run:
     def attempt(self, out: dict[str, Any]) -> dict[str, Any]:
         """Valida la proposta i la mesura. El resultat porta sempre `val`."""
         state = self.w.state(self.spec["base"])
-        changes = [{**c, "author": "llm", "proposed": None} for c in check_changes(state, out["changes"]) if place(c) not in self.skip]
-        if not changes:
+        proposed = [{**c, "author": "llm", "proposed": None} for c in check_changes(state, out["changes"])]
+        changes = combine(proposed, self.fixed, self.spec["excluded"])
+        if len(changes) == len(self.fixed):
             raise Problem("Tots els canvis eren en pesos fets a mà o descartats.")
-        changes += self.fixed
+        check_new(changes, self.tried)
+        self.tried.append(changes)
         return {"changes": changes, "val": drain(self.w.adapter.evaluate(apply(state, changes), "val"))}
 
     def store(self, e: dict[str, Any]) -> tuple[str, dict[str, Any]]:
