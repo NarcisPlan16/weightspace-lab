@@ -9,6 +9,9 @@ import numpy as np
 import torch
 from torch import nn
 
+from .activations import resolve
+from .architecture import Layers
+
 State = dict[str, torch.Tensor]
 Steps = Generator[float, None, dict[str, Any]]
 
@@ -31,18 +34,22 @@ class Adapter(Protocol):
 
 
 FORMAT = "weightspace-mlp-2d-1"
+FORMAT_2 = "weightspace-mlp-2d-2"  # Una activació per capa, i l'origen si ve d'una proposta d'arquitectura.
 GRID = 72
-ACTIVATIONS = {"tanh": torch.tanh, "relu": torch.relu}
 
 
 class MLP2D:
     family = "mlp-2d"
 
     def __init__(self, blob: dict[str, Any]):
-        if blob.get("format") != FORMAT:
+        if blob.get("format") not in (FORMAT, FORMAT_2):
             raise ValueError("El fitxer no és un MLP 2D de WeightSpace Lab.")
         self.sizes: list[int] = blob["sizes"]
-        self.activation: str = blob["activation"]
+        hidden = self.sizes[1:-1]
+        acts = blob["activations"] if blob["format"] == FORMAT_2 else [blob["activation"]] * len(hidden)
+        self.layers: Layers = [{"units": n, "activation": a} for n, a in zip(hidden, acts, strict=True)]
+        self._fns = [resolve(a) for a in acts]
+        self.origin: dict[str, Any] | None = blob.get("origin")
         self.state: State = blob["state"]
         self.data: dict[str, tuple[torch.Tensor, torch.Tensor]] = blob["data"]
         self.note: str = blob.get("note", "")
@@ -54,12 +61,18 @@ class MLP2D:
     def load(cls, path: Path) -> MLP2D:
         return cls(torch.load(path, map_location="cpu", weights_only=True))
 
+    def with_network(self, layers: Layers, state: State, note: str, origin: dict[str, Any] | None) -> dict[str, Any]:
+        """El fitxer d'un model nou amb una altra xarxa i les mateixes dades."""
+        return {"format": FORMAT_2, "sizes": [self.sizes[0], *(x["units"] for x in layers), self.sizes[-1]],
+                "activations": [x["activation"] for x in layers], "state": state, "data": self.data,
+                "note": note, "origin": origin}
+
     def _forward(self, state: State, x: torch.Tensor) -> torch.Tensor:
         n = len(self.sizes) - 1
         for i in range(1, n + 1):
             x = x @ state[f"capa{i}.weight"].T + state[f"capa{i}.bias"]
             if i < n:
-                x = ACTIVATIONS[self.activation](x)
+                x = self._fns[i - 1](x)
         return torch.sigmoid(x).squeeze(-1)
 
     def structure(self) -> dict[str, Any]:
@@ -73,7 +86,7 @@ class MLP2D:
                 "type": "Linear",
                 "inputs": a,
                 "outputs": b,
-                "activation": "sigmoid" if i == n else self.activation,
+                "activation": "sigmoid" if i == n else self.layers[i - 1]["activation"],
                 "params": a * b + b,
                 "weight": f"capa{i}.weight",
                 "bias": f"capa{i}.bias",
@@ -157,10 +170,16 @@ class MLP2D:
                           f"Espatllats ({len(broken)}): {self._points(broken, 60)}",
                           f"Encara malament ({len(still)}): {self._points(still, 60)}"])
 
+    def _activations(self) -> str:
+        acts = [x["activation"] for x in self.layers]
+        if len(set(acts)) == 1:
+            return f"activació {acts[0]}"
+        return f"activacions per capa {', '.join(acts)}" if acts else "sense capes ocultes"
+
     def llm_context(self, state: State, result: dict[str, Any]) -> str:
         x, y = self.data["val"]
         lines = [
-            f"Xarxa: MLP {'-'.join(map(str, self.sizes))}, activació {self.activation}, sortida sigmoide.",
+            f"Xarxa: MLP {'-'.join(map(str, self.sizes))}, {self._activations()}, sortida sigmoide.",
             "Tasca: classificar punts (x, y) en les classes 0 i 1. La sortida és P(classe 1), amb llindar 0,5.",
             "weight[i][j] connecta l'entrada j amb la neurona i. bias[i] és el biaix de la neurona i.",
             "", "Pesos actuals:",
