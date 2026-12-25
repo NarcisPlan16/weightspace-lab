@@ -21,8 +21,12 @@ Steps = Generator[float, None, dict[str, Any]]
 class Adapter(Protocol):
     family: str
     state: State
+    layers: Layers
+    origin: dict[str, Any] | None
 
     def structure(self) -> dict[str, Any]: ...
+    def with_network(self, layers: Layers, state: State, note: str, origin: dict[str, Any] | None) -> dict[str, Any]:
+        """El fitxer d'un model nou amb una altra xarxa i les mateixes dades."""
     def evaluate(self, state: State, split: str) -> Steps:
         """Fa `yield` del progrés (0 a 1) i retorna el resultat."""
     def metrics(self) -> list[dict[str, Any]]:
@@ -30,7 +34,7 @@ class Adapter(Protocol):
     def score(self, metric: str, base: dict[str, Any], result: dict[str, Any]) -> float: ...
     def llm_context(self, state: State, result: dict[str, Any]) -> str: ...
     def llm_effect(self, base: dict[str, Any], result: dict[str, Any]) -> str:
-        """Què ha arreglat i què ha espatllat un pegat, amb detall."""
+        """Què ha arreglat i què ha espatllat una millora, amb detall."""
     def llm_line(self, base: dict[str, Any], result: dict[str, Any]) -> str:
         """El mateix en una línia."""
 

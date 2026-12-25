@@ -106,8 +106,24 @@ def test_desar_encadenar_i_reproduir(api, make, tmp_path):
     assert [v["id"] for v in again.get("/api/models/mlp-2d").json()["versions"]] == ["original", "v1", "v2"]
     f = tmp_path / "x.pt"
     f.write_bytes(again.get("/api/models/mlp-2d/versions/v2/export").content)
-    s = torch.load(f, weights_only=True)
+    s = torch.load(f, weights_only=True)["state"]
     assert s["capa1.weight"][0, 1] == 1.5 and s["capa3.bias"][0] == -0.5
+
+
+def test_un_model_exportat_es_torna_a_obrir(api, tmp_path):
+    for changes in ([CHANGE], [{**CHANGE, "param": "capa3.bias", "index": [0], "after": -0.5}]):
+        base = api.get("/api/models/mlp-2d").json()["versions"][-1]["id"]
+        e = evaluate(api, base, changes)
+        v = api.post("/api/models/mlp-2d/versions", json={"evaluation": e["result"]["evaluation"]}).json()
+    assert v["id"] == "v2"
+    (tmp_path / "models/copia.pt").write_bytes(api.get("/api/models/mlp-2d/versions/v2/export").content)
+    old, new = api.get("/api/models/mlp-2d").json(), api.get("/api/models/copia").json()
+    assert new["layers"] == old["layers"] and new["points"] == old["points"]
+    assert new["versions"][0]["evaluation"] == v["evaluation"]
+    assert new["structure"]["note"] == "Exportat de «mlp-2d», Versió 2."
+    x = torch.load(tmp_path / "models/copia.pt", weights_only=True)["exported"]
+    assert x["model"] == "mlp-2d" and x["model_sha256"] == old["sha256"] and x["version"] == "v2"
+    assert x["version_name"] == "Versió 2" and x["created"]
 
 
 def test_una_avaluacio_nomes_es_desa_un_cop(api):

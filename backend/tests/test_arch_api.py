@@ -118,6 +118,37 @@ def test_flux_sencer(api, make, fake, tmp_path):
     assert again.post("/api/models/compacta/versions", json={"evaluation": e["result"]["evaluation"]}).json()["id"] == "v1"
 
 
+def with_origin(c, fake):
+    """Desa un model nou, «compacta», amb una activació escrita com a fórmula."""
+    ref = reference(c)
+    fake.replies = [arch((8, "x * sigmoid(1.5 * x)"), (8, "tanh"))]
+    t = train(c, propose(c, ref)["result"]["layers"], ref["id"])["result"]
+    assert save(c, t, ref).status_code == 200
+    return c.get("/api/models/compacta").json()
+
+
+def exported(c, tmp_path, vid):
+    path = tmp_path / "models" / f"copia-{vid}.pt"
+    path.write_bytes(c.get(f"/api/models/compacta/versions/{vid}/export").content)
+    return torch.load(path, weights_only=True), c.get(f"/api/models/{path.stem}").json()
+
+
+def test_exportar_conserva_activacions_i_origen(api, fake, tmp_path):
+    old = with_origin(api, fake)
+    _, new = exported(api, tmp_path, "original")
+    assert new["layers"] == old["layers"] and old["layers"][0]["activation"] == "x * sigmoid(1.5 * x)"
+    assert new["origin"] == old["origin"] and new["origin"]
+    assert new["versions"][0]["evaluation"] == old["versions"][0]["evaluation"]
+
+
+def test_una_versio_canviada_no_hereta_l_origen(api, fake, tmp_path):
+    with_origin(api, fake)
+    e = wait(api, api.post("/api/models/compacta/evaluate", json={"base": "original", "changes": [CHANGE]}))
+    assert api.post("/api/models/compacta/versions", json={"evaluation": e["result"]["evaluation"]}).status_code == 200
+    blob, new = exported(api, tmp_path, "v1")
+    assert blob["origin"] is None and new["origin"] is None and blob["exported"]["version"] == "v1"
+
+
 def test_la_referencia_es_reaprofita(api):
     a, b = reference(api), reference(api)
     assert a["id"] == b["id"]

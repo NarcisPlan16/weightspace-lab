@@ -31,7 +31,7 @@ def test_un_pes_que_dona_valors_no_finits_s_explica(api, value):
     assert j["status"] == "failed" and "no finits" in j["error"]
 
 
-def test_un_pegat_amb_valors_no_finits_es_una_ronda_no_valida(api, fake):
+def test_una_millora_amb_valors_no_finits_es_una_ronda_no_valida(api, fake):
     url = log_model(api)
     fake.replies = [{"summary": "s", "changes": [{"param": "capa1.weight", "index": [0, 0], "value": 60, "reason": "r"}]}]
     r = api.post(f"{url}/preview", json={"provider": "claude", "model": "m", "base": "original",

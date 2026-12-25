@@ -8,6 +8,10 @@ export interface Result { split: Split; total: number; correct: number; pred: nu
 export type Split = 'val' | 'test'
 export interface Proposal {
   id: string; provider: string; model: string; effort?: Effort | null; url: string; goal: string; summary: string; sent: string; created: string
+  // Les propostes antigues no porten res del que ve a sota.
+  mode?: 'weights' | 'architecture'; base?: string; model_sha256?: string; error?: string | null; results?: unknown[]
+  /** La resposta literal. Només arriba amb les versions i els models desats. */
+  reply?: string
 }
 export interface Version {
   id: string; name: string; parent: string | null; created: string | null; changes: Change[]

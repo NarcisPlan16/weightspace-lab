@@ -1,8 +1,10 @@
 import json
 import re
 
+import httpx
 import pytest
 
+from test_app import sse
 from test_architecture import T
 from weightspace.activations import NAMED
 from weightspace.adapters import train_example
@@ -97,3 +99,14 @@ def test_llegeix_una_arquitectura():
 def test_respostes_no_valides(bad):
     with pytest.raises(Problem):
         reply(bad).architecture()
+
+
+def test_una_arquitectura_tallada_no_parla_de_canvis_de_pesos(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "clau-de-prova")
+    llm = LLM(DEFAULTS, httpx.MockTransport(lambda r: sse("{", "max_tokens")))
+    p = DEFAULTS[0]
+    error = llm.ask(p, llm.body(p, "m", "hola", task=architecture_task(Size(), None))).error
+    with pytest.raises(Problem) as e:
+        Reply("", None, error).architecture()
+    assert "max_tokens" in e.value.message and "més tokens màxims" in e.value.message
+    assert "millora" not in e.value.message and "canvis per proposta" not in e.value.message
