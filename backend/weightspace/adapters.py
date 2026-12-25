@@ -10,7 +10,7 @@ import torch
 from torch import nn
 
 from .activations import resolve
-from .architecture import Layers, describe, params
+from .architecture import CEILING, Layers, describe, params
 from .problem import Problem
 from .training import BROKEN, Recipe, fit, initial
 
@@ -184,6 +184,11 @@ class MLP2D:
              "max": len(self.data["val"][1]), "integer": True, "example": 3},
         ]
 
+    def arch_metrics(self) -> list[dict[str, Any]]:
+        """Les de validació i la mida, que en canviar l'arquitectura també pot fer de criteri."""
+        return [*self.metrics(), {"id": "params", "label": "Paràmetres", "unit": "", "better": "min", "min": 1, "max": CEILING,
+                                  "integer": True, "example": 40}]
+
     def score(self, metric: str, base: dict[str, Any], result: dict[str, Any]) -> float:
         if metric == "loss":
             return result["loss"]
@@ -240,6 +245,18 @@ class MLP2D:
                       f"Espatllats respecte de la referència ({len(broken)}): {self._points(broken, 40)}"]
         wrong = [i for i, p in enumerate(t["val"]["pred"]) if p != y[i]]
         return "\n".join([*lines, f"Mal classificats ({len(wrong)}): {self._points(wrong, 60)}"])
+
+    def test_of(self, t: dict[str, Any]) -> dict[str, Any]:
+        """La prova d'una arquitectura entrenada. Només es mesura en desar."""
+        net = MLP2D(self.with_network(t["layers"], t["state"], "", None))
+        steps = net.evaluate(t["state"], "test")
+        while True:
+            try:
+                next(steps)
+            except StopIteration as end:
+                if not np.isfinite([end.value["loss"], *sum(end.value["grid"], [])]).all():
+                    raise Problem(BROKEN, 422) from None
+                return end.value
 
     def _activations(self) -> str:
         acts = [x["activation"] for x in self.layers]

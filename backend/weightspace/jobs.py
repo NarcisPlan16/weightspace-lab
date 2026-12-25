@@ -55,7 +55,7 @@ class Jobs:
             except Exception as e:
                 job.error, job.status = f"Error inesperat: {type(e).__name__}.", "failed"
 
-        threading.Thread(target=run, daemon=True).start()
+        threading.Thread(target=run, name=f"feina-{job.id}", daemon=True).start()
         return job
 
     def get(self, jid: str) -> Job:
