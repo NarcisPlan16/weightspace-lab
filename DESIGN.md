@@ -44,7 +44,7 @@ El símbol és una «W» de cinc nodes i quatre connexions; la tercera, més gru
 - A la capçalera i a la pantalla de benvinguda: `simbol.svg` i el nom en Public Sans 650 i tinta. Per sota de 640 px la capçalera només ensenya el símbol.
 - Pestanya del navegador: `favicon.svg`. Els dos fitxers que fa servir l'app són còpies a `frontend/public/`.
 - El blanc trencat `#faf7f0` de la marca és el fons de la capçalera, les columnes laterals i la barra inferior; el treball central és blanc.
-- El blau clar `#93a5da` és només per a detalls: fletxes entre capes i vora en passar el ratolí per capes i pestanyes. No arriba a 3:1 sobre blanc, així que no porta mai text ni estat.
+- El blau clar `#93a5da` és només la vora en passar el ratolí per capes i pestanyes que no estan seleccionades. No arriba a 3:1 sobre blanc, així que no porta mai text ni estat.
 
 ## Typography
 Public Sans per a tot, amb xifres tabulars a les taules. La lletra monoespaiada queda per als identificadors de pesos i les dades enviades.
