@@ -87,6 +87,8 @@ A la pestanya «Proposta», tria **Arquitectura** en lloc de **Pesos**. Funciona
 
 **Quina és la millor, en automàtic.** Primer compta complir més criteris. Entre les que en compleixen els mateixos, es busca la de millor mètrica principal i, de totes les que hi empaten, es queda la que té menys paràmetres (i, si cal, menys capes). La referència també hi entra: una proposta més petita que hi empati compta com a millora. Amb una sola llavor no es pot saber si hi ha empat i mana la mètrica.
 
+**Simplificar sense perdre rendiment.** En automàtic, «Simplifica sense perdre rendiment» omple dos criteris, editables: una reducció de paràmetres del 50 % o més i una precisió perduda d'1 punt percentual o menys. Tots dos es mesuren respecte de la referència, entrenada igual. La precisió perduda és la diferència entre les mitjanes de les llavors, i val 0 si la proposta encerta més. En lloc dels paràmetres pots triar les operacions per predicció: un producte i una suma per pes, més les de les activacions (una per a cada activació amb nom, i les que surtin escrites en una fórmula). És una estimació del cost, no un temps mesurat. Si cap proposta no manté el rendiment, es queda la referència. Deixa la reducció com a mètrica principal: així, entre les que mantenen el rendiment, guanya la que més redueix.
+
 **Mida màxima.** 8 capes ocultes, 256 neurones per capa i 4.000 paràmetres, tot editable. Un camp buit vol dir sense límit, amb un topall d'un milió de paràmetres.
 
 **Quan para l'entrenament.**
