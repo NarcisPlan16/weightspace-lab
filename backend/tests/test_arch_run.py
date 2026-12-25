@@ -5,6 +5,8 @@ import pytest
 
 from test_arch_api import FREE, M, RECIPE, SIZE, api, arch, ask, fake, make, reference, save, train  # noqa: F401
 from test_architecture import T
+from weightspace.arch_rounds import simplest, tied
+from weightspace.architecture import params
 
 
 def auto(c, ref, criteria=(("accuracy", 100),), limits=None, arch_kw=None, **kw):
@@ -60,12 +62,13 @@ def test_a_igualtat_guanya_la_mes_petita(api, fake):
 
 
 def test_millora_compta_els_canvis_des_de_la_millor(api, fake):
-    ref = reference(api, T(1))
-    fake.replies = [arch((8, "tanh"), (8, "tanh")), arch((8, "tanh"), (8, "tanh"), (8, "gelu"), (8, "gelu"))]
+    ref = reference(api, T(9, 9, 9))
+    # La segona té 2 canvis respecte de la primera, però 4 respecte de la referència.
+    fake.replies = [arch((8, "tanh"), (9, "tanh")), arch((8, "tanh"), (9, "tanh"), (5, "gelu"), (5, "gelu"))]
     run = finish(api, go(api, auto(api, ref, limits={"rounds": 2}, arch_kw={"recipe": RECIPE})))
     assert run["rounds"][0]["error"] is None and run["best"] == 1
     assert run["rounds"][1]["error"] is None, run["rounds"][1]["error"]
-    assert "Arquitectura de la qual has de partir:\n2-8-8-1" in fake.text(1)
+    assert "Arquitectura de la qual has de partir:\n2-8-9-1" in fake.text(1)
 
 
 def test_repetides_i_no_valides_compten_i_s_expliquen(api, fake):
@@ -153,3 +156,75 @@ def test_la_vista_porta_la_referencia_nomes_el_primer_cop(api):
     run = finish(api, go(api, auto(api, ref, arch_kw={"objective": "new", "base": {"label": "b", "layers": T(8, 8)}}, limits={"rounds": 1})))
     assert run["reference"]["id"] == ref["id"] and run["objective"] == "new" and run["base_arch"]["label"] == "b"
     assert "reference" not in api.get(f"/api/runs/{run['id']}?since=1").json()
+
+
+# Quina és la millor: entre les que empaten, la més petita.
+
+def net(name, value, units, low=None, wrong=(), loss=0.1):
+    pred = [0 if i in wrong else 1 for i in range(40)]
+    return {"name": name, "layers": T(*units), "params": params(T(*units)), "low": low or value, "high": value, "value": value,
+            "runs": [{"loss": loss}, {"loss": loss + 0.01}], "val": {"pred": pred}}
+
+
+def best(*nets, metric="accuracy", y=(1,) * 40):
+    return simplest(list(nets), lambda t: t["value"], lambda a, b: tied(a, b, metric, list(y)))["name"]
+
+
+def test_entre_les_que_empaten_guanya_la_mes_petita():
+    big, small = net("gran", 40, (8, 8)), net("petita", 39, (4,), wrong=(1,), low=38)
+    assert best(big, small) == best(small, big) == "petita"  # Un punt de diferència pot ser atzar.
+
+
+def test_una_de_clarament_pitjor_no_guanya_per_petita():
+    big, bad = net("gran", 40, (8, 8)), net("dolenta", 30, (2,), wrong=range(10))
+    assert best(big, bad) == "gran"
+
+
+def test_no_es_baixa_d_empat_en_empat():
+    # La mitjana empata amb la gran i la petita amb la mitjana, però la petita no empata amb la gran.
+    a, b, c = net("gran", 40, (8, 8)), net("mitjana", 36, (5,), wrong=range(4)), net("petita", 32, (2,), wrong=range(8))
+    assert best(a, b, c) == best(c, b, a) == "mitjana"
+
+
+def test_mateixos_parametres_guanya_la_de_menys_capes():
+    deep, flat = net("fonda", 40, (3, 2)), net("plana", 40, (5,))
+    flat["params"] = deep["params"]
+    assert best(deep, flat) == "plana"
+
+
+def test_amb_una_sola_llavor_mana_la_metrica():
+    big, small = net("gran", 40, (8, 8)), net("petita", 39, (4,), wrong=(1,))
+    big["runs"] = small["runs"] = [{"loss": 0.1}]
+    assert best(big, small) == "gran"
+
+
+def test_l_empat_te_en_compte_la_metrica_principal():
+    good, small = net("bona", -0.1, (8, 8)), net("petita", -0.5, (4,), loss=0.5)
+    assert best(good, small, metric="accuracy") == "petita" and best(good, small, metric="loss") == "bona"
+    # Vuit errors nous d'una classe, compensats amb vuit de l'altra: els encerts empaten i els de la classe 0, no.
+    y = [0] * 20 + [1] * 20
+    good, small = net("bona", 100, (8, 8)), net("petita", 60, (4,))
+    good["val"]["pred"], small["val"]["pred"] = [0] * 20 + [0] * 8 + [1] * 12, [1] * 8 + [0] * 12 + [1] * 20
+    good["low"] = small["low"] = 32
+    good["high"] = small["high"] = 32
+    assert best(good, small, metric="accuracy", y=y) == "petita" and best(good, small, metric="recall0", y=y) == "bona"
+
+
+def test_en_automatic_una_de_petita_que_empata_es_la_millor(api, fake):
+    full = {"seeds": 5, "steps": 3000}
+    ref = reference(api, recipe=full)
+    fake.replies = [arch((4, "tanh")), arch((16, "tanh"), (16, "gelu"))]
+    run = finish(api, go(api, auto(api, ref, limits={"rounds": 2}, arch_kw={"objective": "new", "recipe": full})))
+    small = run["rounds"][0]["trained"]
+    assert small["verdict"]["kind"] == "tie" and small["val"]["correct"] <= ref["val"]["correct"]
+    assert run["best"] == 1
+
+
+def test_complir_la_fita_passa_davant_de_ser_petita(api, fake):
+    full = {"seeds": 5, "steps": 3000}
+    ref = reference(api, T(2), recipe=full)
+    small, big = (train(api, x, ref["id"], recipe=full)["result"]["val"]["correct"] / 2 for x in (T(4), T(8, 8)))
+    assert small < big
+    fake.replies = [arch((4, "tanh")), arch((8, "tanh"), (8, "tanh"))]
+    run = finish(api, go(api, auto(api, ref, [("accuracy", big)], arch_kw={"objective": "new", "recipe": full})))
+    assert run["reason"] == "target" and run["best"] == 2
