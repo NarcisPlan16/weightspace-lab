@@ -36,7 +36,7 @@ Un model és un `.pt` amb un `format` que diu quina família l'obre. L'MLP 2D fa
 
 Una versió només guarda els canvis i el seu pare. Els pesos es reconstrueixen aplicant la cadena sobre l'original. Cada versió anota el SHA-256 del model: si el fitxer canvia, no es carrega. També anota l'aplicació que l'ha desat, a `app_version`; els fitxers antics no el tenen.
 
-Cada família decideix què porta un fitxer exportat. L'MLP 2D exporta en el format 2, amb les dades. Tota exportació hi afegeix `exported`: model, SHA-256, versió i data d'on surt, i `app_version`. L'origen d'una arquitectura (`origin`) només es conserva en exportar l'original, perquè els seus resultats no valen per a uns altres pesos.
+Cada família decideix què porta un fitxer exportat. L'MLP 2D exporta en el format 2, amb les dades. Tota exportació hi afegeix `exported`: model, SHA-256, versió i data d'on surt, i `app_version`. Una exportació sense dades només es pot tornar a obrir si el carregador de la família l'accepta. L'origen d'una arquitectura (`origin`) només es conserva en exportar l'original, perquè els seus resultats no valen per a uns altres pesos.
 
 ## Propostes
 
@@ -60,7 +60,6 @@ El nucli (`app.py`, `store.py`, `rounds.py`) només coneix els protocols d'`adap
 |---|---|
 | `family`, `state`, `origin` | Nom de la família, els pesos i d'on ve el model (o `None`). |
 | `max_llm_params` | Per sobre d'això, els pesos no s'envien a cap LLM. L'MLP 2D en permet 4.000. |
-| `load(path)` | Llegeix un fitxer. |
 | `structure()` | `family`, `inputs`, `layers`, `tree`, `params` i `note`. |
 | `view()` | Dades fixes del panell d'avaluació. L'MLP 2D dona `points` i `bounds`. |
 | `evaluate(state, split)` | Va informant del progrés i torna el resultat de `val` o `test`. |
@@ -74,9 +73,9 @@ Una família que també admet propostes d'arquitectura implementa `Trainable`: `
 Per afegir una família:
 
 1. Escriu l'adaptador i afegeix a `FAMILIES` cada `format` dels seus fitxers. `load_model` llegeix el fitxer i tria la classe.
-2. A `frontend/src/families.tsx`, afegeix-hi la seva entrada amb el mateix nom de `family`: el panell d'avaluació, el resultat curt, la diferència respecte d'una altra versió, les frases d'«avaluada» i de «desada», i com es compara una ronda. Sense entrada, l'app funciona i diu que encara no hi ha vista d'avaluació.
+2. A `frontend/src/families.tsx`, afegeix-hi la seva entrada amb el mateix nom de `family`: el panell d'avaluació, el resultat curt, la diferència respecte d'una altra versió, les frases d'«avaluada» i de «desada», què envia una petició a l'LLM, i com es compara una ronda. Sense entrada, l'app funciona i diu que encara no hi ha vista d'avaluació.
 
-`tests/test_families.py` en té un exemple mínim. Part dels textos de la interfície i de les instruccions a l'LLM encara estan pensats per a l'MLP 2D, com ara el resum del que envia una petició. Cal revisar-ho en afegir una família de debò.
+`tests/test_families.py` en té un exemple mínim. Part dels textos de la interfície i de les instruccions a l'LLM encara estan pensats per a l'MLP 2D, com ara les indicacions del formulari de la petició. Cal revisar-ho en afegir una família de debò.
 
 ## API
 

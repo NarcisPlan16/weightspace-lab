@@ -2,6 +2,7 @@ import { Minimize2, Plus, RefreshCw, Send, Sparkles, TriangleAlert, X } from 'lu
 import { Fragment, useEffect, useRef, useState } from 'react'
 import { call, run, type ArchProposal, type Change, type Effort, type Limits, type Model, type Preview, type Proposal, type Provider, type Run, type Trained } from './api'
 import ArchFields from './ArchFields'
+import { familyOf } from './families'
 import { decimal, grouped, lang, quoted, t } from './i18n'
 import { emptyArch, HAND, parseSettings, propose, recipeKey, sigOf, type ArchDraft } from './arch'
 import { plural, sign, signature } from './model'
@@ -40,7 +41,7 @@ export default function Ask({ model, base, draft, fresh, mode, names, arch, onMo
   const [effort, setEffort] = useState<Effort | ''>(pref().effort ?? '')
   const [auto, setAuto] = useState(false)
   const [goal, setGoal] = useState('')
-  const [f, setF] = useState({ ...START, input: '', output: '', tokens: '', edits: '64' })
+  const [f, setF] = useState({ ...START, input: '', output: '', tokens: '', edits: String(Math.min(64, model.structure.params)) })
   const [crit, setCrit] = useState([{ metric: model.metrics[0].id, target: '' }])
   const [preview, setPreview] = useState<Preview | null>(null)
   const [meta, setMeta] = useState<Meta | null>(null)
@@ -125,12 +126,19 @@ export default function Ask({ model, base, draft, fresh, mode, names, arch, onMo
       criteria, limits, chain: (design ? sketch : draft).chain.slice(-200), price: priced ? { input, output } : null,
     }
   }
+  /** The layers of a saved model taken as a base. The choice may be a stored one, so it is checked here. */
+  const baseLayers = async (name: string) => {
+    const m = await call<Model>(`/models/${name}`)
+    if (!m.trainable) throw new Error(t(`${quoted(name)} cannot be the base: its family of models does not support architecture proposals.`,
+      `${quoted(name)} no pot ser la base: la seva família de models no admet propostes d'arquitectura.`))
+    return m.layers
+  }
   /** Trains the reference, which the LLM must know, and gathers what was already tried. Null if cancelled. */
   const prepareArch = async () => {
     const p = parseSettings(arch.settings)
     if (typeof p === 'string') throw new Error(p)
     const picked = label !== null
-      ? source === HAND ? { label, layers: p.hand! } : { label, layers: (await call<Model>(`/models/${source}`)).layers } : null
+      ? source === HAND ? { label, layers: p.hand! } : { label, layers: await baseLayers(source) } : null
     const against = picked ?? { label: model.name, layers: model.layers }
     let reference: Trained | null
     try { reference = await arch.train(base, against.layers, p.recipe, t('Training the reference', 'Entrenant la referència'), null, picked ? p.size : undefined) }
@@ -293,9 +301,9 @@ export default function Ask({ model, base, draft, fresh, mode, names, arch, onMo
         <div className="preview">
           <h3>{t('This will leave your computer for', 'Això sortirà del teu ordinador cap a')} {host}</h3>
           {design ? <p>{arch.settings.objective === 'new' && !arch.settings.source ? t("The reference's result, without saying which architecture it is", "El resultat de la referència, sense dir quina arquitectura és") : t('The architecture and its results', "L'arquitectura i els seus resultats")}{t(', the validation points fixed, broken or misclassified, and your instruction. There are no weights, training points or test points.', ", els punts de validació arreglats, espatllats o mal classificats i la teva indicació. No hi ha pesos, ni punts d'entrenament, ni de prova.")}</p>
-            : <p>{t("The version's weights, the validation points listed", 'Els pesos de la versió, els punts de validació de la llista')}{fresh && t(', the effect of the current patch', ", l'efecte de la millora actual")} {t('and your goal. The test points are not included.', 'i el teu objectiu. Els punts de prova no hi són.')}</p>}
-          {auto && <p className="warn"><TriangleAlert size={16} aria-hidden />{t(`You authorize every request needed up to the first limit: ${bounds}. This is the first one. The next ones will be sent without asking you and will add ${design ? 'the architectures tried, their results' : 'the patches tried'} and the validation points they fixed or broke. If you close the page, the iteration goes on.`,
-            `Autoritzes totes les peticions que calguin fins al primer límit: ${bounds}. Aquesta és la primera. Les següents s'enviaran sense preguntar-te res i hi afegiran ${design ? 'les arquitectures provades, els seus resultats' : 'les millores provades'} i els punts de validació que han arreglat o espatllat. Si tanques la pàgina, la iteració continua.`)}</p>}
+            : <p>{familyOf(model).sent(fresh)}</p>}
+          {auto && <p className="warn"><TriangleAlert size={16} aria-hidden />{t(`You authorize every request needed up to the first limit: ${bounds}. This is the first one. The next ones will be sent without asking you and will add ${design ? 'the architectures tried, their results and the validation points they fixed or broke' : familyOf(model).later()}. If you close the page, the iteration goes on.`,
+            `Autoritzes totes les peticions que calguin fins al primer límit: ${bounds}. Aquesta és la primera. Les següents s'enviaran sense preguntar-te res i hi afegiran ${design ? 'les arquitectures provades, els seus resultats i els punts de validació que han arreglat o espatllat' : familyOf(model).later()}. Si tanques la pàgina, la iteració continua.`)}</p>}
           <pre tabIndex={0} aria-label={t('Full content of the request', 'Contingut complet de la petició')}>{JSON.stringify(preview.request, null, 2).replaceAll('\\n', '\n')}</pre>
           <div className="actions">
             <button type="button" className="btn primary" onClick={() => void send(preview, meta)}><Send size={16} aria-hidden />{auto ? t(`Authorize and start with ${host}`, `Autoritza i engega amb ${host}`) : t(`Send to ${host}`, `Envia a ${host}`)}</button>

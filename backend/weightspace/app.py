@@ -331,8 +331,12 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
         if t["recipe"] != ref["recipe"]:
             raise Problem("The proposal and the reference were trained with different configurations.",
                           "La proposta i la referència s'han entrenat amb configuracions diferents.", 409)
+        def figures(result: dict[str, Any]) -> dict[str, Any]:
+            kept = adapter.brief(result)  # A model's origin keeps them in the order of the result.
+            return {**{k: kept[k] for k in result if k in kept}, **kept}
+
         side = lambda x: {**{k: x[k] for k in ("layers", "params", "runs", "low", "high", "median")},
-                          "val": adapter.brief(x["val"]), "test": adapter.brief(adapter.test_of(x))}
+                          "val": figures(x["val"]), "test": figures(adapter.test_of(x))}
         origin = {"model": name, "model_sha256": w.sha, "version": body.version, "version_name": w.version(body.version)["name"],
                   "objective": body.objective, "base": body.base.model_dump() if body.base else None, "recipe": t["recipe"],
                   **side(t), "reference": side(ref), "verdict": adapter.verdict(t, ref),

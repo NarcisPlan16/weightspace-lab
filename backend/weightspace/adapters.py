@@ -28,8 +28,6 @@ class Adapter(Protocol):
     origin: dict[str, Any] | None
     max_llm_params: int  # Above this the weights are not sent to an LLM.
 
-    @classmethod
-    def load(cls, path: Path) -> Adapter: ...
     def structure(self) -> dict[str, Any]:
         """The layers in a flat list, and in `tree` the same ones nested in blocks (see `blocks.py`)."""
     def view(self) -> dict[str, Any]:
@@ -197,7 +195,7 @@ class MLP2D:
         return {"points": points, "bounds": self.bounds}
 
     def brief(self, result: dict[str, Any]) -> dict[str, Any]:
-        return {k: result[k] for k in ("total", "correct", "loss")}
+        return {k: result[k] for k in ("correct", "total", "loss")}
 
     def verdict(self, new: dict[str, Any], ref: dict[str, Any]) -> dict[str, Any]:
         return verdict(new, ref, self.data["val"][1].tolist())

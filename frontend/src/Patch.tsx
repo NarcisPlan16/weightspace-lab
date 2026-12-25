@@ -4,7 +4,6 @@ import type { ArchProposal, Change, DraftChange, Model, Proposal, Run } from './
 import { emptyArch, type propose, type ArchRound } from './arch'
 import Architecture from './Architecture'
 import Ask from './Ask'
-import { familyOf } from './families'
 import { t } from './i18n'
 import { de, fmt, key, label, signature, signed, type Draft, type Round } from './model'
 import { Provenance } from './Provenance'
@@ -45,10 +44,11 @@ export default function Patch(p: Props) {
   )
 }
 
-function Rounds({ model, draft, onRecover }: Props) {
+function Rounds({ draft, onRecover }: Props) {
   const { rounds } = draft
   if (!rounds.length) return null
-  const scored = !!familyOf(model).round
+  // Stored rounds may come with or without figures.
+  const scored = rounds.some(r => r.correct !== undefined)
   const sig = signature(draft), top = Math.max(...rounds.map(r => r.correct ?? 0))
   return (
     <section>
@@ -59,10 +59,10 @@ function Rounds({ model, draft, onRecover }: Props) {
           <tbody>{rounds.map((r, i) => (
             <tr key={r.sig}>
               <th scope="row">{i + 1}{r.auto && <small>{t('Automatic', 'Automàtica')}</small>}{r.criteria?.map(c => <small key={c.text}>{c.text} ({c.ok ? t('met', 'es compleix') : t('not met', 'no es compleix')})</small>)}</th>
-              {scored && <>
+              {scored && (r.correct === undefined ? <td className="num" colSpan={3}>…</td> : <>
                 <td className="num">{r.correct}/{r.total}{r.correct === top && <small>{t('Most correct', 'Més encerts')}</small>}</td>
                 <td className="num good">{signed(r.fixed!)}</td><td className="num bad">{r.broken ? `−${r.broken}` : '0'}</td>
-              </>}
+              </>)}
               <td className="num">{r.changes.filter(c => c.on).length}</td>
               <td className="num">{r.sig === sig ? <strong>{t('Current', 'Actual')}</strong> : <button className="link" aria-label={t(`Restore round ${i + 1}`, `Recupera la ronda ${i + 1}`)} onClick={() => onRecover(r)}>{t('Restore', 'Recupera')}</button>}</td>
             </tr>

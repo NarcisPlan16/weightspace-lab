@@ -140,7 +140,8 @@ class Workspace:
         return v
 
     def export(self, vid: str, path: Path) -> None:
-        """A complete model, that can be opened again by copying it into the models folder."""
+        """A model file made by the adapter. It can be opened again from the models folder; one without data,
+        only if the family's loader accepts it."""
         v = self.version(vid)
         # The origin holds results of the original weights: a changed version cannot inherit them.
         origin = self.adapter.origin if vid == ORIGINAL else None

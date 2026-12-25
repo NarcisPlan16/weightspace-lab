@@ -24,10 +24,6 @@ class TinyAE:
     def __init__(self, blob):
         self.state, self.data, self.origin = blob["state"], blob.get("data"), blob.get("origin")
 
-    @classmethod
-    def load(cls, path):
-        return cls(torch.load(path, weights_only=True))
-
     def structure(self):
         layers = [{"id": k, "name": k, "type": "Linear", "inputs": a, "outputs": b, "activation": "identity",
                    "params": a * b + b, "weight": f"{k}.weight", "bias": f"{k}.bias"} for k, a, b in (("enc", 4, 2), ("dec", 2, 4))]
@@ -175,3 +171,24 @@ def test_unreadable_files(api, tmp_path, content):
     for lang in ("en", "ca"):
         r = api.get("/api/models/bad", headers={"Accept-Language": lang})
         assert r.status_code == 422 and "bad.pt" in r.json()["error"] and "2D" not in r.json()["error"]
+
+
+def test_saved_figures_keep_their_order(api, fake, tmp_path):
+    """Files written by earlier versions have these keys in this order, and new ones must look the same."""
+    api.post("/api/models/example")
+    mlp = "/api/models/mlp-2d"
+    fake.reply = {"summary": "s", "changes": [{"param": "capa1.bias", "index": [0], "value": 0.3, "reason": "r"}]}
+    pre = api.post(f"{mlp}/preview", json={"provider": "claude", "model": "m", "base": "original", "goal": "g"}).json()
+    pid = wait(api, api.post(f"/api/previews/{pre['id']}/send"))["result"]["id"]
+    change = {"param": "capa1.bias", "index": [0], "after": 0.3, "author": "llm"}
+    wait(api, api.post(f"{mlp}/evaluate", json={"base": "original", "changes": [change], "proposal": pid}))
+    assert list(log(tmp_path)[0]["results"][0]) == ["changes", "correct", "total", "loss"]
+    recipe = {"seeds": 1, "steps": 10, "patience": None}
+    layers = [{"units": 2, "activation": "tanh"}]
+    ref = wait(api, api.post(f"{mlp}/train", json={"layers": layers, "recipe": recipe, "proposal": pid}))["result"]["id"]
+    assert list(log(tmp_path)[0]["results"][1])[-4:] == ["correct", "total", "loss", "recipe"]
+    r = api.post(f"{mlp}/architectures", json={"trained": ref, "reference": ref, "version": "original", "name": "small"})
+    assert r.status_code == 200, r.text
+    origin = api.get("/api/models/small").json()["origin"]
+    for x in (origin, origin["reference"]):
+        assert list(x["val"]) == list(x["test"]) == ["total", "correct", "loss"]

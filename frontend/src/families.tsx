@@ -19,6 +19,10 @@ export interface Family {
   delta: (val: Result, before: Result) => string
   evaluated: (val: Result) => string
   saved: (version: Version) => string
+  /** What a request for weights takes off the computer, and what an automatic iteration adds to the later ones.
+      `fresh`: the current patch is evaluated and goes too. */
+  sent: (fresh: boolean) => string
+  later: () => string
   /** How a round is compared with the version it starts from. Without it, rounds are listed with no figures. */
   round?: (val: Result, ref: Result, model: Model) => Figures
 }
@@ -91,6 +95,10 @@ const mlp2d: Family = {
   evaluated: val => t(`Patch evaluated: ${val.correct} correct out of ${val.total}.`, `Millora avaluada: ${val.correct} encerts de ${val.total}.`),
   saved: v => t(`${v.name} saved. Correct: ${v.evaluation.val.correct} of ${v.evaluation.val.total} on validation and ${v.evaluation.test.correct} of ${v.evaluation.test.total} on test.`,
     `${v.name} desada. Encerts: ${v.evaluation.val.correct} de ${v.evaluation.val.total} a validació i ${v.evaluation.test.correct} de ${v.evaluation.test.total} a la prova.`),
+  sent: fresh => t("The version's weights, the validation points listed", 'Els pesos de la versió, els punts de validació de la llista')
+    + (fresh ? t(', the effect of the current patch', ", l'efecte de la millora actual") : '')
+    + ' ' + t('and your goal. The test points are not included.', 'i el teu objectiu. Els punts de prova no hi són.'),
+  later: () => t('the patches tried and the validation points they fixed or broke', 'les millores provades i els punts de validació que han arreglat o espatllat'),
   round: (val, ref, model) => {
     const { fixed, broken } = compare(val, ref, model.points!.val.y)
     return { correct: val.correct, total: val.total, fixed: fixed.length, broken: broken.length }
@@ -105,6 +113,8 @@ const unknown: Family = {
   delta: () => '',
   evaluated: () => t('Patch evaluated.', 'Millora avaluada.'),
   saved: v => t(`${v.name} saved.`, `${v.name} desada.`),
+  sent: () => t('Everything shown in the request below. Check it before sending.', 'Tot el que surt a la petició de sota. Revisa-ho abans d\'enviar-ho.'),
+  later: () => t('the patches tried and what each one gave', 'les millores provades i què ha donat cadascuna'),
 }
 
 const FAMILIES: Record<string, Family> = { 'mlp-2d': mlp2d }

@@ -36,7 +36,7 @@ A model is a `.pt` whose `format` says which family opens it. The 2D MLP uses `w
 
 A version only stores the changes and its parent. The weights are rebuilt by applying the chain on top of the original. Each version records the model's SHA-256: if the file changes, it is not loaded. It also records the app that saved it, in `app_version`; older files do not have it.
 
-Each family decides what an exported file carries. The 2D MLP exports in format 2, with its data. Every export adds `exported`: the model, SHA-256, version and date it comes from, and `app_version`. The origin of an architecture (`origin`) is only kept when exporting the original, because its results do not hold for other weights.
+Each family decides what an exported file carries. The 2D MLP exports in format 2, with its data. Every export adds `exported`: the model, SHA-256, version and date it comes from, and `app_version`. An export without data can only be reopened if the family's loader accepts it. The origin of an architecture (`origin`) is only kept when exporting the original, because its results do not hold for other weights.
 
 ## Proposals
 
@@ -60,7 +60,6 @@ The core (`app.py`, `store.py`, `rounds.py`) only knows the protocols in `adapte
 |---|---|
 | `family`, `state`, `origin` | Name of the family, the weights, and where the model comes from (or `None`). |
 | `max_llm_params` | Above this, the weights are not sent to an LLM. The 2D MLP allows 4,000. |
-| `load(path)` | Reads one file. |
 | `structure()` | `family`, `inputs`, `layers`, `tree`, `params` and `note`. |
 | `view()` | Fixed data for the evaluation panel. The 2D MLP gives `points` and `bounds`. |
 | `evaluate(state, split)` | Yields progress and returns the result for `val` or `test`. |
@@ -74,9 +73,9 @@ A family that also takes architecture proposals implements `Trainable`: `layers`
 To add a family:
 
 1. Write the adapter and add each `format` of its files to `FAMILIES`. `load_model` reads the file and picks the class.
-2. In `frontend/src/families.tsx`, add its entry under the same `family` name: the evaluation panel, the short result, the difference with another version, the sentences for “evaluated” and “saved”, and how a round is compared. Without an entry, the app works and says that there is no evaluation view yet.
+2. In `frontend/src/families.tsx`, add its entry under the same `family` name: the evaluation panel, the short result, the difference with another version, the sentences for “evaluated” and “saved”, what a request to the LLM sends, and how a round is compared. Without an entry, the app works and says that there is no evaluation view yet.
 
-`tests/test_families.py` has a minimal example. Some of the interface and of the LLM instructions is still worded for the 2D MLP, such as the summary of what a request sends. Check it when adding a real family.
+`tests/test_families.py` has a minimal example. Some of the interface and of the LLM instructions is still worded for the 2D MLP, such as the hints in the request form. Check it when adding a real family.
 
 ## API
 
