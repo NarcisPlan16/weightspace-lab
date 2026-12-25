@@ -1,4 +1,4 @@
-"""Nucli comú: models, pegats i versions. No sap res de cap família concreta."""
+"""Nucli comú: models, millores i versions. No sap res de cap família concreta."""
 from __future__ import annotations
 
 import hashlib
@@ -29,7 +29,7 @@ def drain(steps) -> dict[str, Any]:
 
 
 def check_changes(state: State, changes: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Valida un pegat i n'afegeix el valor d'abans, llegit del model."""
+    """Valida una millora i n'afegeix el valor d'abans, llegit del model."""
     seen, out = set(), []
     for n, c in enumerate(changes, 1):
         name, index, value = c.get("param"), c.get("index"), c.get("after")

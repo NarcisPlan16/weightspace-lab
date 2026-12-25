@@ -30,7 +30,7 @@ class Adapter(Protocol):
     def score(self, metric: str, base: dict[str, Any], result: dict[str, Any]) -> float: ...
     def llm_context(self, state: State, result: dict[str, Any]) -> str: ...
     def llm_effect(self, base: dict[str, Any], result: dict[str, Any]) -> str:
-        """Què ha arreglat i què ha espatllat un pegat, amb detall."""
+        """Què ha arreglat i què ha espatllat una millora, amb detall."""
     def llm_line(self, base: dict[str, Any], result: dict[str, Any]) -> str:
         """El mateix en una línia."""
 

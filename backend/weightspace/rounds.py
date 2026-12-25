@@ -1,4 +1,4 @@
-"""Rondes: tornar a proposar sabent l'efecte del pegat anterior, a mà o automàticament fins a una fita."""
+"""Rondes: tornar a proposar sabent l'efecte de la millora anterior, a mà o automàticament fins a una fita."""
 from __future__ import annotations
 
 import threading
@@ -43,7 +43,7 @@ def brief(w: Workspace, base: str, goal: str, best: dict[str, Any] | None = None
                                 *([f"Criteris: {judge(e)}."] if judge else [])]))
 
     if best:
-        show("Pegat avaluat del qual has de partir, sobre els pesos de dalt:", best)
+        show("Millora avaluada de la qual has de partir, sobre els pesos de dalt:", best)
         if any(c["author"] == "manual" for c in best["changes"]):
             parts.append("Els canvis fets a mà es mantenen tal com són. No proposis cap altre valor per a aquests pesos.")
     if last:
@@ -65,7 +65,7 @@ class Late(Exception):
 
 
 class Run:
-    """Itera sense intervenció fins a la fita o fins que salta un límit. Aquesta proposa pegats; `ArchRun`, arquitectures."""
+    """Itera sense intervenció fins a la fita o fins que salta un límit. Aquesta proposa millores; `ArchRun`, arquitectures."""
 
     mode = "weights"
 

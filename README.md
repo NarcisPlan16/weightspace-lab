@@ -47,10 +47,10 @@ Amb un proveïdor extern, l'aplicació ensenya la petició completa i no l'envia
 
 ## Iterar amb l'LLM
 
-- **Ronda a ronda.** Quan el pegat està avaluat, la petició següent explica a l'LLM què ha arreglat i què ha espatllat. Cada ronda avaluada queda en una llista i es pot recuperar.
-- **Automàtic.** Defineixes una mètrica principal i, si vols, més condicions. L'aplicació proposa i avalua sola fins que es compleixen totes a validació. El millor pegat queda en esborrany: desar-lo és cosa teva.
+- **Ronda a ronda.** Quan la millora està avaluada, la petició següent explica a l'LLM què ha arreglat i què ha espatllat. Cada ronda avaluada queda en una llista i es pot recuperar.
+- **Automàtic.** Defineixes una mètrica principal i, si vols, més condicions. L'aplicació proposa i avalua sola fins que es compleixen totes a validació. La millor ronda queda en esborrany: desar-la és cosa teva.
 
-**Criteris.** Amb l'MLP 2D pots combinar la precisió, els encerts de cada classe, la pèrdua (entropia creuada) i el màxim de punts espatllats respecte de la versió de partida. El millor pegat és el que compleix més condicions; si empaten, decideix la mètrica principal.
+**Criteris.** Amb l'MLP 2D pots combinar la precisió, els encerts de cada classe, la pèrdua (entropia creuada) i el màxim de punts espatllats respecte de la versió de partida. La millor ronda és la que compleix més condicions; si empaten, decideix la mètrica principal.
 
 **Quan s'atura.** Tots els controls són al formulari i un camp buit vol dir sense límit:
 
@@ -66,7 +66,7 @@ Amb un proveïdor extern, l'aplicació ensenya la petició completa i no l'envia
 
 Cal posar com a mínim rondes, temps o cost. Si toleres més d'un error de l'API, es torna a provar amb una pausa que creix fins a un minut. Una clau o una petició rebutjada atura sempre.
 
-**Mida de la resposta.** En tots dos modes pots triar els tokens màxims per resposta (amb Claude, 64.000 per defecte o el màxim del model si és més baix) i els canvis màxims per pegat (64 per defecte). El raonament també gasta tokens. Amb un effort alt, apuja també l'espera per resposta. Els models de més de 4.000 paràmetres encara no es poden enviar a l'LLM.
+**Mida de la resposta.** En tots dos modes pots triar els tokens màxims per resposta (amb Claude, 64.000 per defecte o el màxim del model si és més baix) i els canvis màxims per proposta (64 per defecte). El raonament també gasta tokens. Amb un effort alt, apuja també l'espera per resposta. Els models de més de 4.000 paràmetres encara no es poden enviar a l'LLM.
 
 El cost és una estimació a partir dels tokens que informa l'API i dels preus del formulari. Amb Claude, l'aplicació retalla la resposta màxima perquè una ronda no superi el que queda, i compta pel màxim les respostes que es tallen a mitges. Amb altres proveïdors només ho pot comprovar entre rondes i l'última pot passar-se. Una petició interrompuda es pot cobrar sense sortir al cost que es mostra. Per tenir un topall segur, posa també un límit de despesa al compte del proveïdor.
 
@@ -107,7 +107,7 @@ cd backend; python -m pytest            # tests
 cd frontend; npm ci; npm run dev        # interfície amb recàrrega, amb el backend al port 8000
 ```
 
-- `backend/weightspace/store.py`: nucli comú (pegats i versions).
+- `backend/weightspace/store.py`: nucli comú (millores i versions).
 - `backend/weightspace/adapters.py`: el que és propi de cada família de models. L'autoencoder FDD hi serà un altre adaptador.
 - `backend/weightspace/llm.py`: connexió amb els LLM.
 - `backend/weightspace/rounds.py`: rondes i iteració automàtica.

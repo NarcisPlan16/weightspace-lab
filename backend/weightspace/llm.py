@@ -55,15 +55,15 @@ SCHEMA = {
                            "value": {"type": "number"}, "reason": {"type": "string"}}}}},
 }
 
-SYSTEM = """Ets l'editor de pesos de WeightSpace Lab. Proposes un pegat per a una xarxa neuronal.
+SYSTEM = """Ets l'editor de pesos de WeightSpace Lab. Proposes una millora per a una xarxa neuronal: una llista de canvis de pesos.
 Respon només amb un JSON: {"summary": text, "changes": [{"param": nom, "index": posició, "value": número, "reason": text}]}.
 - index té dos enters per a un weight i un enter per a un bias, començant per 0.
 - value és el valor nou, no la diferència. Ha d'estar entre -100 i 100.
 - Com a màxim MAX_CHANGES canvis, sense repetir cap posició. Prefereix pocs canvis ben justificats.
 - reason explica en una frase curta, en català, què ha de fer el canvi.
-- Si reps el resultat d'un pegat anterior, aprèn de què ha arreglat i què ha espatllat. Torna sempre el pegat
-  complet sobre els pesos de partida: el que no hi surti torna al valor de partida.
-- No afirmis que el pegat millora el model: això ho mesurarà l'avaluació."""
+- Si reps el resultat d'una millora anterior, aprèn de què ha arreglat i què ha espatllat. Torna sempre la millora
+  completa sobre els pesos de partida: el que no hi surti torna al valor de partida.
+- No afirmis que la proposta funciona: això ho mesurarà l'avaluació."""
 
 
 ARCH_SCHEMA = {
@@ -99,7 +99,7 @@ class Task:
 
 
 def weights_task(max_changes: int) -> Task:
-    return Task(SYSTEM.replace("MAX_CHANGES", str(max_changes)), SCHEMA, "pegat")
+    return Task(SYSTEM.replace("MAX_CHANGES", str(max_changes)), SCHEMA, "millora")
 
 
 def architecture_task(size: Size, max_edits: int | None) -> Task:
@@ -298,8 +298,8 @@ class LLM:
                       u.get("output_tokens") or 0]
             text, error = r["text"], None
             if r.get("stop_reason") != "end_turn":
-                hint = " Prova un effort més baix, més tokens màxims o menys canvis per pegat." if r.get("stop_reason") == "max_tokens" else ""
-                error = f"Claude no ha acabat la proposta (motiu: {r.get('stop_reason')}). No s'ha afegit res al pegat.{hint}"
+                hint = " Prova un effort més baix, més tokens màxims o menys canvis per proposta." if r.get("stop_reason") == "max_tokens" else ""
+                error = f"Claude no ha acabat la proposta (motiu: {r.get('stop_reason')}). No s'ha afegit res a la millora.{hint}"
         else:
             r = self._call(p, "POST", "/chat/completions", wait, json=body)
             u = r.get("usage") or {}
@@ -328,7 +328,7 @@ class Reply:
 
     def architecture(self) -> dict[str, Any]:
         if self.error:
-            raise Problem(self.error.replace("No s'ha afegit res al pegat. ", "").replace(" o menys canvis per pegat", ""), 502)
+            raise Problem(self.error.replace("No s'ha afegit res a la millora. ", "").replace(" o menys canvis per proposta", ""), 502)
         return parse_architecture(self.text)
 
 
@@ -342,7 +342,7 @@ def name(value: Any) -> Any:
 
 
 def parse(text: str, max_changes: int = MAX_CHANGES) -> dict[str, Any]:
-    bad = "Proposta no vàlida: {}. No s'ha afegit res al pegat."
+    bad = "Proposta no vàlida: {}. No s'ha afegit res a la millora."
     try:
         data = json.loads(text)
     except ValueError:

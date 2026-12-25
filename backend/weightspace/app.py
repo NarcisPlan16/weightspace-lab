@@ -241,7 +241,7 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
     def save(name: str, body: SaveIn):
         e = evaluations.get(body.evaluation)
         if not e or e["model"] != name:
-            raise Problem("Aquesta avaluació ja no és a la memòria. Torna a avaluar el pegat per desar-lo.", 409)
+            raise Problem("Aquesta avaluació ja no és a la memòria. Torna a avaluar la millora per desar-la.", 409)
         v = space(name).save(e["base"], e["changes"], body.name, e["val"], cited(name, body.proposals))
         del evaluations[body.evaluation]
         return v
@@ -334,7 +334,7 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
 
         start = evaluation(body.evaluation) if body.evaluation else None
         if body.evaluation and not start:
-            raise Problem("Aquesta avaluació ja no és a la memòria. Torna a avaluar el pegat i demana la ronda.", 409)
+            raise Problem("Aquesta avaluació ja no és a la memòria. Torna a avaluar la millora i demana la ronda.", 409)
         excluded = check_changes(w.state(body.base), [c.model_dump() for c in body.excluded])
         common = {"name": name, "base": body.base, "provider": p, "model": body.model, "effort": body.effort, "goal": goal,
                   "max_tokens": body.max_tokens, "max_changes": body.max_changes}
@@ -344,7 +344,7 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
             spec = {**common, **body.auto.model_dump(), "start": start, "excluded": excluded}
 
             def keep(e: dict[str, Any], best: str | None) -> str:
-                # Una execució llarga no ha de fer caducar l'avaluació del millor pegat.
+                # Una execució llarga no ha de fer caducar l'avaluació de la millor ronda.
                 if best in evaluations:
                     evaluations.move_to_end(best)
                 return evaluations.put({"model": name, "base": body.base, **e})
@@ -430,7 +430,7 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
             try:
                 changes = check_changes(state, out["changes"])
             except Problem as e:
-                raise Problem(f"Proposta no vàlida. {e.message} No s'ha afegit res al pegat.")
+                raise Problem(f"Proposta no vàlida. {e.message} No s'ha afegit res a la millora.")
             return {**record(pre, pre["text"], out["summary"]), "changes": changes}
 
         return jobs.start(work).view()

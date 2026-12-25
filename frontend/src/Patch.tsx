@@ -13,7 +13,7 @@ export type Mode = 'weights' | 'architecture'
 
 export interface Props {
   model: Model; base: string; baseName: string; draft: Draft; run: Run | null
-  /** El pegat actual està avaluat i no ha canviat des d'aleshores. */
+  /** La millora actual està avaluada i no ha canviat des d'aleshores. */
   fresh: boolean
   mode: Mode; names: string[]; arch: Arch; onMode: (m: Mode) => void; onRecoverArch: (r: ArchRound) => void
   onArchProposal: (base: string, p: ArchProposal, about: Parameters<typeof propose>[2]) => void
@@ -63,7 +63,7 @@ function Rounds({ draft, onRecover }: Props) {
 
 function Changes({ model, draft, onToggle, onRemove }: Props) {
   const { changes } = draft
-  if (!changes.length) return <div className="empty"><h3>El pegat encara és buit</h3><p>Quan l'LLM proposi canvis o editis un pes a la matriu, els veuràs aquí per triar quins entren.</p></div>
+  if (!changes.length) return <div className="empty"><h3>La millora encara és buida</h3><p>Quan l'LLM proposi canvis o editis un pes a la matriu, els veuràs aquí per triar quins entren.</p></div>
   const on = changes.filter(c => c.on).length
   const groups = new Map<string, DraftChange[]>()
   const grouped = changes.length > 12
@@ -93,7 +93,7 @@ function Changes({ model, draft, onToggle, onRemove }: Props) {
                     <td><span className="weight">{g ? n.what : `${n.where}, ${n.what}`}</span><code>{k}</code>{c.reason && <p className="reason">{c.reason}</p>}</td>
                     <td className="num">{fmt(c.before)}</td><td className="num after">{fmt(c.after)}</td><td className="num">{signed(c.after - c.before, 3)}</td>
                     <td>{c.author === 'llm' ? 'LLM' : 'A mà'}{c.author === 'manual' && c.proposed !== null && <small>L'LLM proposava {fmt(c.proposed)}</small>}</td>
-                    <td><button className="icon" aria-label={`Treu del pegat ${n.where}, ${n.what}`} onClick={() => onRemove(k)}><X size={16} /></button></td>
+                    <td><button className="icon" aria-label={`Treu de la millora ${n.where}, ${n.what}`} onClick={() => onRemove(k)}><X size={16} /></button></td>
                   </tr>
                 )
               })}

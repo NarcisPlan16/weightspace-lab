@@ -142,6 +142,12 @@ def test_els_pesos_s_envien_sense_soroll(api):
     assert "00000" not in text and "99999" not in text
 
 
+def test_la_peticio_parla_de_millora(api):
+    e = evaluate(api, manual(0.1))
+    r = json.dumps(ask(api, evaluation=e["evaluation"]).json()["request"], ensure_ascii=False).lower()
+    assert "millora" in r and "pegat" not in r
+
+
 # Iteració automàtica
 
 def test_arriba_a_la_fita_i_s_atura(api, fake):
@@ -184,7 +190,7 @@ def test_cal_un_limit_de_rondes_temps_o_cost(api, fake):
     assert finish(api, go(api, auto(api, limits={"rounds": None, "seconds": 0.5})))["reason"] == "time"
 
 
-def test_el_millor_pegat_no_caduca_en_una_execucio_llarga(api, fake):
+def test_la_millor_ronda_no_caduca_en_una_execucio_llarga(api, fake):
     good, bad, *_ = values(api)
     fake.replies = [patch(good), patch(bad)]
     run = finish(api, go(api, auto(api, limits={"rounds": 120})))
@@ -230,7 +236,7 @@ def test_no_s_atura_fins_que_es_compleixen_tots(api, fake):
 
 def test_les_condicions_passen_davant_de_la_metrica_principal(api, fake):
     good, bad, scored, base = values(api)
-    # El pegat bo espatlla algun punt: amb la condició de no espatllar-ne cap, no pot guanyar el punt de partida.
+    # La millora bona espatlla algun punt: amb la condició de no espatllar-ne cap, no pot guanyar el punt de partida.
     fake.replies = [patch(good)]
     run = finish(api, go(api, auto(api, also=[{"metric": "broken", "target": 0}], limits={"rounds": 1})))
     spoils = {s["id"]: s["value"] for s in run["rounds"][0]["scores"]}["broken"]
@@ -257,7 +263,7 @@ def test_tokens_maxims(api, provider, default):
     assert first["max_tokens"] == 9000
 
 
-def test_canvis_per_pegat(api, fake):
+def test_canvis_per_proposta(api, fake):
     many = {"summary": "s", "changes": [{"param": "capa2.weight", "index": [i, j], "value": 0.1, "reason": "r"}
                                         for i in range(8) for j in range(8)] + patch(0.0)["changes"]}
     fake.replies = [many]

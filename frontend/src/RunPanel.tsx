@@ -27,7 +27,7 @@ export default function RunPanel({ run, here }: { run: Run; here: boolean }) {
         <div><dt>Tokens</dt><dd>{(tokens.input + tokens.output).toLocaleString('ca')}</dd></div>
       </dl>
       {run.warning && <p className="warn" role="status"><TriangleAlert size={16} aria-hidden />{run.warning}</p>}
-      {!live && <p>{run.best === null ? design ? 'Cap ronda no ha millorat la referència, i la proposta no ha canviat.' : 'Cap ronda no ha millorat el punt de partida, i el pegat no ha canviat.' : `La millor és la ronda ${run.best} d'aquesta iteració.`}
+      {!live && <p>{run.best === null ? design ? 'Cap ronda no ha millorat la referència, i la proposta no ha canviat.' : 'Cap ronda no ha millorat el punt de partida, i la millora no ha canviat.' : `La millor és la ronda ${run.best} d'aquesta iteració.`}
         {run.best !== null && " Els criteris es mesuren amb els punts que l'LLM ha vist. El resultat que compta és el de la prova, que es calcula en desar."}</p>}
       {run.reason === 'stopped' && <p className="note">Si hi havia una petició en curs, la resposta es descarta, però el proveïdor la pot cobrar i no surt al cost.</p>}
       {invalid.length > 0 && <ul className="note">{invalid.map(r => <li key={r.n}>Ronda {r.n}: {r.error}</li>)}</ul>}
