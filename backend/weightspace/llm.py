@@ -15,7 +15,9 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from .store import Problem
+from .activations import FUNCTIONS, MAX_CHARS, NAMED
+from .architecture import CEILING, Layers, Size, num
+from .problem import Problem
 
 ANTHROPIC_VERSION = "2026-10-21"
 MAX_CHANGES = 64  # Per defecte; es pot canviar a cada petició.
@@ -62,6 +64,53 @@ Respon només amb un JSON: {"summary": text, "changes": [{"param": nom, "index":
 - Si reps el resultat d'un pegat anterior, aprèn de què ha arreglat i què ha espatllat. Torna sempre el pegat
   complet sobre els pesos de partida: el que no hi surti torna al valor de partida.
 - No afirmis que el pegat millora el model: això ho mesurarà l'avaluació."""
+
+
+ARCH_SCHEMA = {
+    "type": "object", "additionalProperties": False, "required": ["summary", "layers"],
+    "properties": {
+        "summary": {"type": "string"},
+        "layers": {"type": "array", "items": {
+            "type": "object", "additionalProperties": False, "required": ["units", "activation", "reason"],
+            "properties": {"units": {"type": "integer"}, "activation": {"type": "string"}, "reason": {"type": "string"}}}}},
+}
+
+ARCH_SYSTEM = """Ets el dissenyador d'arquitectures de WeightSpace Lab. Proposes les capes ocultes d'un MLP per a una tasca.
+Respon només amb un JSON: {"summary": text, "layers": [{"units": enter, "activation": text, "reason": text}]}.
+- layers són les capes ocultes, de l'entrada a la sortida. Una llista buida és una xarxa sense capes ocultes.
+- L'entrada i la sortida les fixa la tasca. No les hi posis.
+- Mida màxima: LIMITS, comptant pesos i biaixos.
+- activation és un nom d'aquesta llista: NAMES.
+  També pot ser una fórmula amb x, nombres, + - * / **, parèntesis i FUNCTIONS (min i max, amb dos arguments).
+  Per exemple: x * sigmoid(1.5 * x). Com a màxim CHARS caràcters. Es calcula valor a valor i s'ha de poder derivar.
+- reason explica en una frase curta, en català, per què la capa és així o per què ha canviat.
+- summary resumeix la idea en una o dues frases, en català.
+- La xarxa s'entrena des de zero amb una recepta fixa, igual que la de comparació. No la pots canviar.
+- Si reps resultats d'altres arquitectures, aprèn-ne. No tornis a proposar cap arquitectura ja provada.
+- No afirmis que la proposta és millor: això ho mesurarà l'avaluació."""
+
+
+@dataclass(frozen=True)
+class Task:
+    """Què se li demana a l'LLM: les instruccions i la forma de la resposta."""
+    system: str
+    schema: dict[str, Any]
+    name: str
+
+
+def weights_task(max_changes: int) -> Task:
+    return Task(SYSTEM.replace("MAX_CHANGES", str(max_changes)), SCHEMA, "pegat")
+
+
+def architecture_task(size: Size, max_edits: int | None) -> Task:
+    limits = [f"{num(n)} {text}" for n, text in ((size.layers, "capes ocultes"), (size.units, "neurones per capa"),
+                                                 (min(size.params or CEILING, CEILING), "paràmetres")) if n is not None]
+    system = (ARCH_SYSTEM.replace("LIMITS", ", ".join(limits)).replace("NAMES", ", ".join(NAMED))
+              .replace("FUNCTIONS", ", ".join(FUNCTIONS)).replace("CHARS", str(MAX_CHARS)))
+    if max_edits is not None:
+        system += (f"\n- Fes com a màxim {max_edits} canvis respecte de l'arquitectura de partida. Compta com a canvi afegir o treure "
+                   "una capa, canviar-ne l'amplada o canviar-ne l'activació.")
+    return Task(system, ARCH_SCHEMA, "arquitectura")
 
 
 class Failure(Problem):
@@ -224,20 +273,20 @@ class LLM:
         return out
 
     def body(self, p: dict[str, Any], model: str, user: str, max_tokens: int | None = None,
-             effort: str | None = None, max_changes: int = MAX_CHANGES) -> dict[str, Any]:
+             effort: str | None = None, max_changes: int = MAX_CHANGES, task: Task | None = None) -> dict[str, Any]:
         """El que no es tria no s'envia. Només Claude exigeix un màxim de tokens."""
-        system = SYSTEM.replace("MAX_CHANGES", str(max_changes))
+        task = task or weights_task(max_changes)
         if p["kind"] == "claude":
-            return {"model": model, "max_tokens": max_tokens or MAX_TOKENS, "stream": True, "system": system,
+            return {"model": model, "max_tokens": max_tokens or MAX_TOKENS, "stream": True, "system": task.system,
                     "messages": [{"role": "user", "content": user}],
-                    "output_config": {"format": {"type": "json_schema", "schema": SCHEMA},
+                    "output_config": {"format": {"type": "json_schema", "schema": task.schema},
                                       **({"effort": effort} if effort else {})}}
         # OpenAI ha canviat el nom del camp; els altres servidors compatibles fan servir el d'abans.
         cap = "max_completion_tokens" if urlsplit(p["base_url"]).hostname == "api.openai.com" else "max_tokens"
         return {"model": model, **({"reasoning_effort": effort} if effort else {}), **({cap: max_tokens} if max_tokens else {}),
-                "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+                "messages": [{"role": "system", "content": task.system}, {"role": "user", "content": user}],
                 "response_format": {"type": "json_schema",
-                                    "json_schema": {"name": "pegat", "strict": True, "schema": SCHEMA}}}
+                                    "json_schema": {"name": task.name, "strict": True, "schema": task.schema}}}
 
     def ask(self, p: dict[str, Any], body: dict[str, Any], wait: float | None = None,
             check: Callable[[], None] = lambda: None) -> Reply:
@@ -277,6 +326,11 @@ class Reply:
             raise Problem(self.error, 502)
         return parse(self.text, max_changes)
 
+    def architecture(self) -> dict[str, Any]:
+        if self.error:
+            raise Problem(self.error.replace("No s'ha afegit res al pegat. ", "").replace(" o menys canvis per pegat", ""), 502)
+        return parse_architecture(self.text)
+
 
 def parse(text: str, max_changes: int = MAX_CHANGES) -> dict[str, Any]:
     bad = "Proposta no vàlida: {}. No s'ha afegit res al pegat."
@@ -294,3 +348,17 @@ def parse(text: str, max_changes: int = MAX_CHANGES) -> dict[str, Any]:
     return {"summary": str(data.get("summary", ""))[:600],
             "changes": [{"param": c.get("param"), "index": c.get("index"), "after": c.get("value"),
                          "reason": str(c.get("reason", ""))[:300]} for c in changes]}
+
+
+def parse_architecture(text: str) -> dict[str, Any]:
+    """Només en mira la forma. Si l'arquitectura és vàlida, ho decideix `architecture.check`."""
+    try:
+        data = json.loads(text)
+        layers: Layers = data["layers"]
+        if not isinstance(layers, list) or not all(isinstance(x, dict) for x in layers):
+            raise ValueError
+    except (ValueError, KeyError, TypeError):
+        raise Problem("Proposta no vàlida: l'LLM no ha respost amb el format demanat.", 502) from None
+    return {"summary": str(data.get("summary", ""))[:600],
+            "layers": [{"units": x.get("units"), "activation": x.get("activation"), "reason": str(x.get("reason", ""))[:300]}
+                       for x in layers]}

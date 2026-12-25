@@ -10,7 +10,7 @@ import torch
 from torch import nn
 
 from .activations import resolve
-from .architecture import Layers, params
+from .architecture import Layers, describe, params
 from .problem import Problem
 from .training import BROKEN, Recipe, fit, initial
 
@@ -216,6 +216,30 @@ class MLP2D:
                           f"Arreglats ({len(fixed)}): {self._points(fixed, 60)}",
                           f"Espatllats ({len(broken)}): {self._points(broken, 60)}",
                           f"Encara malament ({len(still)}): {self._points(still, 60)}"])
+
+    def arch_context(self) -> str:
+        n = {k: len(v[1]) for k, v in self.data.items()}
+        return ("Tasca: classificar punts (x, y) en les classes 0 i 1 amb un MLP d'entrada 2 i sortida 1, sigmoide.\n"
+                f"Dades: {n.get('train', 0)} punts per entrenar i {n['val']} de validació. "
+                "Tots els resultats són de validació.")
+
+    def arch_line(self, t: dict[str, Any], known: bool = True) -> str:
+        """El resultat d'entrenar una arquitectura, en una línia. Amb `known` fals no diu quina és."""
+        r = t["runs"][t["median"]]
+        hits = f"{t['low']} encerts" if t["low"] == t["high"] else f"entre {t['low']} i {t['high']} encerts"
+        name = f"{describe(t['layers'])}, {t['params']} paràmetres: " if known else ""
+        return (f"{name}{hits} de {t['val']['total']} segons la llavor; pèrdua {r['train_loss']:.4g} a l'entrenament "
+                f"i {r['loss']:.4g} a validació")
+
+    def arch_effect(self, t: dict[str, Any], ref: dict[str, Any] | None = None, known: bool = True) -> str:
+        y = self.data["val"][1].tolist()
+        lines = [self.arch_line(t, known) + ".", "Punts de validació com a (x, y, classe real):"]
+        if ref:
+            fixed, broken, _ = self._diff(ref["val"], t["val"])
+            lines += [f"Arreglats respecte de la referència ({len(fixed)}): {self._points(fixed, 40)}",
+                      f"Espatllats respecte de la referència ({len(broken)}): {self._points(broken, 40)}"]
+        wrong = [i for i, p in enumerate(t["val"]["pred"]) if p != y[i]]
+        return "\n".join([*lines, f"Mal classificats ({len(wrong)}): {self._points(wrong, 60)}"])
 
     def _activations(self) -> str:
         acts = [x["activation"] for x in self.layers]
