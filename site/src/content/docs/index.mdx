@@ -1,0 +1,76 @@
+---
+title: WeightSpace Lab
+description: Explora els pesos d'un model, modifica'ls a mà o amb un LLM i mesura què millora i què empitjora.
+template: splash
+hero:
+  tagline: Explora els pesos d'un model, modifica'ls a mà o amb un LLM i mesura què millora i què empitjora.
+  image:
+    light: ../../assets/simbol.svg
+    dark: ../../assets/simbol-rajola.svg
+    alt: ''
+  actions:
+    - text: Instal·la'l
+      link: '#engegar-lo'
+      icon: down-arrow
+      variant: primary
+    - text: Documentació
+      link: /weightspace-lab/docs/
+      variant: secondary
+    - text: GitHub
+      link: https://github.com/NarcisPlan16/weightspace-lab
+      icon: github
+      variant: minimal
+---
+
+import { Steps } from '@astrojs/starlight/components';
+
+Cada edició és una versió reversible i l'original no es toca mai. També pots demanar a l'LLM una altra arquitectura, entrenar-la aquí i comparar-la amb l'actual.
+
+Aquesta primera versió treballa amb un MLP de classificació 2D.
+
+## Com funciona
+
+<Steps>
+
+1. **Explora els pesos.** Mira les capes del model, amb dimensions, paràmetres i activació, i obre la matriu de pesos i biaixos de cada capa.
+
+2. **Proposa un canvi.** Edita un pes a mà o demana una millora a un LLM. Els canvis queden en una millora en esborrany, i els pots desmarcar o treure abans d'avaluar.
+
+3. **Avalua.** Revisa els punts arreglats i els espatllats, no només la precisió.
+
+4. **Desa una versió reversible.** Posa-li nom i desa-la. L'original no es modifica.
+
+</Steps>
+
+## Engegar-lo
+
+Cal Python 3.11 o posterior, i Node 20.19 o posterior per generar la interfície. A PowerShell:
+
+```powershell
+git clone https://github.com/NarcisPlan16/weightspace-lab.git
+cd weightspace-lab
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+pip install -r backend/requirements.txt
+cd frontend
+npm ci
+npm run build
+cd ..\backend
+python -m uvicorn --factory weightspace.app:create_app --port 8000
+```
+
+Obre http://localhost:8000. La primera vegada, l'aplicació t'ofereix entrenar l'MLP d'exemple.
+
+Per connectar Claude, Ollama o un servidor compatible amb l'API d'OpenAI, consulta [Instal·lació](/weightspace-lab/docs/installacio/#connectar-un-llm).
+
+## Documentació
+
+- [Instal·lació](/weightspace-lab/docs/installacio/): engegar l'aplicació i connectar un LLM.
+- [Explorador de pesos](/weightspace-lab/docs/explorador-de-pesos/): inspeccionar, editar, avaluar i desar.
+- [Iterar amb un LLM](/weightspace-lab/docs/iterar-amb-un-llm/): ronda a ronda o en automàtic.
+- [Arquitectures](/weightspace-lab/docs/arquitectures/): demanar, entrenar i comparar una altra xarxa.
+- [Disseny intern](/weightspace-lab/docs/disseny-intern/) i [Desenvolupament](/weightspace-lab/docs/desenvolupament/): per al codi.
+
+## Llicència
+
+WeightSpace Lab es distribueix amb la llicència [Apache 2.0](https://github.com/NarcisPlan16/weightspace-lab/blob/main/LICENSE).

@@ -1,0 +1,44 @@
+---
+import Default from '@astrojs/starlight/components/SocialIcons.astro';
+const label = Astro.currentLocale?.startsWith('ca') ? 'estrelles a GitHub' : 'GitHub stars';
+---
+
+<Default><slot /></Default>
+<a class="github-stars" href="https://github.com/NarcisPlan16/weightspace-lab/stargazers" data-label={label} hidden>
+  <span aria-hidden="true">★</span><span class="count"></span><span class="sr-only">{label}</span>
+</a>
+
+<script>
+  const show = (n: number) =>
+    document.querySelectorAll<HTMLAnchorElement>('.github-stars').forEach((a) => {
+      a.querySelector('.count')!.textContent = String(n);
+      a.hidden = false;
+    });
+  const key = 'github-stars';
+  let cached: string | null = null;
+  try { cached = sessionStorage.getItem(key); } catch {}
+  if (cached !== null) show(Number(cached));
+  else
+    fetch('https://api.github.com/repos/NarcisPlan16/weightspace-lab')
+      .then((r) => (r.ok ? r.json() : Promise.reject()))
+      .then((d) => {
+        if (typeof d.stargazers_count !== 'number') return;
+        show(d.stargazers_count);
+        try { sessionStorage.setItem(key, String(d.stargazers_count)); } catch {}
+      })
+      .catch(() => {});
+</script>
+
+<style>
+  .github-stars {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    color: var(--sl-color-text-accent);
+    font-size: var(--sl-text-sm);
+    text-decoration: none;
+  }
+  .github-stars[hidden] {
+    display: none;
+  }
+</style>

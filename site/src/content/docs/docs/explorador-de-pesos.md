@@ -1,0 +1,53 @@
+---
+title: "Explorador de pesos"
+---
+
+## La pantalla
+
+- **Capçalera:** el model, la versió oberta i si té un esborrany, i **Exporta**.
+- **Esquerra:** capes del model, amb les mides dels pesos, i llista de versions. El nom selecciona la capa i la mida obre la matriu.
+- **Centre:** les pestanyes **Estructura**, **Matriu** i **Proposta**.
+- **Dreta:** l'avaluació: una taula d'encerts, on també es tria validació o prova, els punts arreglats i espatllats i la frontera de decisió. Es pot triar amb quina versió es compara.
+- **Barra inferior:** l'estat i les accions de la millora.
+
+## Inspeccionar
+
+**Estructura** mostra les capes de l'entrada a la sortida, amb dimensions, paràmetres i activació. En models petits, cada capa fa de capçalera de la seva columna de neurones. Les capes amb canvis porten una marca. Des d'aquí s'obre la matriu.
+
+**Matriu** mostra els pesos i els biaixos de la capa. Les matrius grans es veuen per fragments de 32 × 32.
+
+## Editar un pes
+
+Fes doble clic o prem Retorn sobre una cel·la i escriu el valor nou, entre −100 i 100. El canvi entra a la millora en esborrany. L'original no es modifica.
+
+## Demanar una millora a l'LLM
+
+A **Proposta**, tria el model i l'effort i escriu l'objectiu. La proposta omple la mateixa millora que l'edició a mà. Quan hi ha canvis, surten a dalt, abans del formulari, i els pots desmarcar o treure abans d'avaluar. Els tokens i els canvis màxims són a **Opcions de la resposta**.
+
+## Avaluar i desar
+
+1. Prem **Avalua** (Ctrl+Retorn, o ⌘+Retorn al Mac).
+2. Revisa els punts arreglats i els espatllats, no només la precisió.
+3. Posa nom a la versió i prem **Desa la versió** (Ctrl+S o ⌘+S), o **Descarta**.
+
+- Si la millora canvia després d'avaluar-la, cal tornar-la a avaluar abans de desar.
+- La mesura sobre el conjunt de prova es fa en desar, no a cada avaluació.
+
+## Exportar
+
+**Exporta** baixa la versió triada com un model complet: mides, activacions, pesos i dades. Per tornar-lo a obrir, copia el fitxer a `data/models` i recarrega la pàgina. La versió exportada n'és l'«Original».
+
+El fitxer porta les dades, també els punts de prova, perquè sense elles no es pot avaluar. Tingues-ho present abans de compartir-lo.
+
+Els pesos són a `state`:
+
+```python
+import torch
+
+model = torch.load("mlp-2d-v2.pt", weights_only=True)
+model["state"]["capa1.weight"]
+```
+
+## Què rep l'LLM
+
+Amb un proveïdor extern, l'aplicació ensenya la petició completa i no l'envia fins que ho confirmes. L'LLM rep dades de validació, mai les de prova. Els pesos només s'envien quan li demanes canvis de pesos.

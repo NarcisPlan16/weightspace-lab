@@ -1,0 +1,32 @@
+/* Colors i tipografia de DESIGN.md: un sol accent. */
+:root {
+  --sl-font: 'Public Sans Variable', system-ui, sans-serif;
+  --sl-color-accent-low: #1c2647;
+  --sl-color-accent: #93a5da;
+  --sl-color-accent-high: #93a5da;
+}
+:root[data-theme='light'] {
+  --sl-color-accent-low: #e6ebfa;
+  --sl-color-accent: #274bb5;
+  --sl-color-accent-high: #1e3c95;
+}
+.mermaid-diagram {
+  overflow-x: auto;
+}
+.mermaid-diagram svg {
+  min-width: 36rem;
+  height: auto;
+}
+@media (max-width: 40rem) {
+  .sl-markdown-content table code {
+    overflow-wrap: anywhere;
+  }
+}
+starlight-theme-select select {
+  width: 10em;
+}
+/* El símbol de la portada, més petit que el que posa Starlight per defecte. */
+.hero > img {
+  width: min(100%, 11rem);
+  justify-self: center;
+}

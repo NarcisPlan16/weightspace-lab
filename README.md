@@ -136,3 +136,7 @@ cd frontend; npm ci; npm run dev        # interfície amb recàrrega, amb el bac
 - `backend/weightspace/architecture.py`, `activations.py`, `training.py`: arquitectures, activacions i entrenament.
 - `backend/weightspace/arch_rounds.py`: rondes i iteració automàtica d'arquitectures.
 - `data/`: models, versions i propostes. No es puja a Git.
+
+## Llicència
+
+[Apache License 2.0](LICENSE). Copyright 2026 NarcisPlan16.

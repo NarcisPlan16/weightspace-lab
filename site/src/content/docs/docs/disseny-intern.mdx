@@ -1,0 +1,77 @@
+---
+title: "Disseny intern"
+---
+
+import Mermaid from '../../../components/Mermaid.astro';
+
+Frontend en React i TypeScript (Vite). Backend en Python amb FastAPI i PyTorch. El càlcul es fa al backend.
+
+<Mermaid label="Diagrama dels components" code={"flowchart LR\n  UI[Interfície React] -->|/api| APP[app.py]\n  APP --> STORE[store.py: millores i versions]\n  APP --> ROUNDS[rounds.py / arch_rounds.py]\n  STORE --> ADAPT[adapters.py]\n  ROUNDS --> ADAPT\n  ROUNDS --> LLM[llm.py]\n  ADAPT --> TRAIN[training.py / activations.py]\n  STORE --> DATA[(data/)]\n  LLM --> EXT[Claude, Ollama o compatible amb OpenAI]"} />
+
+## Mòduls del backend (`backend/weightspace`)
+
+| Fitxer | Responsabilitat |
+|---|---|
+| `app.py` | API HTTP i estat en memòria. |
+| `store.py` | Nucli comú: validar millores, versions, desar i exportar models. |
+| `adapters.py` | El que és propi de cada família de models. Ara, `MLP2D`. |
+| `llm.py` | Connexió amb els LLM, instruccions i format de resposta. |
+| `rounds.py` | Rondes i iteració automàtica de pesos, i control de propostes repetides. |
+| `arch_rounds.py` | El mateix per a arquitectures. |
+| `architecture.py` | Validació i mida de les capes. |
+| `activations.py` | Activacions per nom o per fórmula. |
+| `training.py` | Entrenament, parada i veredicte. |
+| `jobs.py` | Feines llargues amb progrés i cancel·lació. |
+| `problem.py` | Errors que s'expliquen a l'usuari. |
+
+## Models i versions
+
+Un model és un `.pt` amb format `weightspace-mlp-2d-1` o `weightspace-mlp-2d-2` (una activació per capa i l'origen), amb pesos i dades. Es carrega amb `weights_only=True`.
+
+Una versió només guarda els canvis i el seu pare. Els pesos es reconstrueixen aplicant la cadena sobre l'original. Cada versió anota el SHA-256 del model: si el fitxer canvia, no es carrega.
+
+Un model exportat fa servir el format 2 i hi afegeix `exported`: model, SHA-256, versió i data d'on surt. L'origen d'una arquitectura (`origin`) només es conserva en exportar l'original, perquè els seus resultats no valen per a uns altres pesos.
+
+## Propostes
+
+Cada resposta de l'LLM, vàlida o no, és un JSON a `data/proposals`:
+
+| Camp | Contingut |
+|---|---|
+| `sent`, `reply` | La petició i la resposta literal. |
+| `mode`, `base`, `model_sha256` | Pesos o arquitectura, i d'on parteix. |
+| `error` | Per què no és vàlida, o `null`. |
+| `results` | Cada mesura a validació: els canvis o les capes que s'han avaluat i el resultat. |
+
+No s'hi guarda mai res de la prova. Les propostes antigues, sense aquests camps, es continuen llegint. L'API no retorna `reply` durant les rondes: només surt a les versions i als models desats.
+
+## Afegir una família de models
+
+L'adaptador implementa el protocol `Adapter`: `structure`, `with_network`, `evaluate`, `metrics`, `score`, `llm_context`, `llm_effect` i `llm_line`. L'autoencoder FDD hi serà un altre adaptador.
+
+Avui encara queden lligams amb l'MLP 2D: `Workspace` carrega sempre `MLP2D`, i l'entrenament d'arquitectures i part de la interfície (la frontera de decisió) són propis d'aquesta família. Caldrà separar-ho en afegir la segona.
+
+## API
+
+| Mètode i ruta | Per a què |
+|---|---|
+| `GET /api/models` | Llista de models. |
+| `POST /api/models/example` | Entrena l'MLP d'exemple. |
+| `GET /api/models/{name}` | Estructura, dades, mètriques i versions. |
+| `GET /api/models/{name}/versions/{vid}/params/{param}` | Fragment d'una matriu. |
+| `GET /api/models/{name}/versions/{vid}/export` | Baixa la versió com un model complet. |
+| `POST /api/models/{name}/evaluate` | Avalua una millora. |
+| `POST /api/models/{name}/versions` | Desa una versió. |
+| `POST /api/models/{name}/train` | Entrena una arquitectura. |
+| `POST /api/models/{name}/architectures` | Desa una arquitectura com a model. |
+| `GET /api/llm` | Proveïdors i models disponibles. |
+| `POST /api/models/{name}/preview` | Prepara la petició a l'LLM sense enviar-la. |
+| `POST /api/previews/{pid}/send` | Envia una petició. |
+| `POST /api/previews/{pid}/start` | Comença la iteració automàtica. |
+| `GET /api/models/{name}/run` | Última iteració del model. |
+| `GET /api/runs/{rid}` | Estat d'una iteració. |
+| `POST /api/runs/{rid}/stop` | Atura-la. |
+| `GET /api/jobs/{jid}` | Estat d'una feina. |
+| `POST /api/jobs/{jid}/cancel` | Cancel·la-la. |
+
+Amb el backend en marxa, FastAPI publica l'esquema a http://localhost:8000/docs.

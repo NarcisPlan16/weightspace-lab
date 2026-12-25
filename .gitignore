@@ -13,3 +13,6 @@ __pycache__/
 
 .impeccable/review/
 /llm.json
+
+# Lloc web (site/)
+site/.astro/

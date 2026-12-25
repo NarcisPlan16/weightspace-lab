@@ -1,0 +1,20 @@
+---
+import Default from '@astrojs/starlight/components/Footer.astro';
+---
+
+<Default><slot /></Default>
+<p class="license">
+  Copyright 2026 NarcisPlan16. Llicència
+  <a href="https://github.com/NarcisPlan16/weightspace-lab/blob/main/LICENSE">Apache 2.0</a>.
+</p>
+
+<style>
+  .license {
+    margin-top: 1.5rem;
+    color: var(--sl-color-gray-2);
+    font-size: var(--sl-text-sm);
+  }
+  .license a {
+    color: var(--sl-color-text-accent);
+  }
+</style>

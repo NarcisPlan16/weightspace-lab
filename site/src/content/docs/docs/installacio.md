@@ -1,0 +1,65 @@
+---
+title: "Instal·lació"
+---
+
+## Requisits
+
+- Python 3.11 o posterior.
+- Node 20.19 o posterior, només si cal generar la interfície.
+
+## Engegar-lo
+
+A PowerShell, des de l'arrel del repositori:
+
+```powershell
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+pip install -r backend/requirements.txt
+cd backend
+python -m uvicorn --factory weightspace.app:create_app --port 8000
+```
+
+Obre http://localhost:8000. El backend només accepta `localhost` i `127.0.0.1`.
+
+El backend serveix la interfície de `frontend/dist`. Si no hi és, genera-la i reinicia el backend:
+
+```powershell
+cd frontend
+npm ci
+npm run build
+```
+
+## Primer model
+
+La primera vegada, l'aplicació ofereix entrenar l'MLP d'exemple: 2-8-8-1 amb `tanh`, 105 paràmetres, sobre dades sintètiques de dues llunes. S'atura aviat a propòsit, perquè hi hagi marge de millora.
+
+Si ja tens un MLP 2D desat per WeightSpace Lab, copia'l a `data/models` i recarrega la pàgina.
+
+## Connectar un LLM
+
+Les claus van al fitxer `.secrets`, a l'arrel. Git l'ignora i no arriba al navegador.
+
+```powershell
+Copy-Item .secrets.example .secrets
+notepad .secrets
+```
+
+Una variable d'entorn amb el mateix nom té preferència. El fitxer és text sense xifrar: no el comparteixis.
+
+| Proveïdor | Configuració |
+|---|---|
+| Claude | `ANTHROPIC_API_KEY` a `.secrets`. |
+| Ollama | Si està en marxa a `localhost:11434`, els models surten sols. |
+| Compatible amb l'API d'OpenAI | Copia `llm.example.json` a `llm.json`, edita'l i reinicia el backend. `key_env` és el nom de la clau dins de `.secrets`, no la clau. |
+
+Si crees `llm.json`, substitueix la llista per defecte: deixa-hi també les entrades de Claude i Ollama si les vols.
+
+## Dades locals
+
+Tot es desa a `data/` (no es puja a Git). La variable `WEIGHTSPACE_DATA` permet triar una altra carpeta.
+
+| Carpeta | Contingut |
+|---|---|
+| `data/models` | Models `.pt`. |
+| `data/versions` | Versions desades de cada model, en JSON. |
+| `data/proposals` | Què s'ha enviat a cada LLM, què ha respost i què se n'ha mesurat. |

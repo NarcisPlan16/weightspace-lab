@@ -1,0 +1,43 @@
+---
+interface Props {
+  code: string;
+  label: string;
+}
+const { code, label } = Astro.props;
+---
+
+<div class="mermaid-diagram not-content" role="region" aria-label={label} tabindex="0" data-code={code}>
+  <pre>{code}</pre>
+</div>
+
+<script>
+  import mermaid from 'mermaid';
+
+  let count = 0;
+  async function render() {
+    const dark = document.documentElement.dataset.theme !== 'light';
+    mermaid.initialize({
+      startOnLoad: false,
+      theme: 'base',
+      themeVariables: {
+        darkMode: dark,
+        fontFamily: 'Public Sans Variable, system-ui, sans-serif',
+        background: dark ? '#17181c' : '#ffffff',
+        primaryColor: dark ? '#1c2647' : '#e6ebfa',
+        primaryTextColor: dark ? '#ffffff' : '#1b1f23',
+        primaryBorderColor: dark ? '#93a5da' : '#274bb5',
+        lineColor: dark ? '#c0c2c7' : '#555d65',
+        textColor: dark ? '#ffffff' : '#1b1f23',
+        edgeLabelBackground: dark ? '#17181c' : '#ffffff',
+      },
+    });
+    for (const el of document.querySelectorAll<HTMLElement>('.mermaid-diagram')) {
+      const { svg } = await mermaid.render(`mermaid-${count++}`, el.dataset.code!);
+      el.innerHTML = svg;
+      el.querySelector('svg')!.setAttribute('aria-label', el.getAttribute('aria-label')!);
+    }
+  }
+
+  render();
+  new MutationObserver(render).observe(document.documentElement, { attributeFilter: ['data-theme'] });
+</script>
