@@ -18,7 +18,7 @@ export interface Props {
   mode: Mode; names: string[]; arch: Arch; onMode: (m: Mode) => void; onRecoverArch: (r: ArchRound) => void
   onArchProposal: (base: string, p: ArchProposal, about: Parameters<typeof propose>[2]) => void
   onProposal: (base: string, p: Proposal & { changes: Change[] }) => void
-  onRun: (r: Run) => void; onRecover: (r: Round) => void
+  onRun: (r: Run) => void; onError: (message: string) => void; onRecover: (r: Round) => void
   onToggle: (keys: string[], on: boolean) => void; onRemove: (k: string) => void
 }
 export default function Patch(p: Props) {

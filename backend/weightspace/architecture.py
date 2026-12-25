@@ -41,6 +41,8 @@ def check(layers: Any, size: Size) -> Layers:
         n, act = x.get("units"), x.get("activation")
         if type(n) is not int or n < 1:
             raise Problem(f"Capa {i}: les neurones han de ser un enter més gran que 0.", 422)
+        if n > CEILING:
+            raise Problem(f"Capa {i}: té massa neurones. El màxim és {num(min(size.units or CEILING, CEILING))}.", 422)
         if size.units is not None and n > size.units:
             raise Problem(f"Capa {i}: té {num(n)} neurones i el màxim és {num(size.units)}.", 422)
         if not isinstance(act, str):

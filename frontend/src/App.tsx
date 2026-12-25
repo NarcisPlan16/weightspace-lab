@@ -16,15 +16,20 @@ const TABS: [Tab, string][] = [['structure', 'Estructura'], ['matrix', 'Matriu']
 
 export default function App() {
   const [names, setNames] = useState<string[] | null>(null)
-  const [model, setModel] = useState<Model | null>(null)
+  const [model, setModel] = useState<string | null>(null)
+  /** Els models oberts. Continuen muntats encara que no es vegin, perquè no es perdi res del que tenen en marxa. */
+  const [opened, setOpened] = useState<Record<string, { model: Model; hello: string }>>({})
+  const show = useCallback((m: Model, hello = '') => {
+    setOpened(o => o[m.name]?.model.sha256 === m.sha256 ? o : { ...o, [m.name]: { model: m, hello } })
+    setModel(m.name)
+  }, [])
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
-  const [hello, setHello] = useState('')
 
   const open = useCallback(async (name: string) => {
-    setError(''); setHello('')
-    try { setModel(await call<Model>(`/models/${name}`)) } catch (e) { setModel(null); setError((e as Error).message) }
-  }, [])
+    setError('')
+    try { show(await call<Model>(`/models/${name}`)) } catch (e) { setModel(null); setError((e as Error).message) }
+  }, [show])
   const start = useCallback(async () => {
     setError('')
     try {
@@ -37,9 +42,7 @@ export default function App() {
   /** Un model acabat de desar: refresca la llista i l'obre. */
   const created = async (name: string) => {
     try { setNames(await call<string[]>('/models')) } catch { /* la llista es refrescarà en recarregar */ }
-    const made = await call<Model>(`/models/${name}`)
-    setHello(`Model ${name} desat, amb el resultat a validació i a la prova.`)
-    setModel(made)
+    show(await call<Model>(`/models/${name}`), `Model ${name} desat, amb el resultat a validació i a la prova.`)
   }
   const example = async () => {
     setBusy(true); setError('')
@@ -47,8 +50,9 @@ export default function App() {
     setBusy(false)
   }
 
-  if (model) return <Explorer key={model.name} model={model} names={names ?? []} hello={hello} onModel={open} onCreated={created} onVersion={v => setModel(m => m && { ...m, versions: [...m.versions, v] })} />
-  return (
+  const explorers = Object.values(opened).map(({ model: m, hello }) => <Explorer key={m.name + m.sha256} active={m.name === model} model={m} names={names ?? []} hello={hello} onModel={open} onCreated={created}
+    onVersion={v => setOpened(o => ({ ...o, [m.name]: { ...o[m.name], model: { ...o[m.name].model, versions: [...o[m.name].model.versions, v] } } }))} />)
+  return <>{explorers}{!model && (
     <main className="welcome">
       <h1>WeightSpace Lab</h1>
       {error ? <><p className="error" role="alert">{error}</p><button className="btn" onClick={() => void start()}>Torna-ho a provar</button></>
@@ -60,10 +64,10 @@ export default function App() {
           <p className="muted small">Si ja tens un MLP 2D desat per WeightSpace Lab, copia'l a <code>data/models</code> i recarrega la pàgina.</p>
         </>}
     </main>
-  )
+  )}</>
 }
 
-function Explorer({ model, names, hello, onModel, onCreated, onVersion }: { model: Model; names: string[]; hello: string; onModel: (n: string) => void; onCreated: (n: string) => Promise<void>; onVersion: (v: Version) => void }) {
+function Explorer({ active, model, names, hello, onModel, onCreated, onVersion }: { active: boolean; model: Model; names: string[]; hello: string; onModel: (n: string) => void; onCreated: (n: string) => Promise<void>; onVersion: (v: Version) => void }) {
   const store = `weightspace-drafts-${model.sha256}`
   const { layers } = model.structure
   const [sel, setSel] = useState('original')
@@ -112,7 +116,7 @@ function Explorer({ model, names, hello, onModel, onCreated, onVersion }: { mode
     let all: AutoRound[] = [], now = first, before = ''
     setDrafts(ds => { before = signature(ds[first.base] ?? EMPTY); return ds })
     let sketched: unknown
-    arch.setDrafts(ds => { sketched = ds[first.base]?.proposal; return ds })
+    arch.setDrafts(ds => { sketched = ds[first.base]?.proposal ?? null; return ds })
     if (first.mode === 'architecture') setMode('architecture')
     for (;;) {
       const news = now.rounds, run: Run = { ...first, ...now, rounds: [...all, ...news] }
@@ -216,6 +220,7 @@ function Explorer({ model, names, hello, onModel, onCreated, onVersion }: { mode
     setTab(next); document.getElementById(`tab-${next}`)?.focus()
   }
 
+  if (!active) return null
   return (
     <div className="app">
       <header className="top">
@@ -267,7 +272,7 @@ function Explorer({ model, names, hello, onModel, onCreated, onVersion }: { mode
               onRecoverArch={r => { arch.update(sel, d => recoverArch(d, r)); setError(''); setNotice({ text: r.trained ? 'Ronda recuperada.' : 'Ronda recuperada. Torna-la a entrenar per desar-la.' }) }}
               onArchProposal={(b, p, about) => { arch.update(b, d => propose(d, p, about)); setNotice({ text: "Arquitectura proposada. Revisa-la i entrena-la." }) }}
               model={model} base={sel} baseName={version.name} draft={draft} fresh={!!ev && !stale && on > 0} run={auto}
-              onRun={r => void follow(r)}
+              onRun={r => void follow(r)} onError={setError}
               onRecover={r => { update(sel, d => recover(d, r)); setError(''); setNotice({ text: r.evaluation ? 'Ronda recuperada.' : 'Ronda recuperada. Torna-la a avaluar per desar-la.' }) }}
               onProposal={(b, p) => { update(b, d => mergeProposal(d, p)); setNotice({ text: `${plural(p.changes.length, 'canvi proposat', 'canvis proposats')}. Revisa'ls i avalua el pegat.` }) }}
               onToggle={(ks, v) => { setNotice(null); update(sel, d => ({ ...d, changes: d.changes.map(c => ks.includes(key(c)) ? { ...c, on: v } : c) })) }}

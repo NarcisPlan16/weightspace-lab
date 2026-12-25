@@ -48,7 +48,7 @@ export function useArch(model: Model) {
       })).name
     } catch (e) {
       // El backend pot haver-se reiniciat: la proposta es conserva i cal tornar-la a entrenar.
-      if (/Torna a entrenar/.test((e as Error).message)) update(base, x => ({ ...x, trained: undefined, reference: undefined }))
+      if (/Torna a entrenar/.test((e as Error).message)) update(base, x => ({ ...x, trained: undefined, reference: undefined, rounds: x.rounds.map(r => ({ ...r, trained: undefined, reference: undefined })) }))
       throw e
     }
   }

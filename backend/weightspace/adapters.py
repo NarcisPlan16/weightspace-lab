@@ -38,6 +38,7 @@ class Adapter(Protocol):
 FORMAT = "weightspace-mlp-2d-1"
 FORMAT_2 = "weightspace-mlp-2d-2"  # Una activació per capa, i l'origen si ve d'una proposta d'arquitectura.
 GRID = 72
+NOT_FINITE = "Amb aquests pesos, alguna activació dona valors no finits i la xarxa no es pot avaluar."
 
 
 class MLP2D:
@@ -116,8 +117,6 @@ class MLP2D:
             except StopIteration as end:
                 val = end.value
                 break
-        if not np.isfinite(val["grid"]).all():
-            raise Problem(BROKEN, 422)
         hits = [r["correct"] for r in runs]
         return {"layers": layers, "params": params(layers, net.sizes[0], net.sizes[-1]), "runs": runs, "low": min(hits),
                 "high": max(hits), "median": median, "state": states[median], "val": val}
@@ -157,6 +156,8 @@ class MLP2D:
     def evaluate(self, state: State, split: str) -> Steps:
         x, y = self.data[split]
         p = self._forward(state, x)
+        if not torch.isfinite(p).all():
+            raise Problem(NOT_FINITE, 422)
         pred = (p >= 0.5).int()
         loss = nn.functional.binary_cross_entropy(p.double().clamp(1e-7, 1 - 1e-7), y.double())
         result = {"split": split, "total": len(y), "correct": int((pred == y.int()).sum()),
@@ -165,8 +166,10 @@ class MLP2D:
         x0, y0, x1, y1 = self.bounds
         xs, rows = torch.linspace(x0, x1, GRID), []
         for i, yy in enumerate(torch.linspace(y0, y1, GRID)):
-            line = torch.stack([xs, yy.expand(GRID)], 1)
-            rows.append([round(v, 3) for v in self._forward(state, line).tolist()])
+            line = self._forward(state, torch.stack([xs, yy.expand(GRID)], 1))
+            if not torch.isfinite(line).all():
+                raise Problem(NOT_FINITE, 422)
+            rows.append([round(v, 3) for v in line.tolist()])
             if i % 8 == 7:
                 yield 0.1 + 0.9 * (i + 1) / GRID
         result["grid"] = rows
@@ -254,8 +257,6 @@ class MLP2D:
             try:
                 next(steps)
             except StopIteration as end:
-                if not np.isfinite([end.value["loss"], *sum(end.value["grid"], [])]).all():
-                    raise Problem(BROKEN, 422) from None
                 return end.value
 
     def _activations(self) -> str:

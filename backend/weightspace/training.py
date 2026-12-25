@@ -1,6 +1,7 @@
 """Entrenar una arquitectura des de zero i comparar-la amb una altra sense confondre la millora amb el soroll."""
 from __future__ import annotations
 
+import time
 from collections.abc import Callable, Generator
 from math import comb
 from typing import Any, Literal
@@ -13,6 +14,7 @@ from .problem import Problem
 
 LR = 0.01
 EVERY = 10  # Passos entre comprovacions.
+TICK = 0.1  # Segons, com a màxim, sense avisar entre passos: així es pot aturar també una xarxa gran.
 State = dict[str, torch.Tensor]
 BROKEN = "L'entrenament ha donat valors no finits. Prova una altra activació."
 
@@ -68,9 +70,13 @@ def fit(logits: Callable[[State, torch.Tensor], torch.Tensor], state: State, x: 
     opt = torch.optim.Adam(list(state.values()), lr=LR)
     keep = lambda: {k: v.detach().clone() for k, v in state.items()}
     best, best_step, kept = float("inf"), 0, None
+    ticked = time.monotonic()
     for step in range(1, recipe.steps + 1):
         loss = _step(logits, state, opt, a, b)
         if step % EVERY and step != recipe.steps:
+            if time.monotonic() - ticked > TICK:
+                yield step / recipe.steps
+                ticked = time.monotonic()
             continue
         if not torch.isfinite(loss):
             raise Problem(BROKEN, 422)
@@ -86,6 +92,7 @@ def fit(logits: Callable[[State, torch.Tensor], torch.Tensor], state: State, x: 
             elif step - best_step >= recipe.patience:
                 break
         yield step / recipe.steps
+        ticked = time.monotonic()
     return (keep(), recipe.steps) if kept is None else (kept, best_step)
 
 

@@ -61,11 +61,14 @@ def _parse(spec: str) -> tuple[str, Fn]:
     shown = spec.strip()[:60]
     if len(spec) > MAX_CHARS:
         raise Problem(f"La fórmula «{shown}…» passa de {MAX_CHARS} caràcters.", 422)
+    text = " ".join(spec.split())
     try:
-        tree = ast.parse(spec.strip(), mode="eval").body
+        if "#" in text:  # Un comentari faria passar per diferent la mateixa fórmula.
+            raise ValueError
+        tree = ast.parse(text, mode="eval").body
         if not any(isinstance(n, ast.Name) and n.id == "x" for n in ast.walk(tree)):
             raise ValueError
-        return " ".join(spec.split()), _build(tree)
+        return text, _build(tree)
     except (SyntaxError, ValueError, OverflowError, MemoryError, RecursionError):
         raise Problem(f"No es pot fer servir l'activació «{shown}». Ha de ser un nom conegut o una fórmula amb x, nombres, "
                       f"+ - * / **, parèntesis i {', '.join(FUNCTIONS)}.", 422) from None

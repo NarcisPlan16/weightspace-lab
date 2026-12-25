@@ -307,7 +307,11 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
         note = f"Arquitectura entrenada des de zero a partir de «{name}». Es mostra la llavor mediana de {len(t['runs'])}."
         blob = w.adapter.with_network(t["layers"], t["state"], note, origin)
         with saving:
-            return {"name": save_model(models, data / "versions", body.name, blob)}
+            made = save_model(models, data / "versions", body.name, blob)
+            # Pot haver-hi a la memòria un model esborrat que es deia igual.
+            spaces.pop(made, None)
+            runs.pop(made, None)
+            return {"name": made}
 
     @app.get("/api/llm")
     def providers():
@@ -360,6 +364,8 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
         if body.auto:
             idle(name)
         ref = net(a.reference, name, a.recipe)
+        if a.base and signature(check(a.base.layers, a.size)) != signature(ref["layers"]):
+            raise Problem("La referència entrenada no és la base triada. Torna-la a entrenar.", 409)
         start = net(a.start, name, a.recipe) if a.start else None
         known = a.objective == "improve" or a.base is not None
         limit = a.max_edits if a.objective == "improve" else None

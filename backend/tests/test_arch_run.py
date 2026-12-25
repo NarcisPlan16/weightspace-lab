@@ -55,7 +55,7 @@ def test_a_igualtat_guanya_la_mes_petita(api, fake):
     zero = "x * 0"
     ref = reference(api, [{"units": 9, "activation": zero}])
     fake.replies = [arch((20, zero)), arch((3, zero)), arch((5, zero))]
-    run = finish(api, go(api, auto(api, ref, arch_kw={"objective": "new", "base": {"label": "b", "layers": T(9)}})))
+    run = finish(api, go(api, auto(api, ref, arch_kw={"objective": "new", "base": {"label": "b", "layers": [{"units": 9, "activation": zero}]}})))
     assert len({r["trained"]["val"]["correct"] for r in run["rounds"]}) == 1 and run["best"] == 2
 
 

@@ -57,7 +57,7 @@ def apply(state: State, changes: list[dict[str, Any]]) -> State:
     return new
 
 
-RESERVED = {"con", "prn", "aux", "nul", *(f"{k}{i}" for k in ("com", "lpt") for i in range(1, 10))}
+RESERVED = {"con", "prn", "aux", "nul", *(f"{k}{i}" for k in ("com", "lpt") for i in "123456789¹²³")}
 
 
 def save_model(models: Path, versions: Path, name: str, blob: dict[str, Any]) -> str:

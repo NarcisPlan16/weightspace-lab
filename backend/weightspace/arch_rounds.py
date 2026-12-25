@@ -109,6 +109,14 @@ class ArchRun(Run):
     def measure(self, metric: str, e: dict[str, Any]) -> float:
         return e["params"] if metric == "params" else super().measure(metric, e)
 
+    def judge(self, e: dict[str, Any]) -> str:
+        if e is not self.ref or self.spec["known"]:
+            return super().judge(e)
+        # La mida donaria una pista de l'arquitectura que no se li vol dir.
+        value = lambda c, s: "" if c["id"] == "params" else f": {s['value']:.4g} {c['unit']}".rstrip()
+        return "; ".join(c["label"] + value(c, s) + (" (es compleix)" if s["ok"] else " (no es compleix)")
+                         for c, s in zip(self.criteria, self.scores(e)))
+
     def rank(self, e: dict[str, Any]) -> tuple[float, ...]:
         return (*super().rank(e), -e["params"])
 

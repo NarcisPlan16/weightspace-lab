@@ -332,6 +332,15 @@ class Reply:
         return parse_architecture(self.text)
 
 
+def clean(value: Any, most: int) -> str:
+    """Text de l'LLM que sempre es pot desar i enviar: un caràcter a mitges no es pot escriure en UTF-8."""
+    return str(value).encode("utf-8", "replace").decode()[:most]
+
+
+def name(value: Any) -> Any:
+    return clean(value, 10_000) if isinstance(value, str) else value
+
+
 def parse(text: str, max_changes: int = MAX_CHANGES) -> dict[str, Any]:
     bad = "Proposta no vàlida: {}. No s'ha afegit res al pegat."
     try:
@@ -345,9 +354,9 @@ def parse(text: str, max_changes: int = MAX_CHANGES) -> dict[str, Any]:
         raise Problem("L'LLM no ha proposat cap canvi. Prova d'escriure un objectiu més concret.", 502)
     if len(changes) > max_changes:
         raise Problem(bad.format(f"té {len(changes)} canvis i el màxim és {max_changes}"), 502)
-    return {"summary": str(data.get("summary", ""))[:600],
-            "changes": [{"param": c.get("param"), "index": c.get("index"), "after": c.get("value"),
-                         "reason": str(c.get("reason", ""))[:300]} for c in changes]}
+    return {"summary": clean(data.get("summary", ""), 600),
+            "changes": [{"param": name(c.get("param")), "index": c.get("index"), "after": c.get("value"),
+                         "reason": clean(c.get("reason", ""), 300)} for c in changes]}
 
 
 def parse_architecture(text: str) -> dict[str, Any]:
@@ -359,6 +368,6 @@ def parse_architecture(text: str) -> dict[str, Any]:
             raise ValueError
     except (ValueError, KeyError, TypeError):
         raise Problem("Proposta no vàlida: l'LLM no ha respost amb el format demanat.", 502) from None
-    return {"summary": str(data.get("summary", ""))[:600],
-            "layers": [{"units": x.get("units"), "activation": x.get("activation"), "reason": str(x.get("reason", ""))[:300]}
+    return {"summary": clean(data.get("summary", ""), 600),
+            "layers": [{"units": x.get("units"), "activation": name(x.get("activation")), "reason": clean(x.get("reason", ""), 300)}
                        for x in layers]}

@@ -1,5 +1,5 @@
 import { Plus, RefreshCw, Send, Sparkles, TriangleAlert, X } from 'lucide-react'
-import { Fragment, useEffect, useState } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 import { call, run, type ArchProposal, type Change, type Effort, type Limits, type Model, type Preview, type Proposal, type Provider, type Run, type Trained } from './api'
 import ArchFields from './ArchFields'
 import { emptyArch, HAND, parseSettings, propose, recipeKey, sigOf, type ArchDraft } from './arch'
@@ -30,7 +30,7 @@ const START = Object.fromEntries(STOPS.map(s => [s.id, s.start])) as Record<keyo
 
 const dec = (s: string) => { const n = Number(s.trim().replace(',', '.')); return s.trim() && Number.isFinite(n) ? n : null }
 
-export default function Ask({ model, base, draft, fresh, mode, names, arch, onMode, onProposal, onArchProposal, onRun }: Props) {
+export default function Ask({ model, base, draft, fresh, mode, names, arch, onMode, onProposal, onArchProposal, onRun, onError }: Props) {
   const design = mode === 'architecture', metrics = design ? model.arch_metrics : model.metrics
   const sketch = arch.drafts[base] ?? emptyArch(model)
   const [providers, setProviders] = useState<Provider[] | null>(null)
@@ -65,6 +65,12 @@ export default function Ask({ model, base, draft, fresh, mode, names, arch, onMo
   useEffect(load, [])
   useEffect(() => setPreview(null), [base, goal, mid, effort, auto, f, crit, sig, fresh, mode, arch.settings, sketch.trained])
   useEffect(() => setCrit(cs => { const ok = cs.filter(c => metrics.some(m => m.id === c.metric)); return ok.length === cs.length ? cs : ok.length ? ok : [{ metric: metrics[0].id, target: '' }] }), [mode])
+  const onScreen = useRef(base)
+  onScreen.current = base
+  const mounted = useRef(true)
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
+  /** Si mentrestant s'ha obert un altre model o una altra pestanya, l'error s'ha de veure en tornar. */
+  const fail = (e: unknown) => mounted.current ? setError((e as Error).message) : onError((e as Error).message)
   const provider = providers?.find(x => x.id === pid)
   const efforts = provider?.models.find(m => m.id === mid)?.efforts ?? []
   // Un nivell que el model triat no admet no s'envia.
@@ -87,7 +93,7 @@ export default function Ask({ model, base, draft, fresh, mode, names, arch, onMo
         const r = await run<Proposal & { changes: Change[] }>(`/previews/${pre.id}/send`, undefined, setJob)
         if (r) onProposal(base, r)
       }
-    } catch (e) { setError((e as Error).message) }
+    } catch (e) { fail(e) }
     setBusy(''); setJob('')
   }
   /** Llegeix el formulari automàtic. Retorna el missatge d'error si alguna cosa no quadra. */
@@ -159,8 +165,9 @@ export default function Ask({ model, base, draft, fresh, mode, names, arch, onMo
       })
       setBusy('')
       setMeta(ready?.about ?? null)
-      if (pre.local) await send(pre, ready?.about ?? null); else setPreview(pre)
-    } catch (e) { setError((e as Error).message); setBusy('') }
+      if (pre.local) await send(pre, ready?.about ?? null); else if (onScreen.current === base) setPreview(pre)
+      else setError('Has canviat de versió mentre es preparava la petició i no s\'ha enviat. Torna-la a demanar.')
+    } catch (e) { fail(e); setBusy('') }
   }
   const field = (k: keyof typeof f, text: string, unit: string, hint?: string) => (
     <label>{text}<span className="unit"><input inputMode="decimal" value={f[k]} placeholder={hint} onChange={e => { setF({ ...f, [k]: e.target.value }); setError('') }} />{unit}</span></label>
