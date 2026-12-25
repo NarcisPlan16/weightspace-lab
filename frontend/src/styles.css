@@ -1,5 +1,5 @@
 :root {
-  --bg: #faf7f0; --surface: #fff; --sunken: #f1ede4; --line: #e4dfd3; --line-strong: #8a857a;
+  --bg: #f3f4f5; --surface: #fff; --sunken: #eceeef; --line: #d9dcdf; --line-strong: #82898f;
   --ink: #1b1f23; --ink-2: #555d65;
   --accent: #274bb5; --accent-hover: #1e3c95; --accent-tint: #e6ebfa; --accent-light: #93a5da;
   --c0: #0c7a74; --c1: #c4570f;
@@ -40,7 +40,7 @@ input[type=checkbox] { width: 16px; height: 16px; margin: 0; vertical-align: -3p
 .count { display: inline-flex; align-items: center; gap: 3px; margin-left: auto; padding: 0 6px; border-radius: 9px; background: var(--accent-tint); color: var(--accent); font-size: 12px; font-weight: 600; line-height: 18px; }
 
 .app { display: grid; height: 100dvh; grid: 'top top top' 52px 'side centre eval' minmax(0, 1fr) / 236px minmax(0, 1fr) 388px; }
-.top { grid-area: top; display: flex; align-items: center; gap: 16px; padding: 0 16px; background: var(--bg); border-bottom: 1px solid var(--line); }
+.top { grid-area: top; display: flex; align-items: center; gap: 16px; padding: 0 16px; background: var(--surface); border-bottom: 1px solid var(--line); }
 .top .btn { margin-left: auto; }
 .side { grid-area: side; overflow: auto; border-right: 1px solid var(--line); }
 .side-toggle { display: none; } .side-body { padding: 16px 8px; display: grid; gap: 28px; }

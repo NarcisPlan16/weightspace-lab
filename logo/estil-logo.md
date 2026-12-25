@@ -13,7 +13,7 @@ Una «W» feta de cinc nodes i quatre connexions. Una sola connexió, la tercera
 | Altres connexions | `#93a5da` |
 | Text del nom (tinta) | `#1b1f23` |
 
-`#faf7f0` és el fons de la interfície i `#93a5da` hi fa de blau clar per a detalls (vegeu `DESIGN.md`).
+`#faf7f0` és només el fons del logo, no de la interfície. `#93a5da` hi fa de blau clar per a detalls (vegeu `DESIGN.md`).
 
 ## Geometria (llenç de 64 × 64)
 - Nodes: (11,19), (21,46), (32,27), (43,46), (53,19), radi 4,5.
