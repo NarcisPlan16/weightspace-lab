@@ -193,10 +193,10 @@ export default function Ask({ model, base, draft, fresh, mode, names, arch, onMo
   return (
     <form className="ask" onSubmit={e => { e.preventDefault(); void prepare() }}>
       <div className="ask-modes">
-      <div className="segmented" role="group" aria-label={t('What the LLM should propose', "Què ha de proposar l'LLM")}>
+      {model.trainable && <div className="segmented" role="group" aria-label={t('What the LLM should propose', "Què ha de proposar l'LLM")}>
         <button type="button" aria-pressed={!design} disabled={busy !== ''} onClick={() => { onMode('weights'); setError('') }}>{t('Weights', 'Pesos')}</button>
         <button type="button" aria-pressed={design} disabled={busy !== ''} onClick={() => { onMode('architecture'); setError('') }}>{t('Architecture', 'Arquitectura')}</button>
-      </div>
+      </div>}
       <div className="segmented" role="group" aria-label={t('How the LLM iterates', "Com itera l'LLM")}>
         <button type="button" aria-pressed={!auto} disabled={busy !== ''} onClick={() => { setAuto(false); setError('') }}>{t('Round by round', 'Ronda a ronda')}</button>
         <button type="button" aria-pressed={auto} disabled={busy !== ''} onClick={() => { setAuto(true); setError('') }}>{t('Automatic', 'Automàtic')}</button>
