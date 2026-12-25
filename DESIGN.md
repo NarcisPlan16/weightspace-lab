@@ -43,7 +43,7 @@ El símbol són dos claudàtors de matriu amb una cel·la d'accent: el pes que s
 
 - A la capçalera i a la benvinguda: `simbol.svg`, sense rajola. Per sota de 640 px la capçalera només ensenya el símbol.
 - Pestanya del navegador: `favicon.svg`, amb els colors del logo sobre una rajola blanca, igual en tema clar i fosc. Els dos fitxers que fa servir l'app són còpies a `frontend/public/`.
-- El blau clar `#93a5da` és la cel·la del logo sobre fosc i la vora en passar el ratolí per les pestanyes. No porta mai text ni estat sobre blanc.
+- El blau clar `#93a5da` és només la vora en passar el ratolí per les pestanyes. No porta mai text ni estat sobre blanc.
 
 ## Typography
 Public Sans per a tot, amb xifres tabulars a les taules. La lletra monoespaiada queda per als identificadors de pesos i les dades enviades.

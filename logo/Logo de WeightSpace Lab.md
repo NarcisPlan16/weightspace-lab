@@ -20,10 +20,13 @@ Dos claudàtors de matriu amb una cel·la al mig: el pes que s'edita.
 
 ## Colors
 
-| Ús | Sobre clar | Sobre fosc |
-|---|---|---|
-| Claudàtors i «WeightSpace» | `#1b1f23` | `#f3f4f5` |
-| Cel·la | `#274bb5` | `#93a5da` |
-| «Lab» | `#555d65` | `#a9b0b7` |
+| Ús | Valor |
+|---|---|
+| Claudàtors i «WeightSpace» | `#1b1f23` |
+| Cel·la | `#274bb5` |
+| «Lab» | `#555d65` |
+| Rajola sobre fons foscos | `#ffffff` |
+
+El logo no canvia de colors amb el tema: sobre fosc va damunt d'una rajola blanca.
 
 La geometria, la tipografia i l'ús de cada fitxer són a [estil-logo.md](estil-logo.md).
