@@ -23,9 +23,13 @@ export interface Layer {
   id: string; name: string; type: string; inputs: number; outputs: number
   activation: string; params: number; weight: string; bias: string
 }
+/** The model in nested blocks. A `repeat` stands for as many identical blocks as children it has. */
+export type Block =
+  | { kind: 'layer'; id: string; name: string; params: number; layer: string; residual?: boolean }
+  | { kind: 'block' | 'repeat'; id: string; name: string; params: number; flow: 'series' | 'unknown'; children: Block[]; residual?: boolean }
 export interface Model {
   name: string; sha256: string; bounds: [number, number, number, number]
-  structure: { inputs: string[]; layers: Layer[]; params: number; note: string }
+  structure: { inputs: string[]; layers: Layer[]; tree: Block[]; params: number; note: string }
   points: Record<Split, { x: [number, number][]; y: number[] }>
   versions: Version[]; metrics: Metric[]; arch_metrics: Metric[]
   layers: ArchLayer[]; origin: Origin | null
