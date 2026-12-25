@@ -37,6 +37,13 @@ L'estàndard de les eines de ML, ben executat: panells neutres, un sol accent i 
 ## Colors
 L'accent blau marca tres coses: l'acció principal, la selecció i tot el que ha canviat. El verd blavós i el taronja són només per a dades: pesos negatius i positius, classe 0 i classe 1. Verd i vermell indiquen punts arreglats i espatllats. Cap color va sol: el signe, la forma, el traç o el text diuen el mateix.
 
+## Marca
+El símbol és una «W» de cinc nodes i quatre connexions; la tercera, més gruixuda i fosca, és el pes editat. Geometria i versions a `logo/estil-logo.md`.
+
+- A la capçalera i a la pantalla de benvinguda: `simbol.svg` i el nom en Public Sans 650 i tinta. Per sota de 640 px la capçalera només ensenya el símbol.
+- Pestanya del navegador: `favicon.svg`. Els dos fitxers que fa servir l'app són còpies a `frontend/public/`.
+- El fons `#faf7f0` i el blau clar `#93a5da` són de la marca: no es fan servir a la interfície.
+
 ## Typography
 Public Sans per a tot, amb xifres tabulars a les taules. La lletra monoespaiada queda per als identificadors de pesos i les dades enviades.
 

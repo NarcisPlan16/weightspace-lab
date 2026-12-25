@@ -1,4 +1,4 @@
-# WeightSpace Lab
+# <img src="logo/logo-horitzontal.svg" alt="WeightSpace Lab" height="64">
 
 Explora els pesos d'un model, modifica'ls a mà o amb un LLM i mesura què millora i què empitjora. Cada edició és una versió reversible i l'original no es toca mai.
 

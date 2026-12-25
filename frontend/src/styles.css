@@ -16,6 +16,7 @@ h1 { font-size: 15px; font-weight: 650; } h2 { font-size: 16px; font-weight: 650
 button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; } button:disabled, select:disabled { cursor: not-allowed; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.brand { display: flex; align-items: center; gap: 8px; white-space: nowrap; } .brand img { flex: none; }
 code, pre { font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; font-size: 12px; }
 table { border-collapse: collapse; font-variant-numeric: tabular-nums; }
 [hidden] { display: none !important; }
@@ -120,7 +121,7 @@ fieldset { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; min-
 .score strong { font-size: 20px; font-weight: 650; font-variant-numeric: tabular-nums; } .effects { display: flex; gap: 18px; font-weight: 600; } .effects li { display: flex; align-items: center; gap: 4px; } .good { color: var(--good); } .bad { color: var(--bad); }
 .summary { width: 100%; margin-top: 4px; } .summary th, .summary td { padding: 6px 4px; border-bottom: 1px solid var(--line); font-weight: 400; text-align: right; } .summary th:first-child { text-align: left; } .summary thead th { font-size: 12px; color: var(--ink-2); } .summary .num:last-child { font-weight: 600; }
 
-.welcome { min-height: 100dvh; display: grid; align-content: center; justify-items: start; gap: 12px; max-width: 560px; margin: auto; padding: 24px; } .welcome h1 { margin-bottom: 20px; } .welcome h2 { font-size: 22px; }
+.welcome { min-height: 100dvh; display: grid; align-content: center; justify-items: start; gap: 12px; max-width: 560px; margin: auto; padding: 24px; } .welcome .brand { gap: 12px; margin-bottom: 20px; font-size: 24px; } .welcome h2 { font-size: 22px; }
 
 @media (max-width: 1240px) {
   .app { height: auto; min-height: 100dvh; grid: 'top top' 52px 'side centre' auto 'side eval' auto / 220px minmax(0, 1fr); }
@@ -132,11 +133,12 @@ fieldset { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; min-
   .side { border: 0; border-bottom: 1px solid var(--line); } .side-toggle { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 44px; padding: 0 16px; border: 0; background: none; font-weight: 550; }
   .side-body { display: none; } [data-open=true] .side-body { display: grid; } [data-open=true] .side-toggle svg { transform: rotate(180deg); }
   .pane { padding: 16px; } .pane-head { flex-wrap: wrap; gap: 10px; }
-  .top { gap: 10px; } .top h1 { white-space: nowrap; } .top .model { min-width: 0; } .top .model select { width: 100%; } .top .btn { overflow: hidden; }
+  .top { gap: 10px; } .top .model { min-width: 0; } .top .model select { width: 100%; } .top .btn { overflow: hidden; }
 }
 @media (max-width: 640px) {
   .criterion { grid-template-columns: minmax(0, 1fr) 28px; } .criterion > .small, .criterion select { grid-column: 1; } .criterion .unit { grid-column: 1; } .criterion .icon { grid-area: 2 / 2; }
   .layers { grid-template-columns: minmax(0, 1fr) !important; gap: 24px; } .layer { margin: 0; } .flow { left: 50%; top: -21px; transform: rotate(90deg); } .net { margin-top: 24px; }
+  .top .brand span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .save { flex: 1 1 100%; } .save input { flex: 1; width: auto; min-width: 0; } .btn, .tabs button { min-height: 44px; } .top .btn { min-height: 36px; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }

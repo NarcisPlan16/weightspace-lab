@@ -14,6 +14,11 @@ import { addRound, addRun, differing, editByHand, EMPTY, key, makeRound, mergePr
 type Tab = 'structure' | 'matrix' | 'patch'
 const TABS: [Tab, string][] = [['structure', 'Estructura'], ['matrix', 'Matriu'], ['patch', 'Proposta']]
 
+/** El símbol i el nom. El text ja diu què és, així que la imatge no en porta d'alternatiu. */
+function Brand({ size }: { size: number }) {
+  return <h1 className="brand"><img src="/simbol.svg" alt="" width={size} height={size} /><span>WeightSpace Lab</span></h1>
+}
+
 export default function App() {
   const [names, setNames] = useState<string[] | null>(null)
   const [model, setModel] = useState<string | null>(null)
@@ -54,7 +59,7 @@ export default function App() {
     onVersion={v => setOpened(o => ({ ...o, [m.name]: { ...o[m.name], model: { ...o[m.name].model, versions: [...o[m.name].model.versions, v] } } }))} />)
   return <>{explorers}{!model && (
     <main className="welcome">
-      <h1>WeightSpace Lab</h1>
+      <Brand size={48} />
       {error ? <><p className="error" role="alert">{error}</p><button className="btn" onClick={() => void start()}>Torna-ho a provar</button></>
         : names === null || names.length ? <p role="status">Carregant el model…</p>
         : <>
@@ -224,7 +229,7 @@ function Explorer({ active, model, names, hello, onModel, onCreated, onVersion }
   return (
     <div className="app">
       <header className="top">
-        <h1>WeightSpace Lab</h1>
+        <Brand size={28} />
         <label className="model"><span className="sr">Model</span><select value={model.name} onChange={e => onModel(e.target.value)}>{names.map(n => <option key={n}>{n}</option>)}</select></label>
         <a className="btn" href={`/api/models/${model.name}/versions/${sel}/export`} download><Download size={16} aria-hidden />Exporta {version.name}</a>
       </header>
