@@ -14,5 +14,8 @@ __pycache__/
 .impeccable/review/
 /llm.json
 
+# Pictures of the interface check
+frontend/tests/shots/
+
 # Website (site/)
 site/.astro/

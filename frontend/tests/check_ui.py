@@ -1,0 +1,534 @@
+"""Checks the interface against a running app, in a real browser and without any LLM.
+
+    python check_ui.py --data DIR     writes the models it needs in DIR/models (start the app with WEIGHTSPACE_DATA=DIR)
+    python check_ui.py BASE_URL       runs the checks; screenshots go to shots/ next to this file
+"""
+import copy
+import json
+import re
+import sys
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+from urllib.request import Request, urlopen
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "backend"))
+import torch
+
+from weightspace.adapters import MLP2D, train_example
+from weightspace.blocks import outline
+from weightspace.maps import summarise
+from weightspace.training import initial
+
+SHOTS = Path(__file__).parent / "shots"
+
+
+def make_data(data):
+    path = data / "models" / "mlp-2d.pt"
+    train_example(path)
+    base = MLP2D.load(path)
+    for name, hidden in (("medium", [64, 32]), ("wide", [256, 256, 256])):
+        layers = [{"units": n, "activation": "tanh"} for n in hidden]
+        torch.save(base.with_network(layers, initial([2, *hidden, 1], 3), f"Test MLP {name}.", None), data / "models" / f"{name}.pt")
+
+
+def transformer():
+    """A sample of 12 blocks, only served to the browser."""
+    def layer(i, a, b, act="none"):
+        return {"id": i, "name": i.rsplit(".", 1)[-1], "type": "Linear", "inputs": a, "outputs": b, "activation": act,
+                "params": a * b + b, "weight": f"{i}.weight", "bias": f"{i}.bias"}
+    layers = [layer("embed", 512, 256)]
+    for n in range(12):
+        layers += [layer(f"layers.{n}.attn.qkv", 256, 768), layer(f"layers.{n}.attn.proj", 768, 256),
+                   layer(f"layers.{n}.mlp.up", 256, 1024, "gelu"), layer(f"layers.{n}.mlp.down", 1024, 256)]
+    layers.append(layer("head", 256, 3072))
+    tree = outline(layers)
+    for block in tree[1]["children"]:
+        for part in block["children"]:
+            part["residual"] = True
+    return layers, tree
+
+
+def mock(page, base):
+    """Serves the sample as one more model, from the answers of the example one."""
+    layers, tree = transformer()
+    real = json.load(urlopen(base + "/api/models/mlp-2d"))
+    original = real["versions"][0]
+    changed = {"id": "v1", "name": "Version 1", "parent": "original", "created": None, "evaluation": original["evaluation"],
+               "changes": [{"param": "layers.4.mlp.down.weight", "index": [2, 900], "before": 0.1, "after": 7.0,
+                            "author": "manual", "proposed": None, "reason": ""}]}
+    info = {**copy.deepcopy(real), "name": "transformer", "sha256": "t" * 64, "origin": None, "versions": [original, changed],
+            "structure": {"inputs": [f"t{i}" for i in range(512)], "layers": layers, "tree": tree,
+                          "flow": "unknown", "params": sum(x["params"] for x in layers), "note": "Sample with random weights."}}
+    shapes = {x[k]: (x["outputs"], x["inputs"]) if k == "weight" else (x["outputs"],) for x in layers for k in ("weight", "bias")}
+    cache = {}
+
+    def tensor(vid, name):
+        if (vid, name) not in cache:
+            g = torch.Generator().manual_seed(sum(map(ord, name)))
+            t = torch.randn(shapes[name], generator=g) * 0.2
+            if vid == "v1" and name == "layers.4.mlp.down.weight":
+                t[2, 900] = 7.0
+            cache[vid, name] = t
+        return cache[vid, name]
+
+    def handle(route):
+        url = urlparse(route.request.url)
+        parts = url.path.split("/")[2:]
+        if parts == ["models"]:
+            return route.fulfill(json=[*json.load(urlopen(base + "/api/models")), "transformer"])
+        if parts == ["models", "transformer"]:
+            return route.fulfill(json=info)
+        if parts[-1] == "run":
+            return route.fulfill(json=None)
+        is_map = parts[-1] == "map"
+        vid, name = parts[3], parts[5]
+        t = tensor(vid, name)
+        if is_map:
+            return route.fulfill(json=summarise(t, 32, 32))
+        t = t.reshape(t.shape[0], -1)
+        q = parse_qs(url.query)
+        row, col = int(q.get("row", [0])[0]), int(q.get("col", [0])[0])
+        route.fulfill(json={"shape": list(t.shape), "row": row, "col": col, "window": 32, "max": float(t.abs().max()),
+                            "values": t[row:row + 32, col:col + 32].tolist()})
+
+    page.route(lambda u: u.endswith("/api/models") or "/api/models/transformer" in u, handle)
+
+
+def checks(base):
+    from playwright.sync_api import expect, sync_playwright
+    SHOTS.mkdir(exist_ok=True)
+    with sync_playwright() as p:
+        browser = p.chromium.launch(channel="chrome")
+        for width, height in ((1400, 900), (400, 850)):
+            page = browser.new_page(viewport={"width": width, "height": height}, locale="en-US")
+            errors = []
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            page.on("console", lambda m: m.type == "error" and errors.append(m.text))
+            mock(page, base)
+            flow(page, expect, width)
+            assert not errors, errors
+            page.close()
+            for review in (focus_while_loading, ranges, contrast, unknown_flow, sidebar_reveals, edit_evaluate_save):
+                page = browser.new_page(viewport={"width": width, "height": height}, locale="en-US")
+                errors = []
+                page.on("pageerror", lambda e: errors.append(str(e)))
+                mock(page, base)
+                review(page, expect)
+                assert not errors, errors
+                page.close()
+        browser.close()
+    print("All checks passed.")
+
+
+def flow(page, expect, width):
+    narrow = width < 640
+    focused = lambda: page.evaluate("document.activeElement.dataset.id || document.activeElement.dataset.cell || document.activeElement.getAttribute('aria-label') || document.activeElement.textContent")
+
+    def shot(name):
+        page.wait_for_timeout(350)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), f"{name}: the page scrolls sideways"
+        if not narrow and width > 1240:
+            assert page.evaluate("document.documentElement.scrollHeight <= innerHeight"), f"{name}: the page grows below the app"
+        page.screenshot(path=str(SHOTS / f"{name}-{width}.png"), full_page=True)
+
+    def model(name):
+        page.locator(".model select").select_option(name)
+        expect(page.locator(".current")).to_have_count(1)
+        page.get_by_role("tab", name="Structure").click()
+
+    def sidebar():
+        if page.locator(".side-toggle").is_visible() and page.locator(".side-toggle").get_attribute("aria-expanded") == "false":
+            page.locator(".side-toggle").click()
+
+    page.goto(BASE)
+    expect(page.locator("svg.net")).to_be_visible()
+
+    # The example: the same neuron view as before.
+    model("mlp-2d")
+    expect(page.locator("svg.net")).to_have_attribute("viewBox", "0 0 1000 388")
+    expect(page.locator("svg.net .node")).to_have_count(19)
+    expect(page.locator("svg.net line")).to_have_count(88)
+    expect(page.get_by_label("Neurons and connections", exact=True)).to_be_checked()
+    expect(page.locator(".blocks")).to_have_count(0)
+    shot("example")
+
+    # 2-64-32-1: still every neuron, without overlaps.
+    model("medium")
+    expect(page.locator("svg.net .node")).to_have_count(99)
+    expect(page.locator("svg.net line")).to_have_count(2 * 64 + 64 * 32 + 32)
+    ys = sorted(float(c.get_attribute("cy")) for c in page.locator("svg.net .node circle").all()[2:66])
+    assert min(b - a for a, b in zip(ys, ys[1:])) >= 26, "neurons overlap"
+    shot("medium")
+
+    # 256-256-256: by blocks.
+    model("wide")
+    cards = page.locator(".block-main")
+    expect(cards).to_have_count(4)
+    expect(page.locator("svg.net")).to_have_count(0)
+    expect(page.get_by_label("Neurons and connections", exact=True)).to_have_count(0)
+    expect(page.locator(".flow-arrow:not([data-none])")).to_have_count(3)
+    cards.nth(1).click()
+    expect(page.locator(".facts")).to_contain_text("65,792")
+    shot("wide-top")
+
+    # The whole way down and back with the keyboard.
+    cards.nth(1).focus()
+    page.keyboard.press("Enter")
+    expect(page.locator(".heat").first.locator("[role=gridcell]")).to_have_count(32 * 32)
+    expect(page.locator(".heat[data-bias=true] [role=gridcell]")).to_have_count(32)
+    expect(page.locator("[data-cell='capa2.weight:0,0']")).to_be_focused()
+    page.keyboard.press("ArrowDown")
+    page.keyboard.press("ArrowRight")
+    page.keyboard.press("ArrowRight")
+    expect(page.locator("[data-cell='capa2.weight:1,2']")).to_be_focused()
+    label = page.locator(":focus").get_attribute("aria-label")
+    assert label.startswith("Rows 9–16, columns 17–24: mean ") and "largest absolute value" in label, label
+    expect(page.locator(".heat .readout").first).to_have_text(label + ".")
+    shot("wide-map")
+    page.keyboard.press("Enter")
+    expect(page.locator("svg.net .node")).to_have_count(16)
+    expect(page.locator("svg.net line")).to_have_count(64)
+    expect(page.locator(".crumbs [aria-current=location]")).to_have_text("Rows 9–16, columns 17–24")
+    assert "neuron 9." in focused(), focused()
+    shot("wide-zone")
+    page.get_by_role("button", name="Next columns").focus()
+    page.keyboard.press("Enter")
+    expect(page.locator(".crumbs [aria-current]")).to_have_text("Rows 9–16, columns 25–32")
+    page.keyboard.press("Enter")
+    page.get_by_role("button", name="Next rows").click()
+    expect(page.locator(".crumbs [aria-current]")).to_have_text("Rows 17–24, columns 33–40")
+    page.keyboard.press("Escape")
+    expect(page.locator("[data-cell='capa2.weight:2,4']")).to_be_focused()
+    page.keyboard.press("Escape")
+    expect(page.locator(".block-main[data-id=capa2]")).to_be_focused()
+    expect(page.locator(".block-main[data-id=capa2]")).to_have_attribute("aria-pressed", "true")
+
+    # A neuron opens its row in the matrix, and the view is there on the way back.
+    page.keyboard.press("Enter")
+    expect(page.locator("[data-cell='capa2.weight:0,0']")).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(page.locator("svg.net .node")).to_have_count(16)
+    page.keyboard.press("Enter")
+    expect(page.get_by_role("tab", name="Matrix")).to_have_attribute("aria-selected", "true")
+    expect(page.locator(".matrix tr[data-focus=true] th").first).to_have_text("1")
+    page.get_by_role("tab", name="Structure").click()
+    expect(page.locator(".crumbs [aria-current]")).to_have_text("Rows 1–8, columns 1–8")
+
+    # A change of weight shows at every level.
+    page.get_by_role("tab", name="Matrix").click()
+    cell = page.locator(".matrix table").first.locator("tbody tr").nth(1).locator("td").nth(2)
+    cell.dblclick()
+    cell.locator("input").fill("5")
+    cell.locator("input").press("Enter")
+    page.get_by_role("tab", name="Structure").click()
+    expect(page.locator("svg.net line.mod")).to_have_count(1)
+    page.locator(".crumbs").get_by_role("button", name="Model").click()
+    expect(page.locator(".block").nth(1).locator(".badge")).to_have_text("1 weight changed")
+    expect(page.locator(".block .badge")).to_have_count(1)
+    shot("wide-changed")
+    page.locator(".block").nth(1).get_by_role("button", name="Open Layer 2").click()
+    expect(page.locator(".cells [data-mod=true]")).to_have_count(1)
+    expect(page.locator("[data-cell='capa2.weight:0,0']")).to_have_text("1")
+    shot("wide-changed-map")
+
+    # Changing language keeps the level.
+    page.locator(".top .language").select_option("ca")
+    expect(page.locator(".crumbs [aria-current]")).to_have_text("Capa 2")
+    expect(page.locator(".heat h3").first).to_contain_text("Pesos")
+    expect(page.locator(".cells [data-mod=true]")).to_have_count(1)
+    shot("wide-catalan")
+    page.locator(".siblings [data-side='1']").click()
+    expect(page.locator(".crumbs [aria-current]")).to_have_text("Capa 3")
+    page.locator(".top .language").select_option("en")
+
+    # A layer picked in the sidebar is shown in its place.
+    sidebar()
+    page.locator(".tree button[title]").first.wait_for()
+    page.locator(".side nav").first.get_by_role("button", name="Output").first.click()
+    expect(page.locator(".block-main[data-id=capa4]")).to_have_attribute("aria-pressed", "true")
+
+    # The sample transformer.
+    model("transformer")
+    sidebar()
+    tree = page.locator(".side nav").first
+    expect(tree.locator("button[aria-expanded]")).to_have_count(1)
+    expect(tree.locator("button[aria-expanded=false]")).to_have_count(1)
+    expect(page.locator(".block-main")).to_have_count(3)
+    expect(page.get_by_text("The names do not say how these parts are connected.")).to_be_visible()
+    expect(page.locator(".flow-arrow")).to_have_count(0)
+    expect(page.locator(".block .times")).to_have_text("×12")
+    shot("transformer-top")
+    tree.get_by_role("button", name="layers 0 – layers 11 ×12").click()
+    tree.get_by_role("button", name="layers 4", exact=True).click()
+    tree.get_by_role("button", name="mlp", exact=True).click()
+    shot("transformer-sidebar")
+    tree.get_by_role("button", name="down", exact=True).click()
+    expect(page.locator(".block-main[data-id='layers.4.mlp.down']")).to_have_attribute("aria-pressed", "true")
+    expect(page.locator(".crumbs [aria-current]")).to_have_text("mlp")
+    if page.locator(".side-toggle").is_visible():
+        page.locator(".side-toggle").click()
+    page.locator(".crumbs").get_by_role("button", name="Model").click()
+    expect(page.locator(".block .badge")).to_have_count(0)
+    sidebar()
+    page.locator(".versions button").first.click()  # The newest, with a change.
+    if page.locator(".side-toggle").is_visible():
+        page.locator(".side-toggle").click()
+    expect(page.locator(".block .badge")).to_have_text("1 weight changed")
+    page.locator(".block-main").nth(1).dblclick()
+    expect(page.locator(".block-main")).to_have_count(12)
+    expect(page.locator(".block .badge")).to_have_count(1)
+    shot("transformer-repeat")
+    page.locator(".block-main[data-id='layers.4']").focus()
+    page.keyboard.press("Enter")
+    expect(page.locator(".block-main[data-id='layers.4.attn']")).to_be_focused()
+    expect(page.locator(".block-main").first).to_contain_text("+ input")
+    expect(page.locator(".siblings .btn")).to_have_count(2)
+    shot("transformer-block")
+    page.locator(".block-main[data-id='layers.4.mlp']").focus()
+    page.keyboard.press("Enter")
+    page.locator(".block-main[data-id='layers.4.mlp.down']").focus()
+    page.keyboard.press("Enter")
+    expect(page.locator(".cells [data-mod=true]")).to_have_count(1)
+    expect(page.locator(".crumbs li")).to_have_count(5)
+    shot("transformer-map")
+    page.locator(".cells [data-mod=true]").dblclick()
+    expect(page.locator("svg.net line.mod")).to_have_count(1)
+    expect(page.locator("svg.net .node")).to_have_count(32 + 8)
+    shot("transformer-zone")
+    # A zone larger than a view is walked in pieces.
+    for _ in range(3):
+        page.keyboard.press("Escape")
+    page.locator(".crumbs").get_by_role("button", name="Model").click()
+    page.locator(".block-main[data-id=head]").focus()
+    page.keyboard.press("Enter")
+    expect(page.locator("[data-cell='head.weight:0,0']")).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(page.locator(".crumbs [aria-current]")).to_have_text("Rows 1–32, columns 1–8")
+    page.get_by_role("button", name="Next rows").click()
+    expect(page.locator(".crumbs [aria-current]")).to_have_text("Rows 33–64, columns 1–8")
+    page.get_by_role("button", name="Next rows").click()
+    page.get_by_role("button", name="Next rows").click()
+    expect(page.locator(".crumbs [aria-current]")).to_have_text("Rows 97–128, columns 1–8")
+    assert page.get_by_role("button", name="Previous columns").get_attribute("aria-disabled") == "true"
+    page.keyboard.press("Escape")
+    expect(page.locator("[data-cell='head.weight:1,0']")).to_be_focused()
+
+
+def start(page, expect, name):
+    page.goto(BASE)
+    expect(page.locator("svg.net")).to_be_visible()
+    page.locator(".model select").select_option(name)
+    page.get_by_role("tab", name="Structure").click()
+    expect(page.locator(".block-main").first).to_be_visible()
+
+
+def open_block(page, key):
+    page.locator(f".block-main[data-id='{key}']").focus()
+    page.keyboard.press("Enter")
+
+
+def focus_while_loading(page, expect):
+    held = []
+    page.route("**/params/*/map", lambda r: held.append(r))
+    start(page, expect, "wide")
+    name, card = page.locator(".crumbs [aria-current]"), page.locator(".block-main[data-id=capa2]")
+    cell = page.locator("[data-cell='capa2.weight:0,0']")
+
+    def answer(how):
+        while len(held) < 2:
+            page.wait_for_timeout(50)
+        for r in held:
+            r.continue_() if how == "continue" else r.abort()
+        held.clear()
+
+    open_block(page, "capa2")
+    expect(name).to_have_text("Layer 2")
+    expect(name).to_be_focused()
+    page.keyboard.press("Escape")  # Works while loading.
+    expect(card).to_be_focused()
+    answer("continue")  # What the level left behind asked for.
+    page.wait_for_timeout(200)
+    expect(card).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(name).to_be_focused()
+    answer("continue")
+    expect(cell).to_be_focused()
+    page.keyboard.press("Escape")
+    # Focus that has moved elsewhere is not taken back.
+    page.keyboard.press("Enter")
+    expect(name).to_be_focused()
+    tab = page.get_by_role("tab", name="Structure")
+    tab.focus()
+    answer("continue")
+    expect(cell).to_be_visible()
+    page.wait_for_timeout(200)
+    expect(tab).to_be_focused()
+    page.locator(".crumbs").get_by_role("button", name="Model").click()
+    expect(card).to_be_focused()
+    # A request that fails leaves the focus where it was.
+    page.keyboard.press("Enter")
+    expect(name).to_be_focused()
+    answer("abort")
+    expect(page.locator(".blocks .error").first).to_be_visible()
+    expect(name).to_be_focused()
+    page.keyboard.press("Escape")
+    expect(card).to_be_focused()
+
+
+SINGLE = r"(?<![\d.,])(\d[\d.,]*)–\1(?![\d.,]*\d)"
+
+
+def no_single_ranges(page):
+    text = page.evaluate("""() => [document.body.innerText,
+        ...[...document.querySelectorAll('[aria-label], [title], title')].map(e => `${e.getAttribute('aria-label')} ${e.getAttribute('title')} ${e.tagName === 'title' ? e.textContent : ''}`)].join('\\n')""")
+    found = re.search(SINGLE, text)
+    assert not found, text[max(0, found.start() - 40):found.end() + 20]
+
+
+def ranges(page, expect):
+    start(page, expect, "wide")
+    name = page.locator(".crumbs [aria-current]")
+    open_block(page, "capa4")  # 256 → 1.
+    cell = page.locator("[data-cell='capa4.weight:0,0']")
+    expect(cell).to_be_focused()
+    expect(cell).to_have_attribute("aria-label", re.compile(r"^Row 1, columns 1–8: "))
+    no_single_ranges(page)
+    page.keyboard.press("Enter")
+    expect(name).to_have_text("Row 1, columns 1–8")
+    expect(page.locator(".window [role=status]")).to_have_text("Row 1, columns 1–8 of 1 × 256")
+    expect(page.locator("svg.net .node")).to_have_count(9)
+    no_single_ranges(page)
+    page.get_by_role("tab", name="Matrix").click()
+    expect(page.locator(".window span").first).to_have_text("Row 1 of 1, columns 1–32 of 256")
+    expect(page.locator(".matrix table")).to_have_count(2)
+    no_single_ranges(page)
+    page.get_by_role("tab", name="Structure").click()
+    page.locator(".top .language").select_option("ca")
+    expect(name).to_have_text("Fila 1, columnes 1–8")
+    page.locator(".crumbs").get_by_role("button", name="Model").click()
+    open_block(page, "capa1")  # 2 → 256.
+    expect(page.locator("[data-cell='capa1.weight:0,0']")).to_have_attribute("aria-label", re.compile(r"^Files 1–8, columna 1: "))
+    page.keyboard.press("Enter")
+    expect(name).to_have_text("Files 1–8, columna 1")
+    no_single_ranges(page)
+    page.locator(".top .language").select_option("en")
+    expect(name).to_have_text("Rows 1–8, column 1")
+
+
+# The colours as the browser paints them, and their contrast.
+CONTRAST = """([background, ink]) => {
+  const c = document.createElement('canvas').getContext('2d', { willReadFrequently: true })
+  const lum = colour => {
+    c.fillStyle = colour; c.fillRect(0, 0, 1, 1)
+    const [r, g, b] = [...c.getImageData(0, 0, 1, 1).data].map(v => v / 255).map(v => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+  }
+  const [a, b] = [lum(background), lum(ink)].sort((x, y) => y - x)
+  return (a + 0.05) / (b + 0.05)
+}"""
+
+
+def contrast(page, expect):
+    cap = int(re.search(r"const STRONGEST = (\d+)", (ROOT / "frontend/src/Heatmap.tsx").read_text()).group(1))
+    start(page, expect, "wide")
+    open_block(page, "capa2")
+    expect(page.locator(".cells [role=gridcell]")).to_have_count(32 * 32 + 32)
+    seen = page.evaluate(f"""() => {{ const ratio = {CONTRAST}
+        return [...document.querySelectorAll('.cells button')].filter(b => b.textContent === '−')
+            .map(b => ratio([getComputedStyle(b).backgroundColor, getComputedStyle(b).color])) }}""")
+    assert seen and min(seen) >= 4.5, min(seen)
+    whole = page.evaluate(f"""cap => {{ const ratio = {CONTRAST}
+        const probe = document.querySelector('.blocks').appendChild(document.createElement('i'))
+        probe.style.color = 'var(--ink)'
+        const out = []
+        for (const colour of ['--c0', '--c1']) for (let p = 0; p <= cap; p++) {{
+            probe.style.background = `color-mix(in oklab, var(${{colour}}) ${{p}}%, var(--surface))`
+            out.push(ratio([getComputedStyle(probe).backgroundColor, getComputedStyle(probe).color]))
+        }}
+        probe.remove()
+        return out }}""", cap)
+    assert min(whole) >= 4.5 and max(whole) > 15, (min(whole), max(whole))
+    print(f"Lowest contrast of the dark ink up to {cap}%: {min(whole):.2f}")
+
+
+def unknown_flow(page, expect):
+    def unknown(route):
+        answer = route.fetch()
+        info = answer.json()
+        assert info["structure"]["flow"] == "series"
+        info["structure"]["flow"] = "unknown"
+        route.fulfill(response=answer, json=info)
+
+    page.route("**/api/models/wide", unknown)
+    start(page, expect, "wide")
+    expect(page.locator(".block-main")).to_have_count(4)
+    expect(page.locator(".flow-arrow")).to_have_count(0)
+    expect(page.get_by_text("The names do not say how these parts are connected.")).to_be_visible()
+
+
+def sidebar_reveals(page, expect):
+    start(page, expect, "transformer")
+    tree = page.locator(".side nav").first
+    group = lambda label: tree.locator("button[aria-expanded]").filter(has_text=re.compile(rf"^{label}"))
+    marked = tree.locator("[aria-current]")
+    expect(tree.locator("button[aria-expanded=true]")).to_have_count(0)
+    repeat = page.locator(".block[data-kind=repeat] .block-main")
+    repeat.click()
+    expect(marked).to_have_text(re.compile("^layers 0 – layers 11"))
+    repeat.dblclick()
+    open_block(page, "layers.4")
+    expect(group("layers 0 –")).to_have_attribute("aria-expanded", "true")
+    expect(marked).to_have_count(1)
+    open_block(page, "layers.4.mlp")
+    expect(group("layers 4")).to_have_attribute("aria-expanded", "true")
+    open_block(page, "layers.4.mlp.down")
+    expect(group("mlp")).to_have_attribute("aria-expanded", "true")
+    expect(marked).to_have_count(1)
+    expect(marked).to_contain_text("down")
+
+
+def edit_evaluate_save(page, expect):
+    """The main path with the example: a weight by hand, its effect, a new version, and undoing a draft."""
+    page.goto(BASE)
+    expect(page.locator("svg.net")).to_be_visible()
+    page.locator(".model select").select_option("mlp-2d")
+    page.get_by_role("tab", name="Matrix").click()
+    cell = page.locator(".matrix table").first.locator("tbody tr").first.locator("td").first
+
+    def edit(value):
+        cell.dblclick()
+        cell.locator("input").fill(value)
+        cell.locator("input").press("Enter")
+
+    edit("1.5")
+    expect(cell).to_contain_text("1.5")
+    bar = page.locator("footer.bar")
+    bar.get_by_role("button", name=re.compile("^Evaluate 1 change")).click()
+    expect(bar).to_contain_text(re.compile(r"Patch evaluated: \d+ correct out of 200\."))
+    expect(page.locator(".evaluation h2")).to_have_text("Evaluation of the patch")
+    bar.get_by_label("Version name").fill("Checked")
+    bar.get_by_role("button", name=re.compile("^Save the version")).click()
+    expect(bar).to_contain_text("Checked saved. Correct: ")
+    expect(page.locator(".versions [aria-current] .vname")).to_have_text("Checked")
+    # The original keeps its weight.
+    toggle = page.locator(".side-toggle")
+    if toggle.is_visible():
+        toggle.click()
+    page.locator(".versions button").last.click()
+    expect(cell).not_to_contain_text("1.5")
+    # Discarding a draft can be undone.
+    edit("2")
+    bar.get_by_role("button", name="Discard").click()
+    expect(bar).to_contain_text("Patch discarded.")
+    bar.get_by_role("button", name="Undo").click()
+    expect(bar).to_contain_text("1 of 1 change ticked, on Original")
+    bar.get_by_role("button", name="Discard").click()
+
+
+if __name__ == "__main__":
+    if sys.argv[1] == "--data":
+        make_data(Path(sys.argv[2]))
+    else:
+        BASE = sys.argv[1].rstrip("/")
+        checks(BASE)
