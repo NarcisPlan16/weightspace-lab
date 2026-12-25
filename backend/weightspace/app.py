@@ -26,6 +26,7 @@ from .i18n import Localize, speak, tr
 from .i18n import lang as current
 from .jobs import Job, Jobs
 from .llm import LLM, MAX_CHANGES, MAX_PARAMS, architecture_task, clean, is_local, load_providers
+from .maps import summarise
 from .rounds import Run, brief, check_new, combine, measured
 from .store import ORIGINAL, Problem, Workspace, apply, check_changes, save_model
 from .training import Recipe, verdict
@@ -223,6 +224,15 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
         row, col = max(0, min(row, t.shape[0] - 1)), max(0, min(col, t.shape[1] - 1))
         return {"shape": list(t.shape), "row": row, "col": col, "window": WINDOW,
                 "max": float(t.abs().max()), "values": t[row:row + WINDOW, col:col + WINDOW].tolist()}
+
+    @app.get("/api/models/{name}/versions/{vid}/params/{param}/map")
+    def param_map(name: str, vid: str, param: str, rows: int = 32, cols: int = 32):
+        state = space(name).state(vid)
+        if param not in state:
+            raise Problem(f"There is no parameter “{param}”.", f"No existeix cap paràmetre «{param}».", 404)
+        if not (1 <= rows <= 64 and 1 <= cols <= 64):
+            raise Problem("A map has between 1 and 64 rows and columns.", "Un mapa té entre 1 i 64 files i columnes.", 422)
+        return summarise(state[param], rows, cols)
 
     @app.get("/api/models/{name}/versions/{vid}/export")
     def export(name: str, vid: str, lang: Literal["en", "ca"] | None = None):
