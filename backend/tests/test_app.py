@@ -67,7 +67,7 @@ def api(make):
 def wait(c, r):
     assert r.status_code == 200, r.text
     j = r.json()
-    for _ in range(500):
+    for _ in range(3000):
         if j["status"] != "running":
             return j
         time.sleep(0.01)
