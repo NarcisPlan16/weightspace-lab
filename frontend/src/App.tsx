@@ -3,7 +3,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent }
 import { call, run, type Layer, type Model, type AutoRound, type Result, type Run, type Version } from './api'
 import Evaluation from './Evaluation'
 import Matrix from './Matrix'
-import Patch, { Provenance } from './Patch'
+import Patch from './Patch'
+import { Provenance } from './Provenance'
 import Structure, { changedIn } from './Structure'
 import { addRound, addRun, differing, editByHand, EMPTY, key, makeRound, mergeProposal, plural, readDrafts, recover, signature, writeDrafts, type Draft } from './model'
 
