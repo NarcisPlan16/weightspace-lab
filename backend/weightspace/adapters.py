@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Generator
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Protocol, runtime_checkable
 
 import numpy as np
 import torch
@@ -14,32 +14,58 @@ from .architecture import CEILING, Layers, describe, params
 from .blocks import outline
 from .i18n import speak, tr
 from .problem import Problem
-from .training import BROKEN, Recipe, fit, initial
+from .training import BROKEN, Recipe, fit, initial, tied, verdict
 
 State = dict[str, torch.Tensor]
 Steps = Generator[float, None, dict[str, Any]]
 
 
 class Adapter(Protocol):
+    """What the core uses of any family. An adapter is built from the dictionary saved in the model's file."""
+
     family: str
     state: State
-    layers: Layers
     origin: dict[str, Any] | None
+    max_llm_params: int  # Above this the weights are not sent to an LLM.
 
     def structure(self) -> dict[str, Any]:
         """The layers in a flat list, and in `tree` the same ones nested in blocks (see `blocks.py`)."""
-    def with_network(self, layers: Layers, state: State, note: str, origin: dict[str, Any] | None) -> dict[str, Any]:
-        """The file of a new model with another network and the same data."""
+    def view(self) -> dict[str, Any]:
+        """Fixed data that the family's evaluation panel needs. It is added to the model's description."""
     def evaluate(self, state: State, split: str) -> Steps:
         """Yields progress (0 to 1) and returns the result."""
     def metrics(self) -> list[dict[str, Any]]:
         """Validation metrics that can be criteria. `better` is "max" or "min"; the first is the default main one."""
     def score(self, metric: str, base: dict[str, Any], result: dict[str, Any]) -> float: ...
+    def brief(self, result: dict[str, Any]) -> dict[str, Any]:
+        """The figures of a result that are kept in the proposal log and in a model's origin."""
     def llm_context(self, state: State, result: dict[str, Any]) -> str: ...
     def llm_effect(self, base: dict[str, Any], result: dict[str, Any]) -> str:
         """What a patch fixed and broke, in detail. Text for the LLM is in English."""
     def llm_line(self, base: dict[str, Any], result: dict[str, Any]) -> str:
         """The same in one line."""
+    def export(self, state: State, note: str, origin: dict[str, Any] | None) -> dict[str, Any]:
+        """The file of this model with other weights. The family decides whether it carries the data."""
+
+
+@runtime_checkable
+class Trainable(Adapter, Protocol):
+    """A family that also takes architecture proposals."""
+
+    layers: Layers
+
+    def with_network(self, layers: Layers, state: State, note: str, origin: dict[str, Any] | None) -> dict[str, Any]:
+        """The file of a new model with another network and the same data."""
+    def train(self, layers: Layers, recipe: Recipe) -> Steps: ...
+    def arch_metrics(self) -> list[dict[str, Any]]: ...
+    def arch_context(self) -> str: ...
+    def arch_line(self, t: dict[str, Any], known: bool = True) -> str: ...
+    def arch_effect(self, t: dict[str, Any], ref: dict[str, Any] | None = None, known: bool = True) -> str: ...
+    def test_of(self, t: dict[str, Any]) -> dict[str, Any]: ...
+    def verdict(self, new: dict[str, Any], ref: dict[str, Any]) -> dict[str, Any]:
+        """Whether a trained network is better, worse or tied with another."""
+    def tied(self, a: dict[str, Any], b: dict[str, Any], metric: str) -> bool:
+        """Whether two trained networks differ on the main metric by no more than chance."""
 
 
 FORMAT = "weightspace-mlp-2d-1"
@@ -51,6 +77,7 @@ NOT_FINITE = ("With these weights some activation gives non-finite values and th
 
 class MLP2D:
     family = "mlp-2d"
+    max_llm_params = 4000
 
     def __init__(self, blob: dict[str, Any]):
         if blob.get("format") not in (FORMAT, FORMAT_2):
@@ -71,6 +98,10 @@ class MLP2D:
     @classmethod
     def load(cls, path: Path) -> MLP2D:
         return cls(torch.load(path, map_location="cpu", weights_only=True))
+
+    def export(self, state: State, note: str, origin: dict[str, Any] | None) -> dict[str, Any]:
+        """With the data, so the file opens on its own."""
+        return self.with_network(self.layers, state, note, origin)
 
     def with_network(self, layers: Layers, state: State, note: str, origin: dict[str, Any] | None) -> dict[str, Any]:
         """The file of a new model with another network and the same data."""
@@ -155,12 +186,22 @@ class MLP2D:
             "note": self.note,
         }
 
-    def points(self) -> dict[str, Any]:
-        return {
+    def view(self) -> dict[str, Any]:
+        points = {
             split: {"x": [[round(v, 4) for v in p] for p in self.data[split][0].tolist()],
                     "y": self.data[split][1].int().tolist()}
             for split in ("val", "test")
         }
+        return {"points": points, "bounds": self.bounds}
+
+    def brief(self, result: dict[str, Any]) -> dict[str, Any]:
+        return {k: result[k] for k in ("correct", "total", "loss")}
+
+    def verdict(self, new: dict[str, Any], ref: dict[str, Any]) -> dict[str, Any]:
+        return verdict(new, ref, self.data["val"][1].tolist())
+
+    def tied(self, a: dict[str, Any], b: dict[str, Any], metric: str) -> bool:
+        return tied(a, b, metric, self.data["val"][1].tolist())
 
     @torch.no_grad()
     def evaluate(self, state: State, split: str) -> Steps:
@@ -302,6 +343,17 @@ class MLP2D:
         right = [i for i, p in enumerate(result["pred"]) if p == int(y[i])]
         lines += [f"({x[i][0]:.3f}, {x[i][1]:.3f}, {int(y[i])})" for i in right[:40]]
         return "\n".join(lines)
+
+
+FAMILIES: dict[str, type] = {FORMAT: MLP2D, FORMAT_2: MLP2D}  # The `format` of a file says which class opens it.
+
+
+def load_model(path: Path) -> Adapter:
+    blob = torch.load(path, map_location="cpu", weights_only=True)
+    kind = blob.get("format") if isinstance(blob, dict) else None
+    if not isinstance(kind, str) or kind not in FAMILIES:
+        raise ValueError("The file is not a model of a known family.")
+    return FAMILIES[kind](blob)
 
 
 def moons(n: int, noise: float, rng: np.random.Generator) -> tuple[torch.Tensor, torch.Tensor]:

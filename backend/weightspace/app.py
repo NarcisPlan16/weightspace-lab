@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
 from . import __version__
-from .adapters import train_example
+from .adapters import Trainable, train_example
 from .arch_rounds import ArchRun, accept, arch_brief, arch_measured
 from .architecture import CEILING, Size, check, params, signature
 from .i18n import Localize, speak, tr
@@ -28,16 +28,12 @@ from .jobs import Job, Jobs
 from .llm import LLM, MAX_CHANGES, MAX_PARAMS, architecture_task, clean, is_local, load_providers
 from .rounds import Run, brief, check_new, combine, measured
 from .store import ORIGINAL, Problem, Workspace, apply, check_changes, save_model
-from .training import Recipe, verdict
+from .training import Recipe
 
 ROOT = Path(__file__).resolve().parents[2]
 WINDOW = 32
 FREE = Size(layers=None, units=None, params=CEILING)
 MAX_REPLY = 200_000  # Characters of the literal reply that are kept.
-
-
-def brief_of(result: dict[str, Any]) -> dict[str, Any]:
-    return {k: result[k] for k in ("total", "correct", "loss")}
 
 
 class Change(BaseModel):
@@ -181,9 +177,15 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
             except Problem:
                 raise
             except Exception:
-                raise Problem(f"“{path.name}” could not be read. It must be a WeightSpace Lab 2D MLP.",
-                              f"No s'ha pogut llegir «{path.name}». Ha de ser un MLP 2D de WeightSpace Lab.", 422)
+                raise Problem(f"“{path.name}” could not be read. It must be a model saved by WeightSpace Lab.",
+                              f"No s'ha pogut llegir «{path.name}». Ha de ser un model desat per WeightSpace Lab.", 422)
         return spaces[name]
+
+    def trainable(w: Workspace) -> Trainable:
+        if not isinstance(w.adapter, Trainable):
+            raise Problem("This family of models does not support architecture proposals.",
+                          "Aquesta família de models no admet propostes d'arquitectura.", 422)
+        return w.adapter
 
     @app.get("/api/version")
     def version():
@@ -203,10 +205,12 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
     @app.get("/api/models/{name}")
     def model(name: str):
         w = space(name)
-        return {"name": name, "sha256": w.sha, "structure": w.adapter.structure(),
-                "layers": w.adapter.layers, "origin": w.adapter.origin,
-                "arch_metrics": w.adapter.arch_metrics(), "points": w.adapter.points(), "bounds": w.adapter.bounds,
-                "metrics": w.adapter.metrics(), "versions": [shown(v) for v in w.versions.values()]}
+        a = w.adapter
+        arch = a if isinstance(a, Trainable) else None
+        return {"name": name, "sha256": w.sha, "family": a.family, "trainable": arch is not None, "structure": a.structure(),
+                "layers": arch.layers if arch else [], "origin": a.origin,
+                "arch_metrics": arch.arch_metrics() if arch else [], **a.view(),
+                "metrics": a.metrics(), "versions": [shown(v) for v in w.versions.values()]}
 
     def shown(v: dict[str, Any]) -> dict[str, Any]:
         # The original is not a saved file: its name follows the language.
@@ -251,7 +255,7 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
                 except StopIteration as end:
                     result = end.value
                     break
-            add_result(body.proposal, name, measured(changes, result))
+            add_result(body.proposal, name, measured(changes, w.adapter.brief(result)))
             eid = evaluations.put({"model": name, "base": body.base, "changes": changes, "val": result})
             return {"evaluation": eid, "val": result}
 
@@ -290,12 +294,13 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
     def show_net(tid: str, ref: dict[str, Any] | None = None) -> dict[str, Any]:
         t = nets[tid]
         out = {k: t[k] for k in ("layers", "params", "runs", "low", "high", "median", "val", "recipe")}
-        y = space(t["model"]).adapter.points()["val"]["y"]
-        return {"id": tid, **out, "loss": t["val"]["loss"], "verdict": verdict(t, ref, y) if ref else None}
+        adapter = trainable(space(t["model"]))
+        return {"id": tid, **out, "loss": t["val"]["loss"], "verdict": adapter.verdict(t, ref) if ref else None}
 
     @app.post("/api/models/{name}/train")
     def train(name: str, body: TrainIn):
         w = space(name)
+        adapter = trainable(w)
         layers = check(body.layers, body.size)
         if body.reference:
             net(body.reference, name, body.recipe)
@@ -305,7 +310,7 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
             tid = next((k for k, t in list(nets.items()) if t["model"] == name and t["recipe"] == recipe
                         and signature(t["layers"]) == sig), None)
             if not tid:
-                steps = w.adapter.train(layers, body.recipe)
+                steps = adapter.train(layers, body.recipe)
                 while True:
                     try:
                         job.tick(next(steps))
@@ -313,7 +318,7 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
                         result = end.value
                         break
                 tid = nets.put({"model": name, "recipe": recipe, **result, "layers": layers})
-            add_result(body.proposal, name, arch_measured(nets[tid], recipe))
+            add_result(body.proposal, name, arch_measured(nets[tid], adapter.brief(nets[tid]["val"]), recipe))
             return show_net(tid, net(body.reference, name) if body.reference else None)
 
         return jobs.start(work).view()
@@ -321,19 +326,24 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
     @app.post("/api/models/{name}/architectures")
     def save_architecture(name: str, body: ArchSaveIn):
         w = space(name)
+        adapter = trainable(w)
         t, ref = net(body.trained, name), net(body.reference, name)
         if t["recipe"] != ref["recipe"]:
             raise Problem("The proposal and the reference were trained with different configurations.",
                           "La proposta i la referència s'han entrenat amb configuracions diferents.", 409)
+        def figures(result: dict[str, Any]) -> dict[str, Any]:
+            kept = adapter.brief(result)  # A model's origin keeps them in the order of the result.
+            return {**{k: kept[k] for k in result if k in kept}, **kept}
+
         side = lambda x: {**{k: x[k] for k in ("layers", "params", "runs", "low", "high", "median")},
-                          "val": brief_of(x["val"]), "test": brief_of(w.adapter.test_of(x))}
+                          "val": figures(x["val"]), "test": figures(adapter.test_of(x))}
         origin = {"model": name, "model_sha256": w.sha, "version": body.version, "version_name": w.version(body.version)["name"],
                   "objective": body.objective, "base": body.base.model_dump() if body.base else None, "recipe": t["recipe"],
-                  **side(t), "reference": side(ref), "verdict": verdict(t, ref, w.adapter.points()["val"]["y"]),
+                  **side(t), "reference": side(ref), "verdict": adapter.verdict(t, ref),
                   "proposals": cited(name, body.proposals), "app_version": __version__, "created": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
         note = tr(f"Architecture trained from scratch starting from “{name}”. The median seed of {len(t['runs'])} is shown.",
                   f"Arquitectura entrenada des de zero a partir de «{name}». Es mostra la llavor mediana de {len(t['runs'])}.")
-        blob = w.adapter.with_network(t["layers"], t["state"], note, origin)
+        blob = adapter.with_network(t["layers"], t["state"], note, origin)
         with saving:
             made = save_model(models, data / "versions", body.name, blob)
             # A deleted model with the same name may still be in memory.
@@ -350,9 +360,10 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
         w, p = space(name), llm.get(body.provider)
         if body.mode == "architecture":
             return preview_architecture(w, p, name, body)
-        if w.adapter.structure()["params"] > MAX_PARAMS:
-            raise Problem(f"The model has too many weights to send them all (maximum {MAX_PARAMS}).",
-                          f"El model té massa pesos per enviar-los tots (màxim {MAX_PARAMS}).", 422)
+        most = w.adapter.max_llm_params
+        if w.adapter.structure()["params"] > most:
+            raise Problem(f"The model has too many weights to send them all (maximum {most}).",
+                          f"El model té massa pesos per enviar-los tots (màxim {most}).", 422)
         goal = body.goal.strip()
         if not goal and not body.auto:
             raise Problem("Write what you want the LLM to try.", "Escriu què vols que intenti l'LLM.", 422)
@@ -389,6 +400,7 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
         return {**view, "id": previews.put(pre), "request": request}
 
     def preview_architecture(w: Workspace, p: dict[str, Any], name: str, body: PreviewIn):
+        trainable(w)
         a = body.arch
         if not a:
             raise Problem("The architecture data is missing.", "Falten les dades de l'arquitectura.", 422)

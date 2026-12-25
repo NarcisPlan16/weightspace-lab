@@ -10,10 +10,9 @@ from .llm import Reply, Task, architecture_task
 from .problem import Problem
 from .rounds import HISTORY, Late, Run
 from .store import Workspace
-from .training import sign_test, verdict
+from .training import tied  # noqa: F401  Also imported from here.
 
 Trained = dict[str, Any]
-SIZES = ("params", "params_cut", "ops_cut")  # Exact measures: they do not depend on the seeds.
 
 
 def arch_brief(w: Workspace, objective: str, reference: Trained, goal: str, *, base_known: bool = True,
@@ -55,23 +54,6 @@ def _arch_brief(w, objective, reference, goal, base_known, best, last, history, 
     return "\n\n".join(parts)
 
 
-def tied(a: Trained, b: Trained, metric: str, y: list[int]) -> bool:
-    """Whether the difference may be chance: the verdict on hits and, if the main metric looks at something else, that too.
-    Size has no randomness: when it is the main metric, it rules."""
-    if metric in SIZES:
-        return False
-    if verdict(a, b, y)["kind"] != "tie":
-        return False
-    if metric == "loss":
-        x, z = ([r["loss"] for r in t["runs"]] for t in (a, b))
-        return min(x) <= max(z) and min(z) <= max(x)
-    if metric.startswith("recall"):
-        side = int(metric[-1])
-        pairs = [(p == t, q == t) for p, q, t in zip(a["val"]["pred"], b["val"]["pred"], y) if t == side]
-        return sign_test(pairs.count((True, False)), pairs.count((False, True))) >= 0.05
-    return True
-
-
 def simplest(nets: list[Trained], value: Callable[[Trained], float], tie: Callable[[Trained, Trained], bool]) -> Trained:
     """The smallest of those tied with the best value. Always compared with that one: otherwise, tie after tie,
     a clearly worse network would end up chosen."""
@@ -79,10 +61,10 @@ def simplest(nets: list[Trained], value: Callable[[Trained], float], tie: Callab
     return min((t for t in nets if t is top or tie(t, top)), key=lambda t: (t["params"], len(t["layers"]), -value(t)))
 
 
-def arch_measured(t: Trained, recipe: dict[str, Any]) -> dict[str, Any]:
+def arch_measured(t: Trained, figures: dict[str, Any], recipe: dict[str, Any]) -> dict[str, Any]:
     """What the proposal log keeps of a trained architecture."""
     return {"layers": [{"units": x["units"], "activation": x["activation"]} for x in t["layers"]],
-            **{k: t[k] for k in ("params", "low", "high")}, **{k: t["val"][k] for k in ("correct", "total", "loss")}, "recipe": recipe}
+            **{k: t[k] for k in ("params", "low", "high")}, **figures, "recipe": recipe}
 
 
 def accept(layers: Layers, size: Size, start: Layers, max_edits: int | None, tried: list[Layers]) -> tuple[Layers, int]:
@@ -147,7 +129,7 @@ class ArchRun(Run):
         return shown["id"], {"trained": {**shown, "edits": e["edits"]}}
 
     def result(self, e: dict[str, Any]) -> dict[str, Any]:
-        return arch_measured(e, self.spec["recipe"].model_dump())
+        return arch_measured(e, self.w.adapter.brief(e["val"]), self.spec["recipe"].model_dump())
 
     def measure(self, metric: str, e: dict[str, Any]) -> float:
         cut = lambda size: 100 * (1 - size(e) / size(self.ref))
@@ -173,7 +155,6 @@ class ArchRun(Run):
                          for c, s in zip(self.criteria, self.scores(e)))
 
     def choose(self, e: dict[str, Any]) -> dict[str, Any]:
-        y = self.w.adapter.points()["val"]["y"]
         nets = [self.ref, *([self.spec["start"]] if self.spec["start"] else []), *self.evals]
 
         def met(t: Trained) -> tuple[int, bool]:
@@ -182,7 +163,7 @@ class ArchRun(Run):
 
         most = max(map(met, nets))
         return simplest([t for t in nets if met(t) == most], lambda t: self.rank(t)[1],
-                        lambda a, b: tied(a, b, self.criteria[0]["id"], y))
+                        lambda a, b: self.w.adapter.tied(a, b, self.criteria[0]["id"]))
 
     def view(self, since: int = 0) -> dict[str, Any]:
         return {**super().view(since), **({} if since else self.spec["shown"])}
