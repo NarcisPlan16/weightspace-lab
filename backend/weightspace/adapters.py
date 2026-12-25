@@ -10,7 +10,9 @@ import torch
 from torch import nn
 
 from .activations import resolve
-from .architecture import Layers
+from .architecture import Layers, params
+from .problem import Problem
+from .training import BROKEN, Recipe, fit, initial
 
 State = dict[str, torch.Tensor]
 Steps = Generator[float, None, dict[str, Any]]
@@ -67,13 +69,58 @@ class MLP2D:
                 "activations": [x["activation"] for x in layers], "state": state, "data": self.data,
                 "note": note, "origin": origin}
 
-    def _forward(self, state: State, x: torch.Tensor) -> torch.Tensor:
+    def _logits(self, state: State, x: torch.Tensor) -> torch.Tensor:
         n = len(self.sizes) - 1
         for i in range(1, n + 1):
             x = x @ state[f"capa{i}.weight"].T + state[f"capa{i}.bias"]
             if i < n:
                 x = self._fns[i - 1](x)
-        return torch.sigmoid(x).squeeze(-1)
+        return x.squeeze(-1)
+
+    def _forward(self, state: State, x: torch.Tensor) -> torch.Tensor:
+        return torch.sigmoid(self._logits(state, x))
+
+    def train(self, layers: Layers, recipe: Recipe) -> Steps:
+        """Entrena una arquitectura des de zero, una vegada per llavor. La validació només mesura."""
+        if "train" not in self.data:
+            raise Problem("Aquest model no porta punts d'entrenament, i no s'hi pot entrenar cap arquitectura.", 422)
+        layers = [{"units": x["units"], "activation": x["activation"]} for x in layers]
+        net = MLP2D(self.with_network(layers, {}, "", None))
+        (x, y), (vx, vy) = self.data["train"], self.data["val"]
+        loss = nn.functional.binary_cross_entropy_with_logits
+        runs, states = [], []
+        for seed in range(recipe.seeds):
+            steps = fit(net._logits, initial(net.sizes, seed), x, y, recipe)
+            while True:
+                try:
+                    done = next(steps)
+                except StopIteration as end:
+                    state, step = end.value
+                    break
+                yield 0.97 * (seed + done) / recipe.seeds
+            with torch.no_grad():
+                out = net._logits(state, vx)
+                run = {"seed": seed, "step": step, "correct": int(((out >= 0) == (vy > 0)).sum()),
+                       "loss": round(float(loss(out.double(), vy.double())), 6),
+                       "train_loss": round(float(loss(net._logits(state, x).double(), y.double())), 6)}
+            if not np.isfinite([run["loss"], run["train_loss"]]).all():
+                raise Problem(BROKEN, 422)
+            runs.append(run)
+            states.append(state)
+        # La xarxa que es mostra és la mediana, no la millor, per no premiar la sort.
+        median = sorted(range(len(runs)), key=lambda i: runs[i]["loss"])[(len(runs) - 1) // 2]
+        steps = net.evaluate(states[median], "val")
+        while True:
+            try:
+                yield 0.97 + 0.03 * next(steps)
+            except StopIteration as end:
+                val = end.value
+                break
+        if not np.isfinite(val["grid"]).all():
+            raise Problem(BROKEN, 422)
+        hits = [r["correct"] for r in runs]
+        return {"layers": layers, "params": params(layers, net.sizes[0], net.sizes[-1]), "runs": runs, "low": min(hits),
+                "high": max(hits), "median": median, "state": states[median], "val": val}
 
     def structure(self) -> dict[str, Any]:
         n = len(self.sizes) - 1
