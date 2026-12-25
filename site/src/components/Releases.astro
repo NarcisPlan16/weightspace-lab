@@ -1,0 +1,54 @@
+---
+// The published releases, asked to GitHub when the page is read: a new one shows up without rebuilding the site.
+interface Props { latest?: boolean }
+const { latest = false } = Astro.props;
+const ca = Astro.currentLocale?.startsWith('ca');
+const t = ca
+  ? { latest: 'Última versió:', download: 'Descarrega el zip', notes: 'Notes de la versió', none: 'Encara no hi ha cap versió publicada.', all: 'Totes les versions a GitHub' }
+  : { latest: 'Latest release:', download: 'Download the zip', notes: 'Release notes', none: 'There is no published release yet.', all: 'All releases on GitHub' };
+---
+
+<div class:list={['releases', { latest }]} data-latest={latest ? '' : undefined} data-texts={JSON.stringify(t)} data-lang={ca ? 'ca' : 'en'} hidden={latest}>
+  {!latest && <p><a href="https://github.com/NarcisPlan16/weightspace-lab/releases">{t.all}</a></p>}
+</div>
+
+<script>
+  type Release = { tag_name: string; html_url: string; published_at: string; prerelease: boolean; assets: { name: string; browser_download_url: string }[] };
+  const el = (tag: string, text = '') => Object.assign(document.createElement(tag), { textContent: text });
+  const link = (text: string, href: string) => Object.assign(document.createElement('a'), { textContent: text, href });
+
+  const boxes = document.querySelectorAll<HTMLElement>('.releases');
+  if (boxes.length)
+    fetch('https://api.github.com/repos/NarcisPlan16/weightspace-lab/releases')
+      .then((r) => (r.ok ? r.json() : Promise.reject()))
+      .then((all: Release[]) => boxes.forEach((box) => {
+        const t = JSON.parse(box.dataset.texts!);
+        const date = (r: Release) => new Date(r.published_at).toLocaleDateString(box.dataset.lang, { dateStyle: 'long' });
+        const zip = (r: Release) => r.assets.find((a) => a.name.endsWith('.zip'));
+        const links = (r: Release) => {
+          const file = zip(r);
+          return [...(file ? [link(t.download, file.browser_download_url), ' · '] : []), link(t.notes, r.html_url)];
+        };
+        if ('latest' in box.dataset) {
+          const r = all.find((x) => !x.prerelease);
+          if (!r) return;
+          const p = el('p');
+          p.append(`${t.latest} `, el('strong', r.tag_name), ` (${date(r)}) · `, ...links(r));
+          box.append(p);
+          box.hidden = false;
+        } else if (!all.length) {
+          box.prepend(el('p', t.none));
+        } else {
+          box.prepend(...all.flatMap((r) => {
+            const p = el('p');
+            p.append(`${date(r)} · `, ...links(r));
+            return [el('h2', r.tag_name), p];
+          }));
+        }
+      }))
+      .catch(() => {}); // Without an answer, the link to GitHub stays.
+</script>
+
+<style>
+  .latest { text-align: center; }
+</style>
