@@ -42,7 +42,7 @@ L'accent blau marca tres coses: l'acció principal, la selecció i tot el que ha
 El símbol són dos claudàtors de matriu amb una cel·la d'accent: el pes que s'edita. El nom va en Public Sans, «WeightSpace» a 700 i «Lab» a 400 en tinta secundària. Geometria i versions a `logo/estil-logo.md`.
 
 - A la capçalera i a la benvinguda: `simbol.svg`, sense rajola. Per sota de 640 px la capçalera només ensenya el símbol.
-- Pestanya del navegador: `favicon.svg`, en blanc sobre una rajola de tinta. Els dos fitxers que fa servir l'app són còpies a `frontend/public/`.
+- Pestanya del navegador: `favicon.svg`, amb els colors del logo sobre una rajola blanca, igual en tema clar i fosc. Els dos fitxers que fa servir l'app són còpies a `frontend/public/`.
 - El blau clar `#93a5da` és la cel·la del logo sobre fosc i la vora en passar el ratolí per les pestanyes. No porta mai text ni estat sobre blanc.
 
 ## Typography

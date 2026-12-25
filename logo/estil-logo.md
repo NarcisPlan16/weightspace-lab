@@ -26,6 +26,6 @@ Public Sans: «WeightSpace» a 700 i «Lab» a 400. Als fitxers horitzontals el 
 | `logo-horitzontal.svg` | Símbol i nom sobre clar |
 | `logo-horitzontal-fosc.svg` | Símbol i nom sobre fosc (README de GitHub en mode fosc) |
 | `simbol-un-color.svg` | Una sola tinta |
-| `favicon.svg` | Pestanya: el símbol en blanc sobre una rajola de tinta |
+| `favicon.svg` | Pestanya: el símbol amb els seus colors sobre una rajola blanca, igual en tema clar i fosc |
 
 `frontend/public/` té còpies de `simbol.svg` i `favicon.svg`: si canvien aquí, cal tornar-les a copiar.
