@@ -13,15 +13,10 @@ from typing import Any
 import torch
 
 from .adapters import MLP2D, Adapter, State
+from .problem import Problem
 
 ORIGINAL = "original"
 MAX_ABS = 100.0
-
-
-class Problem(Exception):
-    def __init__(self, message: str, status: int = 400):
-        super().__init__(message)
-        self.message, self.status = message, status
 
 
 def drain(steps) -> dict[str, Any]:
