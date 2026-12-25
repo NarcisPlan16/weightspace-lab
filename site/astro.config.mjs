@@ -38,6 +38,7 @@ export default defineConfig({
             'docs/weight-explorer',
             'docs/iterate-with-llm',
             'docs/architectures',
+            'docs/releases',
           ],
         },
         { label: 'Code', translations: { ca: 'Codi' }, items: ['docs/internals', 'docs/development'] },
