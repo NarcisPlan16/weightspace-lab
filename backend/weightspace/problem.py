@@ -1,6 +1,13 @@
-class Problem(Exception):
-    """Un error que s'explica a l'usuari tal com és."""
+from .i18n import tr
 
-    def __init__(self, message: str, status: int = 400):
-        super().__init__(message)
-        self.message, self.status = message, status
+
+class Problem(Exception):
+    """An error that is shown to the user as it is, in English or Catalan."""
+
+    def __init__(self, en: str, ca: str, status: int = 400):
+        super().__init__(en)
+        self.en, self.ca, self.status = en, ca, status
+
+    @property
+    def message(self) -> str:
+        return tr(self.en, self.ca)

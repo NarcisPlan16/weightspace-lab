@@ -1,19 +1,19 @@
 ---
 title: WeightSpace Lab
-description: Explora els pesos d'un model, modifica'ls a mà o amb un LLM i mesura què millora i què empitjora.
+description: Explore a model's weights, change them by hand or with an LLM, and measure what gets better and what gets worse.
 template: splash
 hero:
-  tagline: Explora els pesos d'un model, modifica'ls a mà o amb un LLM i mesura què millora i què empitjora.
+  tagline: Explore a model's weights, change them by hand or with an LLM, and measure what gets better and what gets worse.
   image:
     light: ../../assets/simbol.svg
     dark: ../../assets/simbol-rajola.svg
     alt: ''
   actions:
-    - text: Instal·la'l
-      link: '#engegar-lo'
+    - text: Install it
+      link: '#run-it'
       icon: down-arrow
       variant: primary
-    - text: Documentació
+    - text: Documentation
       link: /weightspace-lab/docs/
       variant: secondary
     - text: GitHub
@@ -24,27 +24,27 @@ hero:
 
 import { Steps } from '@astrojs/starlight/components';
 
-Cada edició és una versió reversible i l'original no es toca mai. També pots demanar a l'LLM una altra arquitectura, entrenar-la aquí i comparar-la amb l'actual.
+Every edit is a reversible version and the original is never touched. You can also ask the LLM for another architecture, train it here and compare it with the current one.
 
-Aquesta primera versió treballa amb un MLP de classificació 2D.
+This first release works with a 2D classification MLP. The app and these pages are available in English and Catalan.
 
-## Com funciona
+## How it works
 
 <Steps>
 
-1. **Explora els pesos.** Mira les capes del model, amb dimensions, paràmetres i activació, i obre la matriu de pesos i biaixos de cada capa.
+1. **Explore the weights.** Look at the model's layers, with their dimensions, parameters and activation, and open the weight and bias matrix of each layer.
 
-2. **Proposa un canvi.** Edita un pes a mà o demana una millora a un LLM. Els canvis queden en una millora en esborrany, i els pots desmarcar o treure abans d'avaluar.
+2. **Propose a change.** Edit a weight by hand or ask an LLM for a patch. The changes go into a draft patch, and you can untick or remove them before evaluating.
 
-3. **Avalua.** Revisa els punts arreglats i els espatllats, no només la precisió.
+3. **Evaluate.** Look at the points that were fixed and broken, not only at accuracy.
 
-4. **Desa una versió reversible.** Posa-li nom i desa-la. L'original no es modifica.
+4. **Save a reversible version.** Name it and save it. The original is not modified.
 
 </Steps>
 
-## Engegar-lo
+## Run it
 
-Cal Python 3.11 o posterior, i Node 20.19 o posterior per generar la interfície. A PowerShell:
+You need Python 3.11 or later, and Node 20.19 or later to build the interface. In PowerShell:
 
 ```powershell
 git clone https://github.com/NarcisPlan16/weightspace-lab.git
@@ -59,18 +59,18 @@ cd ..\backend
 python -m uvicorn --factory weightspace.app:create_app --port 8000
 ```
 
-Obre http://localhost:8000. La primera vegada, l'aplicació t'ofereix entrenar l'MLP d'exemple.
+Open http://localhost:8000. The first time, the app offers to train the example MLP.
 
-Per connectar Claude, Ollama o un servidor compatible amb l'API d'OpenAI, consulta [Instal·lació](/weightspace-lab/docs/installacio/#connectar-un-llm).
+To connect Claude, Ollama or a server compatible with the OpenAI API, see [Installation](/weightspace-lab/docs/installation/#connect-an-llm).
 
-## Documentació
+## Documentation
 
-- [Instal·lació](/weightspace-lab/docs/installacio/): engegar l'aplicació i connectar un LLM.
-- [Explorador de pesos](/weightspace-lab/docs/explorador-de-pesos/): inspeccionar, editar, avaluar i desar.
-- [Iterar amb un LLM](/weightspace-lab/docs/iterar-amb-un-llm/): ronda a ronda o en automàtic.
-- [Arquitectures](/weightspace-lab/docs/arquitectures/): demanar, entrenar i comparar una altra xarxa.
-- [Disseny intern](/weightspace-lab/docs/disseny-intern/) i [Desenvolupament](/weightspace-lab/docs/desenvolupament/): per al codi.
+- [Installation](/weightspace-lab/docs/installation/): run the app and connect an LLM.
+- [Weight explorer](/weightspace-lab/docs/weight-explorer/): inspect, edit, evaluate and save.
+- [Iterate with an LLM](/weightspace-lab/docs/iterate-with-llm/): round by round or automatically.
+- [Architectures](/weightspace-lab/docs/architectures/): ask for, train and compare another network.
+- [Internals](/weightspace-lab/docs/internals/) and [Development](/weightspace-lab/docs/development/): for the code.
 
-## Llicència
+## License
 
-WeightSpace Lab es distribueix amb la llicència [Apache 2.0](https://github.com/NarcisPlan16/weightspace-lab/blob/main/LICENSE).
+WeightSpace Lab is distributed under the [Apache 2.0](https://github.com/NarcisPlan16/weightspace-lab/blob/main/LICENSE) license.

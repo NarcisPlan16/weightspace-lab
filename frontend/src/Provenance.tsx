@@ -1,16 +1,18 @@
 import type { Effort, Proposal } from './api'
+import { t } from './i18n'
 
-export const EFFORT: Record<Effort, string> = { low: 'Baix', medium: 'Mitjà', high: 'Alt', xhigh: 'Molt alt', max: 'Màxim' }
+export const effortName = (e: Effort) =>
+  ({ low: t('Low', 'Baix'), medium: t('Medium', 'Mitjà'), high: t('High', 'Alt'), xhigh: t('Very high', 'Molt alt'), max: t('Max', 'Màxim') })[e]
 
 export function Provenance({ p, title }: { p: Proposal; title?: string }) {
   return (
     <details className="provenance">
-      <summary>{title ?? `Proposta de ${p.model}, via ${p.provider}`}</summary>
-      <dl><dt>Objectiu</dt><dd>{p.goal || 'Sense indicació'}</dd><dt>Resum de l'LLM</dt><dd>{p.summary || 'Sense resum'}</dd><dt>Effort</dt><dd>{p.effort ? EFFORT[p.effort] : 'Per defecte'}</dd><dt>Enviat a</dt><dd>{p.url}</dd></dl>
-      <h3>Dades que ha rebut</h3>
+      <summary>{title ?? t(`Proposal by ${p.model}, via ${p.provider}`, `Proposta de ${p.model}, via ${p.provider}`)}</summary>
+      <dl><dt>{t('Goal', 'Objectiu')}</dt><dd>{p.goal || t('No instruction', 'Sense indicació')}</dd><dt>{t("LLM's summary", "Resum de l'LLM")}</dt><dd>{p.summary || t('No summary', 'Sense resum')}</dd><dt>Effort</dt><dd>{p.effort ? effortName(p.effort) : t('Default', 'Per defecte')}</dd><dt>{t('Sent to', 'Enviat a')}</dt><dd>{p.url}</dd></dl>
+      <h3>{t('Data it received', 'Dades que ha rebut')}</h3>
       <pre tabIndex={0}>{p.sent}</pre>
       {p.reply && <>
-        <h3>Resposta de l'LLM</h3>
+        <h3>{t("LLM's reply", "Resposta de l'LLM")}</h3>
         <pre tabIndex={0}>{p.reply}</pre>
       </>}
     </details>

@@ -1,34 +1,34 @@
-# Estil del logo de WeightSpace Lab
+# WeightSpace Lab logo style
 
-Redisseny del 25 de desembre de 2026 (substitueix la «W» de nodes).
+Redesigned on 25 December 2026 (replaces the "W" of nodes).
 
-## Símbol
-Dos claudàtors de matriu amb una cel·la al mig: el pes que s'edita.
+## Symbol
+Two matrix brackets with a cell in the middle: the weight being edited.
 
 ## Colors
-| Ús | Valor |
+| Use | Value |
 |---|---|
-| Claudàtors i «WeightSpace» | `#1b1f23` |
-| Cel·la | `#274bb5` |
-| «Lab» | `#555d65` |
-| Rajola sobre fons foscos | `#ffffff` |
+| Brackets and "WeightSpace" | `#1b1f23` |
+| Cell | `#274bb5` |
+| "Lab" | `#555d65` |
+| Tile on dark backgrounds | `#ffffff` |
 
-El logo no canvia de colors amb el tema: sobre fosc va damunt d'una rajola blanca.
+The logo does not change colours with the theme: on dark it sits on a white tile.
 
-## Geometria (llenç de 64 × 64)
-- Claudàtors: traç de 6, de x = 9 a 19 i de 45 a 55, d'y = 9 a 55.
-- Cel·la: 20 × 20 a (22, 22), radi 2.
+## Geometry (64 × 64 canvas)
+- Brackets: stroke of 6, from x = 9 to 19 and 45 to 55, from y = 9 to 55.
+- Cell: 20 × 20 at (22, 22), radius 2.
 
-## Tipografia
-Public Sans: «WeightSpace» a 700 i «Lab» a 400. Als fitxers horitzontals el text està convertit a traços.
+## Typography
+Public Sans: "WeightSpace" at 700 and "Lab" at 400. In the horizontal files the text is converted to paths.
 
 ## Versions
-| Fitxer | Ús |
+| File | Use |
 |---|---|
-| `simbol.svg` | Símbol, sense fons |
-| `logo-horitzontal.svg` | Símbol i nom sobre clar |
-| `logo-horitzontal-fosc.svg` | El mateix logo sobre una rajola blanca (README de GitHub en mode fosc) |
-| `simbol-un-color.svg` | Una sola tinta |
-| `favicon.svg` | Pestanya: el símbol amb els seus colors sobre una rajola blanca, igual en tema clar i fosc |
+| `simbol.svg` | Symbol, no background |
+| `logo-horitzontal.svg` | Symbol and name on light |
+| `logo-horitzontal-fosc.svg` | The same logo on a white tile (GitHub README in dark mode) |
+| `simbol-un-color.svg` | A single ink |
+| `favicon.svg` | Tab: the symbol in its colours on a white tile, the same in light and dark themes |
 
-`frontend/public/` té còpies de `simbol.svg` i `favicon.svg`: si canvien aquí, cal tornar-les a copiar.
+`frontend/public/` has copies of `simbol.svg` and `favicon.svg`: if they change here, copy them again.

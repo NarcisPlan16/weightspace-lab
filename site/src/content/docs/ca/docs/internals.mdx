@@ -2,7 +2,7 @@
 title: "Disseny intern"
 ---
 
-import Mermaid from '../../../components/Mermaid.astro';
+import Mermaid from '../../../../components/Mermaid.astro';
 
 Frontend en React i TypeScript (Vite). Backend en Python amb FastAPI i PyTorch. El càlcul es fa al backend.
 
@@ -22,7 +22,12 @@ Frontend en React i TypeScript (Vite). Backend en Python amb FastAPI i PyTorch. 
 | `activations.py` | Activacions per nom o per fórmula. |
 | `training.py` | Entrenament, parada i veredicte. |
 | `jobs.py` | Feines llargues amb progrés i cancel·lació. |
-| `problem.py` | Errors que s'expliquen a l'usuari. |
+| `problem.py` | Errors que s'expliquen a l'usuari, en els dos idiomes. |
+| `i18n.py` | Idioma de cada petició, a partir de `Accept-Language`. |
+
+## Idiomes
+
+Cada text porta les dues versions al mateix lloc: `tr(en, ca)` al backend i `t(en, ca)` a la interfície (`frontend/src/i18n.ts`). La interfície envia `Accept-Language` a cada petició. Les instruccions a l'LLM sempre són en anglès; l'únic que canvia és l'idioma en què se li demana que respongui.
 
 ## Models i versions
 
@@ -59,7 +64,7 @@ Avui encara queden lligams amb l'MLP 2D: `Workspace` carrega sempre `MLP2D`, i l
 | `POST /api/models/example` | Entrena l'MLP d'exemple. |
 | `GET /api/models/{name}` | Estructura, dades, mètriques i versions. |
 | `GET /api/models/{name}/versions/{vid}/params/{param}` | Fragment d'una matriu. |
-| `GET /api/models/{name}/versions/{vid}/export` | Baixa la versió com un model complet. |
+| `GET /api/models/{name}/versions/{vid}/export` | Baixa la versió com un model complet. `?lang=en` o `ca` tria l'idioma. |
 | `POST /api/models/{name}/evaluate` | Avalua una millora. |
 | `POST /api/models/{name}/versions` | Desa una versió. |
 | `POST /api/models/{name}/train` | Entrena una arquitectura. |

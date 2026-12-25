@@ -4,6 +4,7 @@ import type { ArchProposal, Change, DraftChange, Model, Proposal, Run } from './
 import { emptyArch, type propose, type ArchRound } from './arch'
 import Architecture from './Architecture'
 import Ask from './Ask'
+import { t } from './i18n'
 import { de, fmt, key, label, signature, signed, type Draft, type Round } from './model'
 import { Provenance } from './Provenance'
 import RunPanel from './RunPanel'
@@ -13,7 +14,7 @@ export type Mode = 'weights' | 'architecture'
 
 export interface Props {
   model: Model; base: string; baseName: string; draft: Draft; run: Run | null
-  /** La millora actual està avaluada i no ha canviat des d'aleshores. */
+  /** The current patch is evaluated and has not changed since. */
   fresh: boolean
   mode: Mode; names: string[]; arch: Arch; onMode: (m: Mode) => void; onRecoverArch: (r: ArchRound) => void
   onArchProposal: (base: string, p: ArchProposal, about: Parameters<typeof propose>[2]) => void
@@ -24,7 +25,7 @@ export interface Props {
 export default function Patch(p: Props) {
   const active = p.run?.status === 'running'
   const design = p.mode === 'architecture', library = design ? (p.arch.drafts[p.base] ?? emptyArch(p.model)) : p.draft
-  // Quan hi ha alguna cosa per revisar, va abans del formulari. Les claus eviten que es torni a muntar.
+  // When there is something to review, it goes before the form. The keys avoid remounting.
   const filled = design ? !!(library as ReturnType<typeof emptyArch>).proposal : p.draft.changes.length > 0
   const ask = <div key="ask" className="ask-slot" hidden={active}><Ask {...p} /></div>
   const results = <div key="results" className="results-slot">
@@ -33,7 +34,9 @@ export default function Patch(p: Props) {
   </div>
   return (
     <div className="pane">
-      <div className="pane-head"><div><h2 className="sr">Proposta</h2><p className="muted">Parteix {de(p.baseName)}. {design ? "L'LLM proposa una arquitectura, que s'entrena i es compara aquí." : 'Demana canvis a un LLM o edita pesos a la matriu.'}</p></div></div>
+      <div className="pane-head"><div><h2 className="sr">{t('Proposal', 'Proposta')}</h2><p className="muted">{t(`Starts from ${p.baseName}.`, `Parteix ${de(p.baseName)}.`)} {design
+        ? t('The LLM proposes an architecture, which is trained and compared here.', "L'LLM proposa una arquitectura, que s'entrena i es compara aquí.")
+        : t('Ask an LLM for changes or edit weights in the matrix.', 'Demana canvis a un LLM o edita pesos a la matriu.')}</p></div></div>
       {p.run && (active || p.run.base === p.base) && <RunPanel key={p.run.id} run={p.run} here={p.run.base === p.base} />}
       {filled ? [results, ask] : [ask, results]}
       {library.chain.map(id => library.library[id]).filter(Boolean).map(x => <Provenance key={x.id} p={x} />)}
@@ -47,17 +50,17 @@ function Rounds({ draft, onRecover }: Props) {
   const sig = signature(draft), top = Math.max(...rounds.map(r => r.correct))
   return (
     <section>
-      <h3>Rondes avaluades</h3>
+      <h3>{t('Evaluated rounds', 'Rondes avaluades')}</h3>
       <div className="scroll">
         <table className="changes rounds">
-          <thead><tr><th scope="col">Ronda</th><th scope="col" className="num">Encerts</th><th scope="col" className="num">Arreglats</th><th scope="col" className="num">Espatllats</th><th scope="col" className="num">Canvis</th><th scope="col"><span className="sr">Accions</span></th></tr></thead>
+          <thead><tr><th scope="col">{t('Round', 'Ronda')}</th><th scope="col" className="num">{t('Correct', 'Encerts')}</th><th scope="col" className="num">{t('Fixed', 'Arreglats')}</th><th scope="col" className="num">{t('Broken', 'Espatllats')}</th><th scope="col" className="num">{t('Changes', 'Canvis')}</th><th scope="col"><span className="sr">{t('Actions', 'Accions')}</span></th></tr></thead>
           <tbody>{rounds.map((r, i) => (
             <tr key={r.sig}>
-              <th scope="row">{i + 1}{r.auto && <small>Automàtica</small>}{r.criteria?.map(c => <small key={c.text}>{c.text} ({c.ok ? 'es compleix' : 'no es compleix'})</small>)}</th>
-              <td className="num">{r.correct}/{r.total}{r.correct === top && <small>Més encerts</small>}</td>
+              <th scope="row">{i + 1}{r.auto && <small>{t('Automatic', 'Automàtica')}</small>}{r.criteria?.map(c => <small key={c.text}>{c.text} ({c.ok ? t('met', 'es compleix') : t('not met', 'no es compleix')})</small>)}</th>
+              <td className="num">{r.correct}/{r.total}{r.correct === top && <small>{t('Most correct', 'Més encerts')}</small>}</td>
               <td className="num good">{signed(r.fixed)}</td><td className="num bad">{r.broken ? `−${r.broken}` : '0'}</td>
               <td className="num">{r.changes.filter(c => c.on).length}</td>
-              <td className="num">{r.sig === sig ? <strong>Actual</strong> : <button className="link" aria-label={`Recupera la ronda ${i + 1}`} onClick={() => onRecover(r)}>Recupera</button>}</td>
+              <td className="num">{r.sig === sig ? <strong>{t('Current', 'Actual')}</strong> : <button className="link" aria-label={t(`Restore round ${i + 1}`, `Recupera la ronda ${i + 1}`)} onClick={() => onRecover(r)}>{t('Restore', 'Recupera')}</button>}</td>
             </tr>
           ))}</tbody>
         </table>
@@ -68,7 +71,7 @@ function Rounds({ draft, onRecover }: Props) {
 
 function Changes({ model, draft, onToggle, onRemove }: Props) {
   const { changes } = draft
-  if (!changes.length) return <div className="empty"><h3>La millora encara és buida</h3><p>Quan l'LLM proposi canvis o editis un pes a la matriu, els veuràs aquí per triar quins entren.</p></div>
+  if (!changes.length) return <div className="empty"><h3>{t('The patch is still empty', 'La millora encara és buida')}</h3><p>{t('When the LLM proposes changes or you edit a weight in the matrix, you will see them here to choose which go in.', "Quan l'LLM proposi canvis o editis un pes a la matriu, els veuràs aquí per triar quins entren.")}</p></div>
   const on = changes.filter(c => c.on).length
   const groups = new Map<string, DraftChange[]>()
   const grouped = changes.length > 12
@@ -82,9 +85,9 @@ function Changes({ model, draft, onToggle, onRemove }: Props) {
     <div className="scroll">
       <table className="changes">
         <thead><tr>
-          <th scope="col">{box(changes, `Tots els canvis, ${on} de ${changes.length} marcats`)}</th>
-          <th scope="col">Pes</th><th scope="col" className="num">Abans</th><th scope="col" className="num">Després</th><th scope="col" className="num">Diferència</th>
-          <th scope="col">Autor</th><th scope="col"><span className="sr">Accions</span></th>
+          <th scope="col">{box(changes, t(`All changes, ${on} of ${changes.length} ticked`, `Tots els canvis, ${on} de ${changes.length} marcats`))}</th>
+          <th scope="col">{t('Weight', 'Pes')}</th><th scope="col" className="num">{t('Before', 'Abans')}</th><th scope="col" className="num">{t('After', 'Després')}</th><th scope="col" className="num">{t('Difference', 'Diferència')}</th>
+          <th scope="col">{t('Author', 'Autor')}</th><th scope="col"><span className="sr">{t('Actions', 'Accions')}</span></th>
         </tr></thead>
         <tbody>
           {[...groups].map(([g, cs]) => (
@@ -94,11 +97,11 @@ function Changes({ model, draft, onToggle, onRemove }: Props) {
                 const k = key(c), n = label(model, c)
                 return (
                   <tr key={k} data-off={!c.on}>
-                    <td><input type="checkbox" checked={c.on} aria-label={`Inclou ${n.where}, ${n.what}`} onChange={() => onToggle([k], !c.on)} /></td>
+                    <td><input type="checkbox" checked={c.on} aria-label={t(`Include ${n.where}, ${n.what}`, `Inclou ${n.where}, ${n.what}`)} onChange={() => onToggle([k], !c.on)} /></td>
                     <td><span className="weight">{g ? n.what : `${n.where}, ${n.what}`}</span><code>{k}</code>{c.reason && <p className="reason">{c.reason}</p>}</td>
                     <td className="num">{fmt(c.before)}</td><td className="num after">{fmt(c.after)}</td><td className="num">{signed(c.after - c.before, 3)}</td>
-                    <td>{c.author === 'llm' ? 'LLM' : 'A mà'}{c.author === 'manual' && c.proposed !== null && <small>L'LLM proposava {fmt(c.proposed)}</small>}</td>
-                    <td><button className="icon" aria-label={`Treu de la millora ${n.where}, ${n.what}`} onClick={() => onRemove(k)}><X size={16} /></button></td>
+                    <td>{c.author === 'llm' ? 'LLM' : t('By hand', 'A mà')}{c.author === 'manual' && c.proposed !== null && <small>{t('The LLM proposed', "L'LLM proposava")} {fmt(c.proposed)}</small>}</td>
+                    <td><button className="icon" aria-label={t(`Remove ${n.where}, ${n.what} from the patch`, `Treu de la millora ${n.where}, ${n.what}`)} onClick={() => onRemove(k)}><X size={16} /></button></td>
                   </tr>
                 )
               })}

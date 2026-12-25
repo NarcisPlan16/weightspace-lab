@@ -1,4 +1,4 @@
-"""LLM editors: Claude (API d'Anthropic) i qualsevol servidor compatible amb l'API d'OpenAI."""
+"""LLM editors: Claude (Anthropic API) and any server compatible with the OpenAI API."""
 from __future__ import annotations
 
 import ipaddress
@@ -17,19 +17,20 @@ import httpx
 
 from .activations import FUNCTIONS, MAX_CHARS, NAMED
 from .architecture import CEILING, Layers, Size, num
+from .i18n import LANGUAGES, lang, speak, tr
 from .problem import Problem
 
 ANTHROPIC_VERSION = "2026-10-21"
-MAX_CHANGES = 64  # Per defecte; es pot canviar a cada petició.
+MAX_CHANGES = 64  # Default; it can be changed on each request.
 MAX_PARAMS = 4000
-MAX_TOKENS = 64000  # Per defecte amb Claude; es pot canviar a cada petició. Inclou el raonament.
-IDLE = 300  # Segons sense rebre res abans de donar la connexió per perduda.
+MAX_TOKENS = 64000  # Default with Claude; it can be changed on each request. Includes reasoning.
+IDLE = 300  # Seconds without receiving anything before the connection is considered lost.
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
-# L'API compatible amb OpenAI no diu quins nivells admet cada model: s'ofereixen els tres comuns.
+# The OpenAI-compatible API does not say which levels each model accepts: the three common ones are offered.
 OPENAI_EFFORTS = EFFORTS[:3]
 
-# Dòlars per milió de tokens, consultats el 25-12-2026 a platform.claude.com/docs/en/about-claude/pricing.
-# Només omplen el formulari: l'usuari els pot corregir.
+# Dollars per million tokens, checked on 2026-12-25 at platform.claude.com/docs/en/about-claude/pricing.
+# They only fill in the form: the user can correct them.
 PRICES = {
     "claude-fable-5-2": (8, 40),
     "claude-opus-5-6": (4, 20), "claude-opus-5-5": (4, 20), "claude-opus-5": (5, 25),
@@ -38,7 +39,7 @@ PRICES = {
 }
 
 DEFAULTS = [
-    {"id": "claude", "label": "Claude (API d'Anthropic)", "kind": "claude",
+    {"id": "claude", "label": "Claude (Anthropic API)", "kind": "claude",
      "base_url": "https://api.anthropic.com/v1", "key_env": "ANTHROPIC_API_KEY"},
     {"id": "ollama", "label": "Ollama", "kind": "openai", "base_url": "http://localhost:11434/v1"},
 ]
@@ -55,15 +56,16 @@ SCHEMA = {
                            "value": {"type": "number"}, "reason": {"type": "string"}}}}},
 }
 
-SYSTEM = """Ets l'editor de pesos de WeightSpace Lab. Proposes una millora per a una xarxa neuronal: una llista de canvis de pesos.
-Respon només amb un JSON: {"summary": text, "changes": [{"param": nom, "index": posició, "value": número, "reason": text}]}.
-- index té dos enters per a un weight i un enter per a un bias, començant per 0.
-- value és el valor nou, no la diferència. Ha d'estar entre -100 i 100.
-- Com a màxim MAX_CHANGES canvis, sense repetir cap posició. Prefereix pocs canvis ben justificats.
-- reason explica en una frase curta, en català, què ha de fer el canvi.
-- Si reps el resultat d'una millora anterior, aprèn de què ha arreglat i què ha espatllat. Torna sempre la millora
-  completa sobre els pesos de partida: el que no hi surti torna al valor de partida.
-- No afirmis que la proposta funciona: això ho mesurarà l'avaluació."""
+SYSTEM = """You are the weight editor of WeightSpace Lab. You propose a patch for a neural network: a list of weight changes.
+Reply only with a JSON: {"summary": text, "changes": [{"param": name, "index": position, "value": number, "reason": text}]}.
+- index has two integers for a weight and one integer for a bias, starting at 0.
+- value is the new value, not the difference. It must be between -100 and 100.
+- At most MAX_CHANGES changes, without repeating a position. Prefer a few well-justified changes.
+- reason explains in one short sentence what the change is meant to do.
+- summary and reason are read by the user: write them in LANGUAGE.
+- If you get the result of an earlier patch, learn from what it fixed and what it broke. Always return the whole patch
+  on top of the starting weights: whatever is not in it goes back to its starting value.
+- Do not claim that the proposal works: the evaluation will measure that."""
 
 
 ARCH_SCHEMA = {
@@ -75,49 +77,53 @@ ARCH_SCHEMA = {
             "properties": {"units": {"type": "integer"}, "activation": {"type": "string"}, "reason": {"type": "string"}}}}},
 }
 
-ARCH_SYSTEM = """Ets el dissenyador d'arquitectures de WeightSpace Lab. Proposes les capes ocultes d'un MLP per a una tasca.
-Respon només amb un JSON: {"summary": text, "layers": [{"units": enter, "activation": text, "reason": text}]}.
-- layers són les capes ocultes, de l'entrada a la sortida. Una llista buida és una xarxa sense capes ocultes.
-- L'entrada i la sortida les fixa la tasca. No les hi posis.
-- Mida màxima: LIMITS, comptant pesos i biaixos.
-- activation és un nom d'aquesta llista: NAMES.
-  També pot ser una fórmula amb x, nombres, + - * / **, parèntesis i FUNCTIONS (min i max, amb dos arguments).
-  Per exemple: x * sigmoid(1.5 * x). Com a màxim CHARS caràcters. Es calcula valor a valor i s'ha de poder derivar.
-- reason explica en una frase curta, en català, per què la capa és així o per què ha canviat.
-- summary resumeix la idea en una o dues frases, en català.
-- La xarxa s'entrena des de zero amb una recepta fixa, igual que la de comparació. No la pots canviar.
-- Si reps resultats d'altres arquitectures, aprèn-ne. No tornis a proposar cap arquitectura ja provada.
-- No afirmis que la proposta és millor: això ho mesurarà l'avaluació."""
+ARCH_SYSTEM = """You are the architecture designer of WeightSpace Lab. You propose the hidden layers of an MLP for a task.
+Reply only with a JSON: {"summary": text, "layers": [{"units": integer, "activation": text, "reason": text}]}.
+- layers are the hidden layers, from input to output. An empty list is a network without hidden layers.
+- The task fixes the input and the output. Do not include them.
+- Maximum size: LIMITS, counting weights and biases.
+- activation is a name from this list: NAMES.
+  It can also be a formula with x, numbers, + - * / **, parentheses and FUNCTIONS (min and max take two arguments).
+  For example: x * sigmoid(1.5 * x). At most CHARS characters. It is computed value by value and must be differentiable.
+- reason explains in one short sentence why the layer is like that or why it changed.
+- summary sums up the idea in one or two sentences.
+- summary and reason are read by the user: write them in LANGUAGE.
+- The network is trained from scratch with a fixed recipe, the same as the one it is compared with. You cannot change it.
+- If you get results of other architectures, learn from them. Do not propose an architecture that was already tried.
+- Do not claim that the proposal is better: the evaluation will measure that."""
 
 
 @dataclass(frozen=True)
 class Task:
-    """Què se li demana a l'LLM: les instruccions i la forma de la resposta."""
+    """What the LLM is asked: the instructions and the shape of the reply."""
     system: str
     schema: dict[str, Any]
     name: str
 
 
 def weights_task(max_changes: int) -> Task:
-    return Task(SYSTEM.replace("MAX_CHANGES", str(max_changes)), SCHEMA, "millora")
+    """The instructions are in English; the user's language only decides how the LLM explains itself."""
+    return Task(SYSTEM.replace("MAX_CHANGES", str(max_changes)).replace("LANGUAGE", LANGUAGES[lang()]), SCHEMA, "patch")
 
 
 def architecture_task(size: Size, max_edits: int | None) -> Task:
-    limits = [f"{num(n)} {text}" for n, text in ((size.layers, "capes ocultes"), (size.units, "neurones per capa"),
-                                                 (min(size.params or CEILING, CEILING), "paràmetres")) if n is not None]
+    language = LANGUAGES[lang()]
+    with speak("en"):
+        limits = [f"{num(n)} {text}" for n, text in ((size.layers, "hidden layers"), (size.units, "units per layer"),
+                                                     (min(size.params or CEILING, CEILING), "parameters")) if n is not None]
     system = (ARCH_SYSTEM.replace("LIMITS", ", ".join(limits)).replace("NAMES", ", ".join(NAMED))
-              .replace("FUNCTIONS", ", ".join(FUNCTIONS)).replace("CHARS", str(MAX_CHARS)))
+              .replace("FUNCTIONS", ", ".join(FUNCTIONS)).replace("CHARS", str(MAX_CHARS)).replace("LANGUAGE", language))
     if max_edits is not None:
-        system += (f"\n- Fes com a màxim {max_edits} canvis respecte de l'arquitectura de partida. Compta com a canvi afegir o treure "
-                   "una capa, canviar-ne l'amplada o canviar-ne l'activació.")
-    return Task(system, ARCH_SCHEMA, "arquitectura")
+        system += (f"\n- Make at most {max_edits} edits to the starting architecture. Adding or removing a layer, changing its width "
+                   "or changing its activation each count as one edit.")
+    return Task(system, ARCH_SCHEMA, "architecture")
 
 
 class Failure(Problem):
-    """Error de l'API. `retry`: val la pena repetir. `charged`: la resposta havia començat i es pot cobrar."""
+    """API error. `retry`: worth repeating. `charged`: the reply had started and may be billed."""
 
-    def __init__(self, message: str, status: int, retry: bool = False, charged: bool = False):
-        super().__init__(message, status)
+    def __init__(self, en: str, ca: str, status: int, retry: bool = False, charged: bool = False):
+        super().__init__(en, ca, status)
         self.retry, self.charged = retry, charged
 
 
@@ -126,7 +132,7 @@ def load_providers(path: Path) -> list[dict[str, Any]]:
 
 
 def read_secrets(path: Path | None) -> dict[str, str]:
-    """Llegeix línies NOM=valor. Ignora les buides, els comentaris i les cometes del voltant."""
+    """Reads NAME=value lines. Ignores empty ones, comments and surrounding quotes."""
     out = {}
     if path and path.is_file():
         for line in path.read_text("utf-8-sig").splitlines():
@@ -142,7 +148,7 @@ def price_of(model: str) -> dict[str, float] | None:
 
 
 def efforts_of(model: dict[str, Any]) -> list[str]:
-    """Els nivells d'effort que l'API d'Anthropic declara per a un model."""
+    """The effort levels that the Anthropic API declares for a model."""
     caps = (model.get("capabilities") or {}).get("effort") or {}
     return [e for e in EFFORTS if (caps.get(e) or {}).get("supported")]
 
@@ -166,16 +172,17 @@ class LLM:
 
     def get(self, pid: str) -> dict[str, Any]:
         if pid not in self.providers:
-            raise Problem("Aquest proveïdor d'LLM no està configurat.", 404)
+            raise Problem("This LLM provider is not configured.", "Aquest proveïdor d'LLM no està configurat.", 404)
         return self.providers[pid]
 
     def _headers(self, p: dict[str, Any]) -> dict[str, str]:
         h = {}
         name = p.get("key_env") or ""
-        # Es torna a llegir a cada petició: canviar una clau no demana reiniciar.
+        # Read again on every request: changing a key does not require a restart.
         key = os.environ.get(name, "").strip() or read_secrets(self.secrets).get(name, "")
         if p.get("key_env") and not key:
-            raise Failure(f"Falta la clau. Escriu {p['key_env']}=la-teva-clau al fitxer .secrets.", 503)
+            raise Failure(f"The key is missing. Write {p['key_env']}=your-key in the .secrets file.",
+                          f"Falta la clau. Escriu {p['key_env']}=la-teva-clau al fitxer .secrets.", 503)
         if key:
             h["Authorization"] = f"Bearer {key}"
         if p["kind"] == "claude":
@@ -184,36 +191,40 @@ class LLM:
 
     @contextmanager
     def _open(self, p: dict[str, Any], method: str, path: str, timeout: float | None, **kw) -> Iterator[httpx.Response]:
-        """Obre la resposta sense llegir-la i tradueix els errors, també els que surten mentre es llegeix."""
+        """Opens the response without reading it and translates errors, including those raised while reading."""
         headers = self._headers(p)
         try:
-            # Un servidor local no ha de passar mai per un proxy de l'entorn.
+            # A local server must never go through an environment proxy.
             with (httpx.Client(transport=self.transport, timeout=httpx.Timeout(timeout, connect=30),
                                trust_env=not is_local(p["base_url"])) as c,
                   c.stream(method, p["base_url"].rstrip("/") + path, headers=headers, **kw) as r):
                 self._check(p, r)
                 yield r
         except httpx.ConnectError:
-            raise Failure(f"No s'ha pogut connectar amb {p['label']} a {p['base_url']}. Comprova que estigui en marxa.", 503, True)
+            raise Failure(f"Could not connect to {p['label']} at {p['base_url']}. Check that it is running.",
+                          f"No s'ha pogut connectar amb {p['label']} a {p['base_url']}. Comprova que estigui en marxa.", 503, True)
         except httpx.TimeoutException:
             raise late(p)
         except httpx.HTTPError:
-            raise Failure(f"S'ha tallat la connexió amb {p['label']}. Torna-ho a provar.", 503, True, True)
+            raise cut(p)
 
     def _check(self, p: dict[str, Any], r: httpx.Response) -> None:
         if r.status_code >= 400:
             r.read()
         if r.status_code in (401, 403):
-            raise Failure(f"{p['label']} ha rebutjat la clau. Revisa {p.get('key_env') or 'la configuració'}.", 502)
+            raise Failure(f"{p['label']} rejected the key. Check {p.get('key_env') or 'the configuration'}.",
+                          f"{p['label']} ha rebutjat la clau. Revisa {p.get('key_env') or 'la configuració'}.", 502)
         if r.status_code == 429:
-            raise Failure(f"{p['label']} ha arribat al límit de peticions. Espera una mica i torna-ho a provar.", 502, True)
+            raise Failure(f"{p['label']} has reached its rate limit. Wait a moment and try again.",
+                          f"{p['label']} ha arribat al límit de peticions. Espera una mica i torna-ho a provar.", 502, True)
         if r.status_code >= 400:
             try:
                 err = r.json()["error"]
                 detail = str(err["message"] if isinstance(err, dict) else err)[:300]
             except Exception:
-                detail = "sense detalls"
-            raise Failure(f"{p['label']} ha respost amb l'error {r.status_code}: {detail}", 502,
+                detail = tr("no details", "sense detalls")
+            raise Failure(f"{p['label']} replied with error {r.status_code}: {detail}",
+                          f"{p['label']} ha respost amb l'error {r.status_code}: {detail}", 502,
                           r.status_code == 408 or r.status_code >= 500)
 
     def _call(self, p: dict[str, Any], method: str, path: str, timeout: float | None, **kw) -> dict[str, Any]:
@@ -222,10 +233,11 @@ class LLM:
             try:
                 return r.json()
             except ValueError:
-                raise Failure(f"{p['label']} ha tornat una resposta que no és JSON.", 502, charged=True)
+                raise Failure(f"{p['label']} returned a reply that is not JSON.",
+                              f"{p['label']} ha tornat una resposta que no és JSON.", 502, charged=True)
 
     def _stream(self, p: dict[str, Any], body: dict[str, Any], wait: float | None, check: Callable[[], None]) -> dict[str, Any]:
-        """Llegeix la resposta de Claude a mesura que arriba. Una resposta llarga d'un sol cop podria tallar-se."""
+        """Reads Claude's reply as it arrives. A long reply in one piece could be cut off."""
         end = None if wait is None else time.monotonic() + wait
         texts: dict[int, str] = {}
         usage: dict[str, Any] = {}
@@ -249,11 +261,12 @@ class LLM:
                     stop = e["delta"].get("stop_reason") or stop
                     usage.update({k: v for k, v in (e.get("usage") or {}).items() if v is not None})
                 elif kind == "error":
-                    detail = str((e.get("error") or {}).get("message") or "sense detalls")[:300]
-                    raise Failure(f"{p['label']} ha interromput la resposta: {detail}", 502, True, True)
+                    detail = str((e.get("error") or {}).get("message") or tr("no details", "sense detalls"))[:300]
+                    raise Failure(f"{p['label']} interrupted the reply: {detail}",
+                                  f"{p['label']} ha interromput la resposta: {detail}", 502, True, True)
                 elif kind == "message_stop":
                     return {"text": texts[max(texts)] if texts else "", "stop_reason": stop, "usage": usage}
-        raise Failure(f"S'ha tallat la connexió amb {p['label']}. Torna-ho a provar.", 503, True, True)
+        raise cut(p)
 
     def status(self, p: dict[str, Any]) -> dict[str, Any]:
         out = {"id": p["id"], "label": p["label"], "local": is_local(p["base_url"]),
@@ -267,21 +280,21 @@ class LLM:
                               "efforts": efforts_of(m) if p["kind"] == "claude" else list(OPENAI_EFFORTS)}
                              for m in data]
             if not data:
-                out["error"] = f"{p['label']} no té cap model disponible."
+                out["error"] = tr(f"{p['label']} has no model available.", f"{p['label']} no té cap model disponible.")
         except Problem as e:
             out["error"] = e.message
         return out
 
     def body(self, p: dict[str, Any], model: str, user: str, max_tokens: int | None = None,
              effort: str | None = None, max_changes: int = MAX_CHANGES, task: Task | None = None) -> dict[str, Any]:
-        """El que no es tria no s'envia. Només Claude exigeix un màxim de tokens."""
+        """What is not chosen is not sent. Only Claude requires a token maximum."""
         task = task or weights_task(max_changes)
         if p["kind"] == "claude":
             return {"model": model, "max_tokens": max_tokens or MAX_TOKENS, "stream": True, "system": task.system,
                     "messages": [{"role": "user", "content": user}],
                     "output_config": {"format": {"type": "json_schema", "schema": task.schema},
                                       **({"effort": effort} if effort else {})}}
-        # OpenAI ha canviat el nom del camp; els altres servidors compatibles fan servir el d'abans.
+        # OpenAI renamed the field; other compatible servers use the old name.
         cap = "max_completion_tokens" if urlsplit(p["base_url"]).hostname == "api.openai.com" else "max_tokens"
         return {"model": model, **({"reasoning_effort": effort} if effort else {}), **({cap: max_tokens} if max_tokens else {}),
                 "messages": [{"role": "system", "content": task.system}, {"role": "user", "content": user}],
@@ -290,7 +303,7 @@ class LLM:
 
     def ask(self, p: dict[str, Any], body: dict[str, Any], wait: float | None = None,
             check: Callable[[], None] = lambda: None) -> Reply:
-        """Envia la petició. `check` es crida mentre arriba la resposta de Claude i pot llançar per abandonar-la. Els errors de l'API surten com a Problem; una resposta tallada, a Reply.error."""
+        """Sends the request. `check` is called while Claude's reply arrives and may raise to abandon it. API errors are raised as Problem; a truncated reply goes to Reply.error."""
         if p["kind"] == "claude":
             r = self._stream(p, body, wait, check)
             u = r.get("usage") or {}
@@ -298,8 +311,7 @@ class LLM:
                       u.get("output_tokens") or 0]
             text, error = r["text"], None
             if r.get("stop_reason") != "end_turn":
-                hint = " Prova un effort més baix, més tokens màxims o menys canvis per proposta." if r.get("stop_reason") == "max_tokens" else ""
-                error = f"Claude no ha acabat la proposta (motiu: {r.get('stop_reason')}). No s'ha afegit res a la millora.{hint}"
+                error = Unfinished(r.get("stop_reason"))
         else:
             r = self._call(p, "POST", "/chat/completions", wait, json=body)
             u = r.get("usage") or {}
@@ -312,28 +324,51 @@ class LLM:
 
 
 def late(p: dict[str, Any]) -> Failure:
-    return Failure(f"{p['label']} no ha respost a temps. Torna-ho a provar, dona-li més temps o tria un altre model.", 504, True, True)
+    return Failure(f"{p['label']} did not reply in time. Try again, give it more time or choose another model.",
+                   f"{p['label']} no ha respost a temps. Torna-ho a provar, dona-li més temps o tria un altre model.", 504, True, True)
+
+
+def cut(p: dict[str, Any]) -> Failure:
+    return Failure(f"The connection to {p['label']} was cut. Try again.",
+                   f"S'ha tallat la connexió amb {p['label']}. Torna-ho a provar.", 503, True, True)
+
+
+class Unfinished(Problem):
+    """Claude stopped before finishing. The advice depends on whether weights or an architecture were asked for."""
+
+    def __init__(self, reason: str | None, architecture: bool = False):
+        full = reason == "max_tokens"
+        if architecture:
+            hint = (" Try a lower effort or more max tokens.", " Prova un effort més baix o més tokens màxims.")
+            nothing = ("", "")
+        else:
+            hint = (" Try a lower effort, more max tokens or fewer changes per proposal.",
+                    " Prova un effort més baix, més tokens màxims o menys canvis per proposta.")
+            nothing = ("Nothing was added to the patch. ", "No s'ha afegit res a la millora. ")
+        super().__init__(f"Claude did not finish the proposal (reason: {reason}). {nothing[0]}".strip() + (hint[0] if full else ""),
+                         f"Claude no ha acabat la proposta (motiu: {reason}). {nothing[1]}".strip() + (hint[1] if full else ""), 502)
+        self.reason = reason
 
 
 @dataclass
 class Reply:
     text: str
     usage: dict[str, int] | None
-    error: str | None
+    error: Problem | None
 
     def proposal(self, max_changes: int = MAX_CHANGES) -> dict[str, Any]:
         if self.error:
-            raise Problem(self.error, 502)
+            raise self.error
         return parse(self.text, max_changes)
 
     def architecture(self) -> dict[str, Any]:
         if self.error:
-            raise Problem(self.error.replace("No s'ha afegit res a la millora. ", "").replace(" o menys canvis per proposta", ""), 502)
+            raise Unfinished(self.error.reason, architecture=True) if isinstance(self.error, Unfinished) else self.error
         return parse_architecture(self.text)
 
 
 def clean(value: Any, most: int) -> str:
-    """Text de l'LLM que sempre es pot desar i enviar: un caràcter a mitges no es pot escriure en UTF-8."""
+    """LLM text that can always be saved and sent: half a character cannot be written in UTF-8."""
     return str(value).encode("utf-8", "replace").decode()[:most]
 
 
@@ -342,32 +377,38 @@ def name(value: Any) -> Any:
 
 
 def parse(text: str, max_changes: int = MAX_CHANGES) -> dict[str, Any]:
-    bad = "Proposta no vàlida: {}. No s'ha afegit res a la millora."
+    def bad(en: str, ca: str) -> Problem:
+        return Problem(f"Invalid proposal: {en}. Nothing was added to the patch.",
+                       f"Proposta no vàlida: {ca}. No s'ha afegit res a la millora.", 502)
+
     try:
         data = json.loads(text)
     except ValueError:
-        raise Problem(bad.format("l'LLM no ha respost amb el format demanat"), 502)
+        raise bad("the LLM did not reply in the requested format", "l'LLM no ha respost amb el format demanat")
     changes = data.get("changes") if isinstance(data, dict) else None
     if not isinstance(changes, list) or not all(isinstance(c, dict) for c in changes):
-        raise Problem(bad.format("no hi ha cap llista de canvis"), 502)
+        raise bad("there is no list of changes", "no hi ha cap llista de canvis")
     if not changes:
-        raise Problem("L'LLM no ha proposat cap canvi. Prova d'escriure un objectiu més concret.", 502)
+        raise Problem("The LLM proposed no change. Try writing a more specific goal.",
+                      "L'LLM no ha proposat cap canvi. Prova d'escriure un objectiu més concret.", 502)
     if len(changes) > max_changes:
-        raise Problem(bad.format(f"té {len(changes)} canvis i el màxim és {max_changes}"), 502)
+        raise bad(f"it has {len(changes)} changes and the maximum is {max_changes}",
+                  f"té {len(changes)} canvis i el màxim és {max_changes}")
     return {"summary": clean(data.get("summary", ""), 600),
             "changes": [{"param": name(c.get("param")), "index": c.get("index"), "after": c.get("value"),
                          "reason": clean(c.get("reason", ""), 300)} for c in changes]}
 
 
 def parse_architecture(text: str) -> dict[str, Any]:
-    """Només en mira la forma. Si l'arquitectura és vàlida, ho decideix `architecture.check`."""
+    """Only checks the shape. `architecture.check` decides whether the architecture is valid."""
     try:
         data = json.loads(text)
         layers: Layers = data["layers"]
         if not isinstance(layers, list) or not all(isinstance(x, dict) for x in layers):
             raise ValueError
     except (ValueError, KeyError, TypeError):
-        raise Problem("Proposta no vàlida: l'LLM no ha respost amb el format demanat.", 502) from None
+        raise Problem("Invalid proposal: the LLM did not reply in the requested format.",
+                      "Proposta no vàlida: l'LLM no ha respost amb el format demanat.", 502) from None
     return {"summary": clean(data.get("summary", ""), 600),
             "layers": [{"units": x.get("units"), "activation": name(x.get("activation")), "reason": clean(x.get("reason", ""), 300)}
                        for x in layers]}

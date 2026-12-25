@@ -1,25 +1,27 @@
-"""Rondes: tornar a proposar sabent l'efecte de la millora anterior, a mà o automàticament fins a una fita."""
+"""Rounds: proposing again knowing the effect of the previous patch, by hand or automatically up to a target."""
 from __future__ import annotations
 
 import threading
 import time
 import uuid
 from collections.abc import Callable
+from contextvars import copy_context
 from typing import Any
 
+from .i18n import both, speak, tr
 from .llm import LLM, MAX_TOKENS, Failure, Reply, Task, weights_task
 from .store import Problem, Workspace, apply, check_changes, drain
 
 HISTORY = 20
-LISTED = 12  # Canvis que es detallen a cada línia de l'historial.
-PAUSE = 5  # Segons abans de repetir una petició fallida. Es dobla a cada error seguit, fins a un minut.
-MIN_TOKENS = 4000  # Per sota d'això, la resposta sortiria tallada gairebé sempre.
+LISTED = 12  # Changes detailed on each history line.
+PAUSE = 5  # Seconds before retrying a failed request. Doubles with each consecutive error, up to a minute.
+MIN_TOKENS = 4000  # Below this, the reply would almost always be cut off.
 
 Changes = list[dict[str, Any]]
 
 
 class Halt(Exception):
-    """L'execució s'ha aturat mentre arribava una resposta."""
+    """The run was stopped while a reply was arriving."""
 
 
 def place(c: dict[str, Any]) -> tuple:
@@ -31,12 +33,12 @@ def num(x: float) -> str:
 
 
 def patch_key(changes: Changes) -> frozenset:
-    """El que distingeix una millora d'una altra, amb els 4 decimals que veu l'LLM."""
+    """What tells one patch from another, with the 4 decimals the LLM sees."""
     return frozenset((place(c), round(c["after"], 4)) for c in changes if round(c["after"], 4) != round(c["before"], 4))
 
 
 def combine(proposed: Changes, fixed: Changes, excluded: Changes) -> Changes:
-    """El conjunt que s'avaluaria: sense els pesos fets a mà o descartats, i amb els fets a mà."""
+    """The set that would be evaluated: without hand-made or discarded weights, plus the hand-made ones."""
     skip = {place(c) for c in [*fixed, *excluded]}
     return [*(c for c in proposed if place(c) not in skip), *fixed]
 
@@ -44,60 +46,65 @@ def combine(proposed: Changes, fixed: Changes, excluded: Changes) -> Changes:
 def check_new(changes: Changes, tried: list[Changes]) -> None:
     key = patch_key(changes)
     if not key:
-        raise Problem("La proposta no canvia cap pes.", 422)
+        raise Problem("The proposal changes no weight.", "La proposta no canvia cap pes.", 422)
     if key in map(patch_key, tried):
-        raise Problem("Aquests canvis ja s'han provat.", 422)
+        raise Problem("These changes have already been tried.", "Aquests canvis ja s'han provat.", 422)
 
 
 def listed(changes: Changes) -> str:
-    more = f" i {len(changes) - LISTED} més" if len(changes) > LISTED else ""
+    more = f" and {len(changes) - LISTED} more" if len(changes) > LISTED else ""
     return ", ".join(f"{c['param']}{c['index']} = {num(c['after'])}" for c in changes[:LISTED]) + more
 
 
 def measured(changes: Changes, val: dict[str, Any]) -> dict[str, Any]:
-    """El que el registre de propostes guarda d'una millora avaluada. Sempre en el mateix ordre, per no repetir-ne cap."""
+    """What the proposal log keeps of an evaluated patch. Always in the same order, so none is repeated."""
     return {"changes": [{k: c[k] for k in ("param", "index", "before", "after", "author")} for c in sorted(changes, key=place)],
             **{k: val[k] for k in ("correct", "total", "loss")}}
 
 
 def brief(w: Workspace, base: str, goal: str, best: dict[str, Any] | None = None, last: dict[str, Any] | None = None,
-          excluded: Changes = (), history: list[dict[str, Any]] = (), error: str = "",
+          excluded: Changes = (), history: list[dict[str, Any]] = (), error: Problem | None = None,
           judge: Callable[[dict[str, Any]], str] | None = None) -> str:
-    """El text que rep l'LLM. `best` i `last` són avaluacions: {"changes", "val"}. `judge` en diu els criteris."""
+    """The text the LLM gets, in English. `best` and `last` are evaluations: {"changes", "val"}. `judge` states the criteria."""
+    with speak("en"):
+        return _brief(w, base, goal, best, last, excluded, history, error, judge)
+
+
+def _brief(w, base, goal, best, last, excluded, history, error, judge) -> str:
     ref = w.version(base)["evaluation"]["val"]
     parts = [w.adapter.llm_context(w.state(base), ref)]
 
     def show(title: str, e: dict[str, Any]) -> None:
         lines = [f"{c['param']}{c['index']}: {num(c['before'])} -> {num(c['after'])}"
-                 + (" (fet a mà)" if c["author"] == "manual" else "") for c in e["changes"]]
+                 + (" (made by hand)" if c["author"] == "manual" else "") for c in e["changes"]]
         parts.append("\n".join([title, *lines, w.adapter.llm_effect(ref, e["val"]),
-                                *([f"Criteris: {judge(e)}."] if judge else [])]))
+                                *([f"Criteria: {judge(e)}."] if judge else [])]))
 
     if best:
-        show("Millora avaluada de la qual has de partir, sobre els pesos de dalt:", best)
+        show("Evaluated patch you must start from, on top of the weights above:", best)
         if any(c["author"] == "manual" for c in best["changes"]):
-            parts.append("Els canvis fets a mà es mantenen tal com són. No proposis cap altre valor per a aquests pesos.")
+            parts.append("Changes made by hand are kept as they are. Do not propose another value for those weights.")
     if last:
-        show("Últim intent, que no ha millorat el resultat:", last)
+        show("Last attempt, which did not improve the result:", last)
     if excluded:
-        parts.append("L'usuari ha descartat canvis en aquests pesos. No els toquis: "
+        parts.append("The user discarded changes to these weights. Do not touch them: "
                      + ", ".join(f"{c['param']}{c['index']}" for c in excluded))
     if history:
-        parts.append("\n".join(["Resultat de les rondes anteriors:",
+        parts.append("\n".join(["Results of earlier rounds:",
                                 *(f"- {w.adapter.llm_line(ref, e['val'])}" + (f"; {judge(e)}" if judge else "")
-                                  + f"; canvis: {listed(e['changes'])}" for e in history[-HISTORY:])]))
+                                  + f"; changes: {listed(e['changes'])}" for e in history[-HISTORY:])]))
     if error:
-        parts.append(f"La teva última resposta no era vàlida: {error}")
-    parts.append(f"Objectiu de l'usuari: {goal}")
+        parts.append(f"Your last reply was not valid: {error.message}")
+    parts.append(f"User's goal: {goal}")
     return "\n\n".join(parts)
 
 
 class Late(Exception):
-    """S'ha acabat el temps mentre es treballava en una ronda."""
+    """Time ran out while working on a round."""
 
 
 class Run:
-    """Itera sense intervenció fins a la fita o fins que salta un límit. Aquesta proposa millores; `ArchRun`, arquitectures."""
+    """Iterates unattended up to the target or until a limit trips. This one proposes patches; `ArchRun`, architectures."""
 
     mode = "weights"
 
@@ -108,50 +115,65 @@ class Run:
         known = {m["id"]: m for m in self.metrics()}
         ids = [c["metric"] for c in spec["criteria"]]
         if any(i not in known for i in ids):
-            raise Problem("Aquest model no té aquesta mètrica.", 422)
+            raise Problem("This model does not have that metric.", "Aquest model no té aquesta mètrica.", 422)
         if len(set(ids)) < len(ids):
-            raise Problem("Cada mètrica només pot sortir una vegada.", 422)
-        self.criteria = [{**known[c["metric"]], "target": c["target"]} for c in spec["criteria"]]
+            raise Problem("Each metric can only appear once.", "Cada mètrica només pot sortir una vegada.", 422)
+        self.wanted = [(c["metric"], c["target"]) for c in spec["criteria"]]
         for c in self.criteria:
             if not c["min"] <= c["target"] <= c["max"] or (c["integer"] and c["target"] % 1):
-                raise Problem(f"El valor de «{c['label']}» ha de ser {'un enter ' if c['integer'] else ''}entre {c['min']} i {c['max']}.", 422)
+                raise Problem(*both(lambda: tr(
+                    f"The value of “{self.named(c['id'])}” must be {'an integer ' if c['integer'] else ''}between {c['min']} and {c['max']}.",
+                    f"El valor de «{self.named(c['id'])}» ha de ser {'un enter ' if c['integer'] else ''}entre {c['min']} i {c['max']}.")), 422)
         limits, price = spec["limits"], spec["price"]
         if limits["rounds"] is None and limits["seconds"] is None and limits["usd"] is None:
-            raise Problem("Posa com a mínim un límit de rondes, de temps o de cost.", 422)
+            raise Problem("Set at least a limit on rounds, time or cost.", "Posa com a mínim un límit de rondes, de temps o de cost.", 422)
         spec["aim"] = "; ".join(self.aim(c) for c in self.criteria)
+        # The language of whoever started the run: it decides how the LLM explains itself.
+        self.context = copy_context()
         self.ref: dict[str, Any]
         self.best: dict[str, Any]
         self.setup()
         self.last: dict[str, Any] | None = None
-        self.error = ""
+        self.error: Problem | None = None
         self.evals: list[dict[str, Any]] = []
         self.rounds: list[dict[str, Any]] = []
-        self.marks: dict[int, tuple[str, int]] = {}  # On és cada resultat de `evals`.
+        self.marks: dict[int, tuple[str, int]] = {}  # Where each result of `evals` is.
         self.best_n: int | None = None
         self.best_id: str | None = None
-        self.risk = 0.0  # Cost màxim de les respostes interrompudes, que l'API no informa.
+        self.risk = 0.0  # Maximum cost of interrupted replies, which the API does not report.
         self.warning = ""
         self.tokens = {"input": 0, "output": 0}
         self.status, self.reason, self.message = "running", None, ""
         self.start = self.end = time.monotonic()
         self.lock, self.halt = threading.Lock(), threading.Event()
         if self.done(self.best):
-            raise Problem("El punt de partida ja compleix tots els criteris. Fes-los més exigents o afegeix-ne algun.", 422)
+            raise Problem("The starting point already meets every criterion. Make them stricter or add one.",
+                          "El punt de partida ja compleix tots els criteris. Fes-los més exigents o afegeix-ne algun.", 422)
         if limits["usd"] is not None and not price:
-            raise Problem("Per limitar el cost calen els preus del model.", 422)
+            raise Problem("Limiting the cost requires the model's prices.", "Per limitar el cost calen els preus del model.", 422)
         self.first = self.request()
         if not self.first:
-            raise Problem("El límit de cost no arriba ni per a una ronda. Apuja'l o tria un model més barat.", 422)
+            raise Problem("The cost limit does not cover even one round. Raise it or choose a cheaper model.",
+                          "El límit de cost no arriba ni per a una ronda. Apuja'l o tria un model més barat.", 422)
 
-    # El que canvia segons què es proposa.
+    @property
+    def criteria(self) -> list[dict[str, Any]]:
+        """Labels and units in the language of whoever is asking now."""
+        known = {m["id"]: m for m in self.metrics()}
+        return [{**known[i], "target": target} for i, target in self.wanted]
+
+    def named(self, metric: str) -> str:
+        return next(m["label"] for m in self.metrics() if m["id"] == metric)
+
+    # What changes with the thing being proposed.
 
     def metrics(self) -> list[dict[str, Any]]:
         return self.w.adapter.metrics()
 
     def setup(self) -> None:
-        """Defineix `ref`, amb què es compara, i `best`, el punt de partida."""
+        """Sets `ref`, what results are compared with, and `best`, the starting point."""
         s = self.spec
-        # Es torna a mesurar: les versions desades fa temps poden no tenir totes les mètriques.
+        # Measured again: versions saved long ago may not have every metric.
         self.ref = {"changes": [], "val": drain(self.w.adapter.evaluate(self.w.state(s["base"]), "val"))}
         self.best = s["start"] or self.ref
         self.fixed = [c for c in self.best["changes"] if c["author"] == "manual"]
@@ -169,33 +191,33 @@ class Run:
         return reply.proposal(self.spec["max_changes"])
 
     def attempt(self, out: dict[str, Any]) -> dict[str, Any]:
-        """Valida la proposta i la mesura. El resultat porta sempre `val`."""
+        """Validates the proposal and measures it. The result always has `val`."""
         state = self.w.state(self.spec["base"])
         proposed = [{**c, "author": "llm", "proposed": None} for c in check_changes(state, out["changes"])]
         changes = combine(proposed, self.fixed, self.spec["excluded"])
         if len(changes) == len(self.fixed):
-            raise Problem("Tots els canvis eren en pesos fets a mà o descartats.")
+            raise Problem("Every change was to a hand-made or discarded weight.", "Tots els canvis eren en pesos fets a mà o descartats.")
         check_new(changes, self.tried)
         self.tried.append(changes)
         return {"changes": changes, "val": drain(self.w.adapter.evaluate(apply(state, changes), "val"))}
 
     def store(self, e: dict[str, Any]) -> tuple[str, dict[str, Any]]:
-        """Guarda el resultat. Retorna l'identificador i els camps que veurà la interfície."""
+        """Keeps the result. Returns its identifier and the fields the interface will see."""
         key = self.keep(e, self.best_id)
         return key, {"changes": e["changes"], "val": e["val"], "evaluation": key}
 
     def result(self, e: dict[str, Any]) -> dict[str, Any]:
-        """La mesura d'aquesta ronda per al registre."""
+        """This round's measurement for the log."""
         return measured(e["changes"], e["val"])
 
     def measure(self, metric: str, e: dict[str, Any]) -> float:
         return self.w.adapter.score(metric, self.ref["val"], e["val"])
 
     def choose(self, e: dict[str, Any]) -> dict[str, Any]:
-        """La millor després d'una ronda nova. Pot ser aquesta, la que ja ho era o una d'anterior."""
+        """The best after a new round: this one, the previous best or an earlier one."""
         return e if self.rank(e) > self.rank(self.best) else self.best
 
-    # El que és comú.
+    # What is shared.
 
     def remaining(self) -> float | None:
         most = self.spec["limits"]["seconds"]
@@ -206,7 +228,7 @@ class Run:
         return f"{c['label']} {'≥' if c['better'] == 'max' else '≤'} {c['target']:g} {c['unit']}".rstrip()
 
     def scores(self, e: dict[str, Any]) -> list[dict[str, Any]]:
-        """El valor de cada criteri i si es compleix, en l'ordre en què s'han definit."""
+        """The value of each criterion and whether it is met, in the order they were defined."""
         out = []
         for c in self.criteria:
             v = self.measure(c["id"], e)
@@ -217,12 +239,13 @@ class Run:
         return all(s["ok"] for s in self.scores(e))
 
     def rank(self, e: dict[str, Any]) -> tuple[float, ...]:
-        """Primer, quantes condicions compleix; si empaten, la mètrica principal."""
+        """First, how many conditions are met; on a tie, the main metric."""
         main, *rest = self.scores(e)
         return sum(s["ok"] for s in rest), main["value"] if self.criteria[0]["better"] == "max" else -main["value"]
 
     def judge(self, e: dict[str, Any]) -> str:
-        return "; ".join(f"{c['label']}: {s['value']:.4g} {c['unit']}".rstrip() + (" (es compleix)" if s["ok"] else " (no es compleix)")
+        """For the LLM, so it is called while speaking English."""
+        return "; ".join(f"{c['label']}: {s['value']:.4g} {c['unit']}".rstrip() + (" (met)" if s["ok"] else " (not met)")
                          for c, s in zip(self.criteria, self.scores(e)))
 
     @property
@@ -233,35 +256,37 @@ class Run:
         return (self.tokens["input"] * p["input"] + self.tokens["output"] * p["output"]) / 1e6
 
     def request(self) -> tuple[str, dict[str, Any]] | None:
-        """La petició següent, o None si la pitjor ronda possible superaria el límit de cost."""
+        """The next request, or None if the worst possible round would exceed the cost limit."""
         s = self.spec
-        main, *rest = [self.aim(c) for c in self.criteria]
-        goal = f"arribar a {main}" + (f", complint també: {'; '.join(rest)}" if rest else "") + ". No depenguis de cap punt concret."
-        goal += f" Ara, el millor punt té {self.judge(self.best)}."
-        if s["goal"]:
-            goal += f" Indicació: {s['goal']}"
-        text, task = self.compose(goal), self.task()
+        with speak("en"):
+            main, *rest = [self.aim(c) for c in self.criteria]
+            goal = f"reach {main}" + (f", while also meeting: {'; '.join(rest)}" if rest else "") + ". Do not rely on any single point."
+            goal += f" So far, the best one has {self.judge(self.best)}."
+            if s["goal"]:
+                goal += f" Hint: {s['goal']}"
+            text = self.compose(goal)
+        task = self.context.copy().run(self.task)
         cap = s["max_tokens"] or (MAX_TOKENS if s["provider"]["kind"] == "claude" else None)
         body = self.llm.body(s["provider"], s["model"], text, cap, s["effort"], task=task)
         usd, price = s["limits"]["usd"], s["price"]
         if usd is None:
             return text, body
-        # Compta 2 caràcters per token, a l'alça, perquè les xifres en gasten molts.
+        # Counts 2 characters per token, on the high side, because digits use many.
         left = usd - (self.cost or 0) - self.risk - len(str(body)) / 2 * price["input"] / 1e6
         room = int(left * 1e6 / price["output"]) if price["output"] else (cap or MAX_TOKENS) if left > 0 else 0
         if room < min(MIN_TOKENS, cap or MIN_TOKENS):
             return None
         return text, self.llm.body(s["provider"], s["model"], text, min(cap, room) if cap else None, s["effort"], task=task)
 
-    def finish(self, reason: str, message: str) -> None:
+    def finish(self, reason: str, en: str, ca: str) -> None:
         with self.lock:
             if self.status == "running":
-                self.status, self.reason, self.message, self.end = "done", reason, message, time.monotonic()
+                self.status, self.reason, self.message, self.end = "done", reason, tr(en, ca), time.monotonic()
                 self.warning = ""
                 self.halt.set()
 
     def stop(self) -> None:
-        self.finish("stopped", "Aturat a mà.")
+        self.finish("stopped", "Stopped by hand.", "Aturat a mà.")
 
     def check(self) -> None:
         if self.status != "running":
@@ -274,12 +299,12 @@ class Run:
             except Halt:
                 pass
             except Problem as e:
-                self.finish("error", e.message)
+                self.finish("error", e.en, e.ca)
             except Exception as e:
-                self.finish("error", f"Error inesperat: {type(e).__name__}.")
+                self.finish("error", f"Unexpected error: {type(e).__name__}.", f"Error inesperat: {type(e).__name__}.")
 
         self.start = time.monotonic()
-        threading.Thread(target=work, name=f"iteració-{self.id}", daemon=True).start()
+        threading.Thread(target=copy_context().run, args=(work,), name=f"run-{self.id}", daemon=True).start()
 
     def loop(self) -> None:
         s, limits = self.spec, self.spec["limits"]
@@ -288,25 +313,29 @@ class Run:
         while self.status == "running":
             left = self.remaining()
             if limits["rounds"] is not None and len(self.rounds) >= limits["rounds"]:
-                return self.finish("rounds", f"S'ha arribat al màxim de rondes ({limits['rounds']}).")
+                return self.finish("rounds", f"The maximum number of rounds was reached ({limits['rounds']}).",
+                                   f"S'ha arribat al màxim de rondes ({limits['rounds']}).")
             if left is not None and left <= 0:
-                return self.finish("time", "S'ha acabat el temps.")
+                return self.finish("time", "Time ran out.", "S'ha acabat el temps.")
             if limits["stalled"] is not None and stalled >= limits["stalled"]:
-                return self.finish("stalled", f"Rondes seguides sense millorar: {stalled}.")
+                return self.finish("stalled", f"Rounds in a row without improvement: {stalled}.",
+                                   f"Rondes seguides sense millorar: {stalled}.")
             if limits["invalid"] is not None and invalid >= limits["invalid"]:
-                return self.finish("invalid", f"Propostes no vàlides seguides: {invalid}.")
+                return self.finish("invalid", f"Invalid proposals in a row: {invalid}.", f"Propostes no vàlides seguides: {invalid}.")
             if limits["usd"] is not None and self.rounds and self.cost is None:
-                return self.finish("cost", "El proveïdor no informa dels tokens i no es pot controlar el cost.")
+                return self.finish("cost", "The provider does not report tokens, so the cost cannot be controlled.",
+                                   "El proveïdor no informa dels tokens i no es pot controlar el cost.")
             nxt = nxt or self.request()
             if not nxt:
-                return self.finish("cost", "Una altra ronda podria superar el límit de cost.")
+                return self.finish("cost", "Another round could exceed the cost limit.",
+                                   "Una altra ronda podria superar el límit de cost.")
             (text, body), nxt = nxt, None
             waits = [x for x in (limits["wait"], left) if x is not None]
             try:
                 reply = self.llm.ask(s["provider"], body, min(waits, default=None), self.check)
             except Failure as x:
                 if left is not None and time.monotonic() - self.start >= limits["seconds"]:
-                    return self.finish("time", "S'ha acabat el temps mentre l'LLM responia.")
+                    return self.finish("time", "Time ran out while the LLM was replying.", "S'ha acabat el temps mentre l'LLM responia.")
                 errors += 1
                 if not x.retry or (limits["errors"] is not None and errors >= limits["errors"]):
                     raise
@@ -314,7 +343,9 @@ class Run:
                 if x.charged and s["price"] and cap:
                     self.risk += (len(str(body)) / 2 * s["price"]["input"] + cap * s["price"]["output"]) / 1e6
                 pause = min(60, PAUSE * 2 ** min(errors - 1, 10))
-                self.warning = f"{x.message.rstrip('.')}. Errors seguits: {errors}. Es torna a provar d'aquí a {pause:g} s."
+                said = x.message.rstrip(".")
+                self.warning = tr(f"{said}. Errors in a row: {errors}. Retrying in {pause:g} s.",
+                                  f"{said}. Errors seguits: {errors}. Es torna a provar d'aquí a {pause:g} s.")
                 self.halt.wait(pause if left is None else max(0, min(pause, limits["seconds"] - (time.monotonic() - self.start))))
                 continue
             if self.status != "running":
@@ -329,16 +360,17 @@ class Run:
                 summary = out["summary"]
                 e = self.attempt(out)
             except Late:
-                self.record(s, text, reply.text, summary, "S'ha acabat el temps.")
-                return self.finish("time", "S'ha acabat el temps mentre es mesurava l'última proposta.")
+                self.record(s, text, reply.text, summary, tr("Time ran out.", "S'ha acabat el temps."))
+                return self.finish("time", "Time ran out while the last proposal was being measured.",
+                                   "S'ha acabat el temps mentre es mesurava l'última proposta.")
             except Problem as x:
-                entry["error"] = self.error = x.message
+                entry["error"], self.error = x.message, x
                 invalid, stalled = invalid + 1, stalled + 1
             entry["proposal"] = self.record(s, text, reply.text, summary, entry["error"], [self.result(e)] if e else [])
             if e:
                 key, shown = self.store(e)
                 entry.update(shown, scores=self.scores(e))
-                self.error, invalid = "", 0
+                self.error, invalid = None, 0
                 self.evals.append(e)
                 self.marks[id(e)] = key, entry["n"]
                 best = self.choose(e)
@@ -348,7 +380,8 @@ class Run:
                 self.best_id, self.best_n = self.marks.get(id(best), (None, None))
             self.rounds.append(entry)
             if e and self.done(e):
-                return self.finish("target", f"La ronda {entry['n']} compleix tots els criteris a validació.")
+                return self.finish("target", f"Round {entry['n']} meets every criterion on validation.",
+                                   f"La ronda {entry['n']} compleix tots els criteris a validació.")
 
     def view(self, since: int = 0) -> dict[str, Any]:
         s = self.spec

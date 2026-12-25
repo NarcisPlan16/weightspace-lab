@@ -19,7 +19,7 @@ def preview(c, provider, **kw):
     ("claude", lambda b: b["output_config"]["effort"]),
     ("ollama", lambda b: b["reasoning_effort"]),
 ])
-def test_l_effort_escollit_s_envia_i_queda_al_registre(api, fake, provider, sent):
+def test_the_chosen_effort_is_sent_and_logged(api, fake, provider, sent):
     fake.reply = REPLY
     pre = preview(api, provider, effort="low").json()
     assert sent(pre["request"]) == "low"
@@ -29,22 +29,22 @@ def test_l_effort_escollit_s_envia_i_queda_al_registre(api, fake, provider, sent
 
 
 @pytest.mark.parametrize("provider", ["claude", "ollama"])
-def test_per_defecte_no_s_envia_cap_effort(api, provider):
+def test_by_default_no_effort_is_sent(api, provider):
     body = preview(api, provider).json()["request"]
     assert "reasoning_effort" not in body and "effort" not in body.get("output_config", {})
 
 
-def test_un_nivell_desconegut_es_rebutja(api):
+def test_an_unknown_level_is_rejected(api):
     assert preview(api, "claude", effort="enorme").status_code == 422
 
 
-def test_la_iteracio_automatica_fa_servir_l_effort(api):
+def test_the_automatic_iteration_uses_the_effort(api):
     r = preview(api, "claude", goal="", effort="max", auto={"criteria": [{"metric": "accuracy", "target": 100}], "limits": {"rounds": 1}})
     assert r.status_code == 200, r.text
     assert r.json()["request"]["output_config"]["effort"] == "max"
 
 
-def test_els_nivells_de_cada_model():
+def test_the_levels_of_each_model():
     caps = {"effort": {"supported": True, "low": {"supported": True}, "medium": {"supported": True},
                        "high": {"supported": True}, "xhigh": {"supported": False}, "max": {"supported": True}}}
 
@@ -59,7 +59,7 @@ def test_els_nivells_de_cada_model():
     assert ollama["models"][0]["efforts"] == ["low", "medium", "high"]
 
 
-def test_resposta_tallada_suggereix_baixar_l_effort(api, fake):
+def test_a_truncated_reply_suggests_lowering_effort(api, fake):
     fake.reply, fake.stop = REPLY, "max_tokens"
     pre = preview(api, "claude", effort="max").json()
     job = wait(api, api.post(f"/api/previews/{pre['id']}/send"))

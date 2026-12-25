@@ -1,0 +1,65 @@
+---
+title: "Installation"
+---
+
+## Requirements
+
+- Python 3.11 or later.
+- Node 20.19 or later, only if the interface has to be built.
+
+## Run it
+
+In PowerShell, from the root of the repository:
+
+```powershell
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+pip install -r backend/requirements.txt
+cd backend
+python -m uvicorn --factory weightspace.app:create_app --port 8000
+```
+
+Open http://localhost:8000. The backend only accepts `localhost` and `127.0.0.1`.
+
+The backend serves the interface from `frontend/dist`. If it is not there, build it and restart the backend:
+
+```powershell
+cd frontend
+npm ci
+npm run build
+```
+
+## First model
+
+The first time, the app offers to train the example MLP: 2-8-8-1 with `tanh`, 105 parameters, on synthetic two-moons data. It stops early on purpose, to leave room for improvement.
+
+If you already have a 2D MLP saved by WeightSpace Lab, copy it to `data/models` and reload the page.
+
+## Connect an LLM
+
+Keys go in the `.secrets` file, at the root. Git ignores it and it never reaches the browser.
+
+```powershell
+Copy-Item .secrets.example .secrets
+notepad .secrets
+```
+
+An environment variable with the same name takes precedence. The file is unencrypted text: do not share it.
+
+| Provider | Setup |
+|---|---|
+| Claude | `ANTHROPIC_API_KEY` in `.secrets`. |
+| Ollama | If it is running on `localhost:11434`, its models show up on their own. |
+| Compatible with the OpenAI API | Copy `llm.example.json` to `llm.json`, edit it and restart the backend. `key_env` is the name of the key inside `.secrets`, not the key. |
+
+If you create `llm.json`, it replaces the default list: keep the Claude and Ollama entries in it if you want them.
+
+## Local data
+
+Everything is saved in `data/` (not pushed to Git). The `WEIGHTSPACE_DATA` variable lets you pick another folder.
+
+| Folder | Contents |
+|---|---|
+| `data/models` | `.pt` models. |
+| `data/versions` | Saved versions of each model, as JSON. |
+| `data/proposals` | What was sent to each LLM, what it replied and what was measured. |

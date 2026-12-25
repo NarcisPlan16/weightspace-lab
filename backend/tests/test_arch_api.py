@@ -22,7 +22,7 @@ def arch(*layers, summary="s"):
 
 
 class FakeLLM:
-    """Respon cada petició amb la resposta següent; l'última es repeteix."""
+    """Answers each request with the next reply; the last one repeats."""
 
     def __init__(self):
         self.replies, self.sent, self.delay = [arch((4, "tanh"))], [], 0
@@ -83,13 +83,13 @@ def save(c, t, ref, name="compacta", **kw):
     return c.post(f"{M}/architectures", json={"trained": t["id"], "reference": ref["id"], "version": "original", "name": name, **kw})
 
 
-def test_el_model_diu_la_seva_arquitectura(api):
+def test_the_model_reports_its_architecture(api):
     m = api.get(M).json()
     assert m["layers"] == T(8, 8) and m["origin"] is None
     assert [x["id"] for x in m["arch_metrics"]] == [*(x["id"] for x in m["metrics"]), "params", "params_cut", "ops_cut", "drop"]
 
 
-def test_flux_sencer(api, make, fake, tmp_path):
+def test_the_whole_flow(api, make, fake, tmp_path):
     before = (tmp_path / "models/mlp-2d.pt").read_bytes()
     ref = reference(api)
     assert ref["verdict"] is None and "state" not in ref and len(ref["runs"]) == 2
@@ -119,7 +119,7 @@ def test_flux_sencer(api, make, fake, tmp_path):
 
 
 def with_origin(c, fake):
-    """Desa un model nou, «compacta», amb una activació escrita com a fórmula."""
+    """Saves a new model, «compacta», with an activation written as a formula."""
     ref = reference(c)
     fake.replies = [arch((8, "x * sigmoid(1.5 * x)"), (8, "tanh"))]
     t = train(c, propose(c, ref)["result"]["layers"], ref["id"])["result"]
@@ -133,7 +133,7 @@ def exported(c, tmp_path, vid):
     return torch.load(path, weights_only=True), c.get(f"/api/models/{path.stem}").json()
 
 
-def test_exportar_conserva_activacions_i_origen(api, fake, tmp_path):
+def test_export_keeps_activations_and_origin(api, fake, tmp_path):
     old = with_origin(api, fake)
     _, new = exported(api, tmp_path, "original")
     assert new["layers"] == old["layers"] and old["layers"][0]["activation"] == "x * sigmoid(1.5 * x)"
@@ -141,7 +141,7 @@ def test_exportar_conserva_activacions_i_origen(api, fake, tmp_path):
     assert new["versions"][0]["evaluation"] == old["versions"][0]["evaluation"]
 
 
-def test_una_versio_canviada_no_hereta_l_origen(api, fake, tmp_path):
+def test_a_changed_version_does_not_inherit_the_origin(api, fake, tmp_path):
     with_origin(api, fake)
     e = wait(api, api.post("/api/models/compacta/evaluate", json={"base": "original", "changes": [CHANGE]}))
     assert api.post("/api/models/compacta/versions", json={"evaluation": e["result"]["evaluation"]}).status_code == 200
@@ -149,13 +149,13 @@ def test_una_versio_canviada_no_hereta_l_origen(api, fake, tmp_path):
     assert blob["origin"] is None and new["origin"] is None and blob["exported"]["version"] == "v1"
 
 
-def test_la_referencia_es_reaprofita(api):
+def test_the_reference_is_reused(api):
     a, b = reference(api), reference(api)
     assert a["id"] == b["id"]
     assert reference(api, recipe={**RECIPE, "seeds": 1})["id"] != a["id"]
 
 
-def test_una_referencia_d_una_altra_recepta(api):
+def test_a_reference_from_another_recipe(api):
     ref = reference(api)
     r = api.post(f"{M}/train", json={"layers": T(4), "size": SIZE, "recipe": {"seeds": 3, "steps": 60}, "reference": ref["id"]})
     assert r.status_code == 409
@@ -167,13 +167,13 @@ def test_una_referencia_d_una_altra_recepta(api):
     (arch((4, "gelu")), {}, "3 canvis"), (arch((8, "tanh"), (8, "tanh")), {}, "ja s'ha provat"),
     (arch((8, "tanh")), {"tried": [T(8)]}, "ja s'ha provat"), (arch((300, "tanh"), (8, "tanh")), {}, "256"),
     (arch((8, "tanh"), (8, "import os")), {}, "Capa 2"), ("no és json", {}, "format")])
-def test_propostes_no_valides(api, fake, reply, arch_kw, why):
+def test_invalid_proposals(api, fake, reply, arch_kw, why):
     fake.replies = [reply]
     j = propose(api, reference(api), arch=arch_kw)
     assert j["status"] == "failed" and why in j["error"] and j["result"] is None
 
 
-def test_nova_no_te_limit_de_canvis(api, fake):
+def test_new_has_no_edit_limit(api, fake):
     fake.replies = [arch((16, "gelu"), (4, "x * sigmoid(x)"), (3, "sin(x)"))]
     ref = reference(api)
     j = propose(api, ref, arch={"objective": "new", "base": None})
@@ -182,7 +182,7 @@ def test_nova_no_te_limit_de_canvis(api, fake):
     assert "2-8-8-1" in fake.text()
 
 
-def test_la_ronda_seguent_parteix_de_l_anterior(api, fake):
+def test_the_next_round_starts_from_the_previous(api, fake):
     ref = reference(api)
     t = train(api, T(8), ref["id"])["result"]
     other = train(api, T(5), ref["id"])["result"]
@@ -191,7 +191,7 @@ def test_la_ronda_seguent_parteix_de_l_anterior(api, fake):
     assert j["result"]["edits"] == 2 and "2-8-1 (tanh)" in fake.text() and "2-5-1 (tanh)" in fake.text()
 
 
-def test_un_model_gran_es_pot_canviar_d_arquitectura_pero_no_de_pesos(api):
+def test_a_large_model_can_change_architecture_but_not_weights(api):
     ref = reference(api)
     t = train(api, T(1500), ref["id"], size=FREE)["result"]
     save(api, t, ref, "gran")
@@ -203,7 +203,7 @@ def test_un_model_gran_es_pot_canviar_d_arquitectura_pero_no_de_pesos(api):
     assert r.status_code == 200, r.text
 
 
-def test_desar_noms(api):
+def test_saving_names(api):
     ref = reference(api)
     t = train(api, T(4), ref["id"])["result"]
     for bad in ("", "  ", "../x", "a/b", "a\\b", "CON", "con.txt", "x.", "a" * 61, "a?b", "a\n"):
@@ -213,7 +213,7 @@ def test_desar_noms(api):
     assert api.get("/api/models/Més petita 2.0").json()["layers"] == T(4)
 
 
-def test_no_reaprofita_versions_d_un_model_esborrat(api, tmp_path):
+def test_versions_of_a_deleted_model_are_not_reused(api, tmp_path):
     ref = reference(api)
     t = train(api, T(4), ref["id"])["result"]
     (tmp_path / "versions/vella").mkdir()
@@ -221,14 +221,14 @@ def test_no_reaprofita_versions_d_un_model_esborrat(api, tmp_path):
     assert save(api, t, ref, "vella").status_code == 409
 
 
-def test_reinici_abans_de_desar(api, make):
+def test_restart_before_saving(api, make):
     ref = reference(api)
     t = train(api, T(4), ref["id"])["result"]
     r = save(make(), t, ref)
     assert r.status_code == 409 and "Torna a entrenar" in r.json()["error"]
 
 
-def test_cancellar_un_entrenament(api):
+def test_cancel_a_training(api):
     j = api.post(f"{M}/train", json={"layers": T(200, 200), "size": FREE, "recipe": {"steps": 100000, "patience": None}}).json()
     time.sleep(0.2)
     t = time.time()
@@ -239,7 +239,7 @@ def test_cancellar_un_entrenament(api):
         time.sleep(0.01)
 
 
-def test_entrenar_una_arquitectura_no_valida(api):
+def test_training_an_invalid_architecture(api):
     r = api.post(f"{M}/train", json={"layers": T(9999), "size": SIZE, "recipe": RECIPE})
     assert r.status_code == 422 and "9.999" in r.json()["error"]
     j = train(api, [{"units": 4, "activation": "log(x)"}])

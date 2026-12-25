@@ -7,7 +7,7 @@ from weightspace.store import Problem
 X = torch.linspace(-3, 3, 13)
 
 
-def test_noms():
+def test_names():
     assert canonical("LeakyReLU") == canonical("leaky_relu") == "leaky_relu"
     assert canonical(" Tanh ") == "tanh"
     assert torch.equal(resolve("GELU")(X), torch.nn.functional.gelu(X))
@@ -21,7 +21,7 @@ def test_formula():
     assert canonical(" x  *  2 ") == "x * 2"
 
 
-def test_una_formula_es_pot_derivar():
+def test_a_formula_is_differentiable():
     x = X.clone().requires_grad_(True)
     resolve("sin(x) + x")(x).sum().backward()
     assert torch.allclose(x.grad, torch.cos(X) + 1)
@@ -30,16 +30,16 @@ def test_una_formula_es_pot_derivar():
 @pytest.mark.parametrize("bad", [
     "", "3", "softmax", "prelu", "rrelu", "x.shape", "__import__('os')", "x if x else 1", "[x]", "sin(x, x)", "max(x)",
     "y + x", "x" + "+x" * 150, "(" * 190, "x +", "True * x", "sin(x=x)", "x // 2", "x % 2", "'a' * x", "1j * x", "x\0"])
-def test_rebutja(bad):
+def test_rejects(bad):
     with pytest.raises(Problem) as e:
         resolve(bad)
     assert e.value.status == 422 and e.value.message
 
 
-def test_potencia_enorme_no_bloqueja():
+def test_a_huge_power_does_not_hang():
     assert not torch.isfinite(resolve("x + 9**9**9")(X)).any()
 
 
-def test_la_forma_canonica_es_pot_tornar_a_llegir():
+def test_the_canonical_form_reads_back():
     long = "x" + "+x" * 99
     assert canonical(canonical(long)) == long and torch.allclose(resolve(canonical(long))(X), 100 * X)

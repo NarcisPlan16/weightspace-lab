@@ -1,12 +1,14 @@
-"""Feines llargues amb progrés i cancel·lació."""
+"""Long jobs with progress and cancellation."""
 from __future__ import annotations
 
 import threading
 import uuid
+from contextvars import copy_context
 from collections import OrderedDict
 from collections.abc import Callable
 from typing import Any
 
+from .i18n import tr
 from .store import Problem
 
 
@@ -53,14 +55,16 @@ class Jobs:
             except Problem as e:
                 job.error, job.status = e.message, "failed"
             except Exception as e:
-                job.error, job.status = f"Error inesperat: {type(e).__name__}.", "failed"
+                job.error = tr(f"Unexpected error: {type(e).__name__}.", f"Error inesperat: {type(e).__name__}.")
+                job.status = "failed"
 
-        threading.Thread(target=run, name=f"feina-{job.id}", daemon=True).start()
+        # The copied context gives the job the language of the request that started it.
+        threading.Thread(target=copy_context().run, args=(run,), name=f"job-{job.id}", daemon=True).start()
         return job
 
     def get(self, jid: str) -> Job:
         if jid not in self.items:
-            raise Problem("Aquesta feina ja no existeix.", 404)
+            raise Problem("This job no longer exists.", "Aquesta feina ja no existeix.", 404)
         return self.items[jid]
 
     def cancel(self, jid: str) -> Job:

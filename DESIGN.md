@@ -1,6 +1,6 @@
 ---
 name: WeightSpace Lab
-description: Eina de ML sòbria per editar pesos i mesurar-ne l'efecte
+description: A plain ML tool for editing weights and measuring the effect
 colors:
   accent: "#274bb5"
   accent-hover: "#1e3c95"
@@ -33,41 +33,44 @@ components:
 ---
 
 ## Overview
-L'estàndard de les eines de ML, ben executat: panells neutres, un sol accent i controls coneguts. Tema clar, pensat per a moltes hores davant d'un monitor.
+The standard of ML tools, well executed: neutral panels, a single accent and familiar controls. Light theme, meant for long hours in front of a monitor.
 
 ## Colors
-L'accent blau marca tres coses: l'acció principal, la selecció i tot el que ha canviat. El verd blavós i el taronja són només per a dades: pesos negatius i positius, classe 0 i classe 1. Verd i vermell indiquen punts arreglats i espatllats. Cap color va sol: el signe, la forma, el traç o el text diuen el mateix.
+The blue accent marks three things: the main action, the selection and everything that has changed. Teal and orange are for data only: negative and positive weights, class 0 and class 1. Green and red mark points fixed and broken. No colour stands alone: the sign, shape, stroke or text says the same.
 
-## Marca
-El símbol són dos claudàtors de matriu amb una cel·la d'accent: el pes que s'edita. El nom va en Public Sans, «WeightSpace» a 700 i «Lab» a 400 en tinta secundària. Geometria i versions a `logo/estil-logo.md`.
+## Brand
+The symbol is two matrix brackets with an accent cell: the weight being edited. The name is set in Public Sans, "WeightSpace" at 700 and "Lab" at 400 in secondary ink. Geometry and versions in `logo/estil-logo.md`.
 
-- A la capçalera i a la benvinguda: `simbol.svg`, sense rajola. Per sota de 640 px la capçalera només ensenya el símbol.
-- Pestanya del navegador: `favicon.svg`, amb els colors del logo sobre una rajola blanca, igual en tema clar i fosc. Els dos fitxers que fa servir l'app són còpies a `frontend/public/`.
-- El blau clar `#93a5da` és només la vora en passar el ratolí per les pestanyes. No porta mai text ni estat sobre blanc.
+- In the header and on the welcome screen: `simbol.svg`, without a tile. Below 640 px the header shows only the symbol.
+- Browser tab: `favicon.svg`, with the logo's colours on a white tile, the same in light and dark themes. The two files the app uses are copies in `frontend/public/`.
+- The light blue `#93a5da` is only the hover border of the tabs. It never carries text or state on white.
 
 ## Typography
-Public Sans per a tot, amb xifres tabulars a les taules. La lletra monoespaiada queda per als identificadors de pesos i les dades enviades.
+Public Sans for everything, with tabular figures in tables. Monospace is kept for weight identifiers and the data sent.
 
 ## Layout
-Capçalera de 48 px amb el context: marca, model i versió oberta. Tres columnes: model i versions (236 px), treball (flexible) i avaluació (388 px). Per sota de 1240 px l'avaluació passa a sota; per sota de 820 px l'arbre es plega. La barra inferior conté l'estat i les accions de la millora a totes les pestanyes. La pestanya ja diu on ets: no es repeteix com a títol.
+A 48 px header with the context: brand, model and open version, then export and the language selector. Three columns: model and versions (236 px), work (flexible) and evaluation (388 px). Below 1240 px the evaluation moves underneath; below 820 px the tree folds. The bottom bar holds the state and actions of the patch on every tab. The tab already says where you are: it is not repeated as a title.
 
 ## Elevation & Depth
-Pla. Les superfícies se separen amb to i línies d'un píxel.
+Flat. Surfaces are separated by tone and one-pixel lines.
 
 ## Components
-- Controls de 32 px (44 px en pantalles estretes). Els desplegables porten la mateixa fletxa i les unitats van dins del camp.
-- Un sol botó principal visible, amb l'acció següent del flux. Si hi ha canvis, «Revisa la petició» passa a secundari.
-- Dreceres: Ctrl/⌘ + Retorn avalua i Ctrl/⌘ + S desa; el botó les ensenya.
-- Formulari: a la vista, el que cal decidir cada vegada; la resta, plegada amb un resum del valor.
-- Proposta: els canvis o el resultat van abans del formulari.
-- Estructura: les capes són les capçaleres de les columnes del diagrama, alineades amb les neurones.
-- Avaluació: una taula d'encerts que també tria el conjunt; després l'efecte, el gràfic i la llegenda (punts i fronteres).
-- Cel·la editada: fons d'accent, valor nou destacat i valor anterior ratllat a sota.
-- Iteració automàtica: un sol panell amb l'estat, cada criteri amb el valor, la fita i si es compleix i cada consum al costat del seu límit.
-- Arquitectura: abans i després en una taula, amb cada canvi escrit, i el veredicte en una frase abans de les xifres.
-- Gràfic: frontera actual en tinta i la de comparació més fina; triangle amunt per als arreglats i avall per als espatllats.
+- 32 px controls (44 px on narrow screens). Dropdowns have the same arrow and units go inside the field.
+- A single visible primary button, with the next action of the flow. If there are changes, "Review the request" becomes secondary.
+- Shortcuts: Ctrl/⌘ + Enter evaluates and Ctrl/⌘ + S saves; the button shows them.
+- Form: what has to be decided every time is visible; the rest is folded with a summary of the value.
+- Proposal: the changes or the result go before the form.
+- Structure: the layers are the column headings of the diagram, aligned with the neurons.
+- Evaluation: a table of correct predictions that also picks the set; then the effect, the chart and the legend (points and boundaries).
+- Edited cell: accent background, new value highlighted and previous value struck through below.
+- Automatic iteration: a single panel with the state, each criterion with its value, target and whether it is met, and each consumption next to its limit.
+- Architecture: before and after in a table, with every change written out, and the verdict in one sentence before the figures.
+- Chart: current boundary in ink and the comparison one thinner; triangle up for fixed and down for broken.
+
+## Languages
+Every visible text exists in English and Catalan, written together where it is used. Layouts must fit the longer of the two.
 
 ## Do's and Don'ts
-- Mostra sempre els punts espatllats al costat dels arreglats, encara que siguin zero.
-- Escriu els nombres amb coma decimal i signe menys tipogràfic.
-- No facis servir l'accent com a decoració ni els colors de dades en controls.
+- Always show broken points next to fixed ones, even when they are zero.
+- Write numbers with the decimal separator of the language (point in English, comma in Catalan) and a typographic minus sign.
+- Do not use the accent as decoration or the data colours in controls.

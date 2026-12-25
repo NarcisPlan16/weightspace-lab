@@ -35,24 +35,24 @@ def other(w):
 
 
 @pytest.mark.parametrize("p", DEFAULTS)
-def test_la_peticio_de_pesos_no_canvia(p):
+def test_the_weights_request_is_unchanged(p):
     text = json.dumps(LLM(DEFAULTS).body(p, "m", "hola"), ensure_ascii=False)
-    assert SYSTEM.replace("MAX_CHANGES", "64") in json.loads(text).get("system", json.loads(text)["messages"][0]["content"])
+    assert SYSTEM.replace("MAX_CHANGES", "64").replace("LANGUAGE", "Catalan") in json.loads(text).get("system", json.loads(text)["messages"][0]["content"])
     assert json.dumps(SCHEMA) in text
 
 
 @pytest.mark.parametrize("p", DEFAULTS)
-def test_la_peticio_d_arquitectura_diu_els_limits(p):
+def test_the_architecture_request_states_the_limits(p):
     body = LLM(DEFAULTS).body(p, "m", "hola", task=architecture_task(Size(layers=3, units=17, params=None), 2))
     text = json.dumps(body, ensure_ascii=False)
-    assert "3 capes ocultes" in text and "17 neurones" in text and "1.000.000 paràmetres" in text and "2 canvis" in text
+    assert "3 hidden layers" in text and "17 units" in text and "1,000,000 parameters" in text and "2 edits" in text
     assert all(n in text for n in NAMED) and "softplus" in text and "min" in text and '"units"' in text
-    assert "param" not in json.dumps(architecture_task(Size(), None).schema) and "canvis" not in architecture_task(Size(), None).system
+    assert "param" not in json.dumps(architecture_task(Size(), None).schema) and "edits" not in architecture_task(Size(), None).system
 
 
-def test_millorar_explica_l_arquitectura_i_els_errors(w, ref):
+def test_improve_explains_the_architecture_and_errors(w, ref):
     text = arch_brief(w, "improve", ref, "Objectiu meu")
-    assert "2-8-8-1 (tanh, tanh)" in text and "105 paràmetres" in text and "Objectiu meu" in text
+    assert "2-8-8-1 (tanh, tanh)" in text and "105 parameters" in text and "Objectiu meu" in text
     median = ref["runs"][ref["median"]]
     assert f"{median['train_loss']:.4g}" in text and f"{median['loss']:.4g}" in text
     x, y = w.adapter.data["val"]
@@ -60,25 +60,25 @@ def test_millorar_explica_l_arquitectura_i_els_errors(w, ref):
     assert wrong and f"({x[wrong[0]][0]:.3f}, {x[wrong[0]][1]:.3f}, {int(y[wrong[0]])})" in text
 
 
-def test_nova_sense_base_no_ensenya_l_actual(w, ref):
+def test_new_without_base_hides_the_current_one(w, ref):
     text = arch_brief(w, "new", ref, "g", base_known=False)
-    assert "2-8-8-1" not in text and "tanh" not in text and "105" not in re.findall(r"(\d+) paràmetres", text)
-    assert f"{ref['low']}" in text and "superar" in text
+    assert "2-8-8-1" not in text and "tanh" not in text and "105" not in re.findall(r"(\d+) parameters", text)
+    assert f"{ref['low']}" in text and "to beat" in text
 
 
-def test_nova_amb_base_l_ensenya_com_a_referencia(w, ref):
+def test_new_with_base_shows_it_as_reference(w, ref):
     text = arch_brief(w, "new", ref, "g", base_known=True)
-    assert "2-8-8-1 (tanh, tanh)" in text and "te'n pots allunyar" in text
+    assert "2-8-8-1 (tanh, tanh)" in text and "move as far from it" in text
 
 
-def test_les_rondes_expliquen_que_s_ha_provat(w, ref, other):
-    text = arch_brief(w, "new", ref, "g", best=other, last=other, history=[other], error="massa gran", judge=lambda t: "criteri X")
-    assert "2-3-1 (tanh)" in text and "Últim intent" in text and "massa gran" in text and "criteri X" in text
-    assert "Arreglats" in text and "Espatllats" in text
+def test_rounds_explain_what_was_tried(w, ref, other):
+    text = arch_brief(w, "new", ref, "g", best=other, last=other, history=[other], error=Problem("too big", "massa gran"), judge=lambda t: "criteri X")
+    assert "2-3-1 (tanh)" in text and "Last attempt" in text and "too big" in text and "criteri X" in text
+    assert "Fixed" in text and "Broken" in text
 
 
 @pytest.mark.parametrize("objective,known", [("improve", True), ("new", True), ("new", False)])
-def test_no_hi_surten_pesos_ni_prova_ni_entrenament(w, ref, other, objective, known):
+def test_no_weights_test_or_training_points(w, ref, other, objective, known):
     text = arch_brief(w, objective, ref, "g", base_known=known, best=other, last=other, history=[other])
     for s in ("test", "train"):
         assert not any(f"({a:.3f}, {b:.3f}," in text for a, b in w.adapter.data[s][0].tolist())
@@ -89,19 +89,19 @@ def reply(value):
     return Reply(value if isinstance(value, str) else json.dumps(value), None, None)
 
 
-def test_llegeix_una_arquitectura():
+def test_reads_an_architecture():
     out = reply({"summary": "s", "layers": [{"units": 4, "activation": "gelu", "reason": "r" * 900}]}).architecture()
     assert out["summary"] == "s" and out["layers"][0]["units"] == 4 and len(out["layers"][0]["reason"]) == 300
     assert reply({"summary": "s", "layers": []}).architecture()["layers"] == []
 
 
 @pytest.mark.parametrize("bad", ["no", [], {"layers": 3}, {"summary": "s"}, {"layers": ["x"]}])
-def test_respostes_no_valides(bad):
+def test_invalid_replies(bad):
     with pytest.raises(Problem):
         reply(bad).architecture()
 
 
-def test_una_arquitectura_tallada_no_parla_de_canvis_de_pesos(monkeypatch):
+def test_a_truncated_architecture_does_not_mention_weight_changes(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "clau-de-prova")
     llm = LLM(DEFAULTS, httpx.MockTransport(lambda r: sse("{", "max_tokens")))
     p = DEFAULTS[0]

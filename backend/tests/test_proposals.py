@@ -1,4 +1,4 @@
-"""El registre de propostes: la resposta literal i cada mesura que se n'ha fet."""
+"""The proposal log: the literal reply and every measurement made of it."""
 import json
 
 import pytest
@@ -24,7 +24,7 @@ def keys(x):
     return set().union(*map(keys, x)) if isinstance(x, list) else set()
 
 
-def test_automatic_guarda_resposta_i_resultat(api, fake, tmp_path):
+def test_automatic_keeps_reply_and_result(api, fake, tmp_path):
     fake.replies = [patch(0.1)]
     run = finish(api, go(api, auto(api, limits={"rounds": 1})))
     r = folder(tmp_path)[run["rounds"][0]["proposal"]["id"]]
@@ -36,7 +36,7 @@ def test_automatic_guarda_resposta_i_resultat(api, fake, tmp_path):
     assert set(result["changes"][0]) == {"param", "index", "before", "after", "author"}
 
 
-def test_una_resposta_no_valida_tambe_es_guarda(api, fake, tmp_path):
+def test_an_invalid_reply_is_kept_too(api, fake, tmp_path):
     fake.replies = ["no és json"]
     run = finish(api, go(api, auto(api, limits={"rounds": 1})))
     assert outcome(api, ask(api))["status"] == "failed"
@@ -45,14 +45,14 @@ def test_una_resposta_no_valida_tambe_es_guarda(api, fake, tmp_path):
     assert all(r["reply"] == "no és json" and "format demanat" in r["error"] and r["results"] == [] for r in saved)
 
 
-def test_un_canvi_no_valid_tambe_es_guarda(api, fake, tmp_path):
+def test_an_invalid_change_is_kept_too(api, fake, tmp_path):
     fake.replies = [patch(101)]
     j = outcome(api, ask(api))
     [r] = folder(tmp_path).values()
     assert j["status"] == "failed" and r["error"] == j["error"] and r["summary"] == "s"
 
 
-def test_resposta_tallada_es_guarda(api, fake, tmp_path):
+def test_a_truncated_reply_is_kept(api, fake, tmp_path):
     fake.stop = "max_tokens"
     finish(api, go(api, auto(api, limits={"rounds": 1})))
     outcome(api, ask(api))
@@ -61,7 +61,7 @@ def test_resposta_tallada_es_guarda(api, fake, tmp_path):
     assert all(r["reply"] == json.dumps(patch(0.0)) and "max_tokens" in r["error"] for r in saved)
 
 
-def test_ronda_a_ronda_hi_afegeix_la_mesura(api, fake, tmp_path):
+def test_round_by_round_adds_the_measurement(api, fake, tmp_path):
     fake.replies = [patch(0.1)]
     p = outcome(api, ask(api))["result"]
     assert folder(tmp_path)[p["id"]]["results"] == []
@@ -72,7 +72,7 @@ def test_ronda_a_ronda_hi_afegeix_la_mesura(api, fake, tmp_path):
     assert [c["author"] for c in a["changes"]] == ["llm"] and sorted(c["author"] for c in b["changes"]) == ["llm", "manual"]
 
 
-def test_arquitectura_guarda_capes_i_recepta(api, fake, tmp_path):
+def test_architecture_keeps_layers_and_recipe(api, fake, tmp_path):
     ref = reference(api)
     fake.replies = [arch((4, "tanh"))]
     run = finish(api, go(api, auto_arch(api, ref, limits={"rounds": 1})))
@@ -89,13 +89,13 @@ def test_arquitectura_guarda_capes_i_recepta(api, fake, tmp_path):
     for _ in range(2):
         assert wait(api, api.post(f"{M}/train", json={**body, "proposal": p["id"]}))["status"] == "done"
     assert [x["params"] for x in folder(tmp_path)[p["id"]]["results"]] == [21]
-    # Tornar a entrenar una ronda automàtica no en repeteix la mesura.
+    # Retraining an automatic round does not repeat its measurement.
     assert wait(api, api.post(f"{M}/train", json={**body, "layers": [{"units": 4, "activation": "tanh"}], "proposal": auto_id}))
     assert len(folder(tmp_path)[auto_id]["results"]) == 1
     assert train(api, p["layers"])["status"] == "done"
 
 
-def test_identificador_dolent_no_trenca_res(api, fake, tmp_path):
+def test_a_bad_identifier_breaks_nothing(api, fake, tmp_path):
     fake.replies = [patch(0.1)]
     p = outcome(api, ask(api))["result"]
     f = tmp_path / "proposals" / f"{p['id']}.json"
@@ -109,7 +109,7 @@ def test_identificador_dolent_no_trenca_res(api, fake, tmp_path):
     assert sorted(x.name for x in (tmp_path / "proposals").iterdir()) == sorted([f.name, other.name])
 
 
-def test_no_hi_ha_res_de_la_prova(api, fake, tmp_path):
+def test_nothing_from_the_test_set(api, fake, tmp_path):
     fake.replies = [patch(0.1)]
     finish(api, go(api, auto(api, limits={"rounds": 1})))
     p = outcome(api, ask(api))["result"]
@@ -122,7 +122,7 @@ def test_no_hi_ha_res_de_la_prova(api, fake, tmp_path):
     assert not keys(list(saved.values())) & {"test", "pred", "grid"}
 
 
-def test_una_proposta_antiga_es_pot_citar(api, tmp_path):
+def test_an_old_proposal_can_be_cited(api, tmp_path):
     old = {"model_name": "mlp-2d", "provider": "p", "model": "m", "effort": None, "url": "u", "goal": "g", "summary": "s",
            "sent": "t", "created": "2026-12-20T10:00:00+0100"}
     f = tmp_path / "proposals" / f"{'c' * 32}.json"
@@ -133,18 +133,18 @@ def test_una_proposta_antiga_es_pot_citar(api, tmp_path):
     assert v["provenance"] == [old] and json.loads(f.read_text("utf-8")) == old
 
 
-def test_l_api_no_retorna_la_resposta(api, fake, tmp_path):
+def test_the_api_does_not_return_the_reply(api, fake, tmp_path):
     fake.replies = [patch(0.1)]
     p = outcome(api, ask(api))["result"]
     run = finish(api, go(api, auto(api, limits={"rounds": 1})))
     assert "reply" not in p and "reply" not in run["rounds"][0]["proposal"]
-    # La versió desada sí que la porta.
+    # The saved version does carry it.
     e = measure(api, p["id"], manual(0.1))
     v = api.post(f"{M}/versions", json={"evaluation": e["result"]["evaluation"], "proposals": [p["id"]]}).json()
     assert v["provenance"][0]["reply"] == json.dumps(patch(0.1))
 
 
-def test_el_temps_esgotat_tambe_es_guarda(api, fake, tmp_path, monkeypatch):
+def test_running_out_of_time_is_kept_too(api, fake, tmp_path, monkeypatch):
     from weightspace.rounds import Late, Run
 
     def late(self, out):

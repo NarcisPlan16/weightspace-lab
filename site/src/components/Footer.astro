@@ -1,10 +1,11 @@
 ---
 import Default from '@astrojs/starlight/components/Footer.astro';
+const license = Astro.currentLocale?.startsWith('ca') ? 'Llicència' : 'License';
 ---
 
 <Default><slot /></Default>
 <p class="license">
-  Copyright 2026 NarcisPlan16. Llicència
+  Copyright 2026 NarcisPlan16. {license}
   <a href="https://github.com/NarcisPlan16/weightspace-lab/blob/main/LICENSE">Apache 2.0</a>.
 </p>
 

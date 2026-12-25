@@ -4,11 +4,17 @@ title: "Explorador de pesos"
 
 ## La pantalla
 
-- **Capçalera:** el model, la versió oberta i si té un esborrany, i **Exporta**.
+- **Capçalera:** el model, la versió oberta i si té un esborrany, **Exporta** i el selector d'idioma.
 - **Esquerra:** capes del model, amb les mides dels pesos, i llista de versions. El nom selecciona la capa i la mida obre la matriu.
 - **Centre:** les pestanyes **Estructura**, **Matriu** i **Proposta**.
 - **Dreta:** l'avaluació: una taula d'encerts, on també es tria validació o prova, els punts arreglats i espatllats i la frontera de decisió. Es pot triar amb quina versió es compara.
 - **Barra inferior:** l'estat i les accions de la millora.
+
+## Idioma
+
+L'aplicació és en anglès i en català. Comença en català si el navegador és en català, i en anglès si no. La tria del selector es recorda en aquest navegador, i canviar d'idioma no fa perdre l'esborrany.
+
+El resum i les explicacions que escriu l'LLM surten en l'idioma triat en el moment de fer la petició. El que ja estava desat conserva el text original.
 
 ## Inspeccionar
 
