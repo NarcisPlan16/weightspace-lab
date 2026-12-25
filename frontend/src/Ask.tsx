@@ -205,7 +205,8 @@ export default function Ask({ model, base, draft, fresh, mode, names, arch, onMo
             </div>
           })}
           {free.length > 0 && <button type="button" className="link" onClick={() => setCrit([...crit, { metric: free[0].id, target: '' }])}><Plus size={14} aria-hidden />Afegeix una condició</button>}
-          {crit.length > 1 && <p className="muted small">{design ? 'La millor arquitectura és la' : 'El millor pegat és el'} que compleix més condicions. Si empaten, decideix la mètrica principal{design && ' i, després, tenir menys paràmetres'}.</p>}
+          {design ? <p className="muted small">La millor arquitectura és la que compleix més criteris. Entre les que empaten, perquè la diferència de resultat pot ser atzar, es queda la que té menys paràmetres.</p>
+            : crit.length > 1 && <p className="muted small">El millor pegat és el que compleix més condicions. Si empaten, decideix la mètrica principal.</p>}
         </fieldset>
         <fieldset>
           <legend>Quan s'atura</legend>

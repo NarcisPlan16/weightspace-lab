@@ -81,6 +81,8 @@ A la pestanya «Proposta», tria **Arquitectura** en lloc de **Pesos**. Funciona
 
 **Com es compara.** La proposta i la referència (la base o, si no n'hi ha, l'arquitectura actual) s'entrenen des de zero amb la mateixa configuració i les mateixes llavors. Només surt «Millor» o «Pitjor» si els rangs d'encerts no se solapen i els punts arreglats i espatllats no s'expliquen per l'atzar (prova de signes, p < 0,05). Si no, és un empat. Es mostra la llavor mediana, no la millor.
 
+**Quina és la millor, en automàtic.** Primer compta complir més criteris. Entre les que en compleixen els mateixos, es busca la de millor mètrica principal i, de totes les que hi empaten, es queda la que té menys paràmetres (i, si cal, menys capes). La referència també hi entra: una proposta més petita que hi empati compta com a millora. Amb una sola llavor no es pot saber si hi ha empat i mana la mètrica.
+
 **Mida màxima.** 8 capes ocultes, 256 neurones per capa i 4.000 paràmetres, tot editable. Un camp buit vol dir sense límit, amb un topall d'un milió de paràmetres.
 
 **Quan para l'entrenament.**

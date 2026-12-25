@@ -94,6 +94,7 @@ class Run:
         self.error = ""
         self.evals: list[dict[str, Any]] = []
         self.rounds: list[dict[str, Any]] = []
+        self.marks: dict[int, tuple[str, int]] = {}  # On és cada resultat de `evals`.
         self.best_n: int | None = None
         self.best_id: str | None = None
         self.risk = 0.0  # Cost màxim de les respostes interrompudes, que l'API no informa.
@@ -151,6 +152,10 @@ class Run:
 
     def measure(self, metric: str, e: dict[str, Any]) -> float:
         return self.w.adapter.score(metric, self.ref["val"], e["val"])
+
+    def choose(self, e: dict[str, Any]) -> dict[str, Any]:
+        """La millor després d'una ronda nova. Pot ser aquesta, la que ja ho era o una d'anterior."""
+        return e if self.rank(e) > self.rank(self.best) else self.best
 
     # El que és comú.
 
@@ -297,11 +302,12 @@ class Run:
                 entry.update(shown, scores=self.scores(e))
                 self.error, invalid = "", 0
                 self.evals.append(e)
-                if self.rank(e) > self.rank(self.best):
-                    self.best_id = key
-                    self.best, self.best_n, self.last, stalled = e, entry["n"], None, 0
-                else:
-                    self.last, stalled = e, stalled + 1
+                self.marks[id(e)] = key, entry["n"]
+                best = self.choose(e)
+                self.last = None if best is e else e
+                stalled = stalled + 1 if best is self.best else 0
+                self.best = best
+                self.best_id, self.best_n = self.marks.get(id(best), (None, None))
             self.rounds.append(entry)
             if e and self.done(e):
                 return self.finish("target", f"La ronda {entry['n']} compleix tots els criteris a validació.")

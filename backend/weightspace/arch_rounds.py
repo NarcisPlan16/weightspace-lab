@@ -9,6 +9,7 @@ from .llm import Reply, Task, architecture_task
 from .problem import Problem
 from .rounds import HISTORY, Late, Run
 from .store import Workspace
+from .training import sign_test, verdict
 
 Trained = dict[str, Any]
 
@@ -45,6 +46,27 @@ def arch_brief(w: Workspace, objective: str, reference: Trained, goal: str, *, b
     if goal:
         parts.append(f"Objectiu de l'usuari: {goal}")
     return "\n\n".join(parts)
+
+
+def tied(a: Trained, b: Trained, metric: str, y: list[int]) -> bool:
+    """Si la diferència pot ser atzar: el veredicte dels encerts i, si la mètrica principal en mira una altra cosa, també això."""
+    if verdict(a, b, y)["kind"] != "tie":
+        return False
+    if metric == "loss":
+        x, z = ([r["loss"] for r in t["runs"]] for t in (a, b))
+        return min(x) <= max(z) and min(z) <= max(x)
+    if metric.startswith("recall"):
+        side = int(metric[-1])
+        pairs = [(p == t, q == t) for p, q, t in zip(a["val"]["pred"], b["val"]["pred"], y) if t == side]
+        return sign_test(pairs.count((True, False)), pairs.count((False, True))) >= 0.05
+    return True
+
+
+def simplest(nets: list[Trained], value: Callable[[Trained], float], tie: Callable[[Trained, Trained], bool]) -> Trained:
+    """La més petita de les que empaten amb la de millor valor. Sempre es compara amb aquesta: si no, d'empat en empat
+    s'acabaria triant una xarxa clarament pitjor."""
+    top = max(nets, key=lambda t: (value(t), -t["params"], -len(t["layers"])))
+    return min((t for t in nets if t is top or tie(t, top)), key=lambda t: (t["params"], len(t["layers"]), -value(t)))
 
 
 def accept(layers: Layers, size: Size, start: Layers, max_edits: int | None, tried: list[Layers]) -> tuple[Layers, int]:
@@ -117,8 +139,17 @@ class ArchRun(Run):
         return "; ".join(c["label"] + value(c, s) + (" (es compleix)" if s["ok"] else " (no es compleix)")
                          for c, s in zip(self.criteria, self.scores(e)))
 
-    def rank(self, e: dict[str, Any]) -> tuple[float, ...]:
-        return (*super().rank(e), -e["params"])
+    def choose(self, e: dict[str, Any]) -> dict[str, Any]:
+        y = self.w.adapter.points()["val"]["y"]
+        nets = [self.ref, *([self.spec["start"]] if self.spec["start"] else []), *self.evals]
+
+        def met(t: Trained) -> tuple[int, bool]:
+            main, *rest = self.scores(t)
+            return sum(s["ok"] for s in rest), main["ok"]
+
+        most = max(map(met, nets))
+        return simplest([t for t in nets if met(t) == most], lambda t: self.rank(t)[1],
+                        lambda a, b: tied(a, b, self.criteria[0]["id"], y))
 
     def view(self, since: int = 0) -> dict[str, Any]:
         return {**super().view(since), **({} if since else self.spec["shown"])}
