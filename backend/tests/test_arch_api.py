@@ -86,7 +86,7 @@ def save(c, t, ref, name="compacta", **kw):
 def test_el_model_diu_la_seva_arquitectura(api):
     m = api.get(M).json()
     assert m["layers"] == T(8, 8) and m["origin"] is None
-    assert [x["id"] for x in m["arch_metrics"]] == [*(x["id"] for x in m["metrics"]), "params"]
+    assert [x["id"] for x in m["arch_metrics"]] == [*(x["id"] for x in m["metrics"]), "params", "params_cut", "ops_cut", "drop"]
 
 
 def test_flux_sencer(api, make, fake, tmp_path):

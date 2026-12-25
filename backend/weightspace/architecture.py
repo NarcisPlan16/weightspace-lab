@@ -6,6 +6,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from .activations import canonical
+from .activations import operations as activation_cost
 from .problem import Problem
 
 Layers = list[dict[str, Any]]
@@ -24,6 +25,14 @@ def params(layers: Layers, inputs: int = 2, outputs: int = 1) -> int:
     for b in (*(x["units"] for x in layers), outputs):
         total, a = total + a * b + b, b
     return total
+
+
+def operations(layers: Layers, inputs: int = 2, outputs: int = 1) -> int:
+    """Cost de classificar un punt: un producte i una suma per pes (el biaix hi va inclòs) i les activacions."""
+    total, a = outputs, inputs  # La sigmoide de la sortida.
+    for x in layers:
+        total, a = total + 2 * a * x["units"] + x["units"] * activation_cost(x["activation"]), x["units"]
+    return total + 2 * a * outputs
 
 
 def num(n: int) -> str:
