@@ -18,6 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
+from . import __version__
 from .adapters import train_example
 from .arch_rounds import ArchRun, accept, arch_brief, arch_measured
 from .architecture import CEILING, Size, check, params, signature
@@ -155,7 +156,7 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
     data = data or Path(os.environ.get("WEIGHTSPACE_DATA", ROOT / "data"))
     models = data / "models"
     llm = llm or LLM(load_providers(ROOT / "llm.json"), secrets=ROOT / ".secrets")
-    app = FastAPI(title="WeightSpace Lab")
+    app = FastAPI(title="WeightSpace Lab", version=__version__)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "testserver"])
     app.add_middleware(Localize)
     jobs, spaces = Jobs(), {}
@@ -183,6 +184,10 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
                 raise Problem(f"“{path.name}” could not be read. It must be a WeightSpace Lab 2D MLP.",
                               f"No s'ha pogut llegir «{path.name}». Ha de ser un MLP 2D de WeightSpace Lab.", 422)
         return spaces[name]
+
+    @app.get("/api/version")
+    def version():
+        return {"version": __version__}
 
     @app.get("/api/models")
     def list_models():
@@ -325,7 +330,7 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
         origin = {"model": name, "model_sha256": w.sha, "version": body.version, "version_name": w.version(body.version)["name"],
                   "objective": body.objective, "base": body.base.model_dump() if body.base else None, "recipe": t["recipe"],
                   **side(t), "reference": side(ref), "verdict": verdict(t, ref, w.adapter.points()["val"]["y"]),
-                  "proposals": cited(name, body.proposals), "created": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+                  "proposals": cited(name, body.proposals), "app_version": __version__, "created": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
         note = tr(f"Architecture trained from scratch starting from “{name}”. The median seed of {len(t['runs'])} is shown.",
                   f"Arquitectura entrenada des de zero a partir de «{name}». Es mostra la llavor mediana de {len(t['runs'])}.")
         blob = w.adapter.with_network(t["layers"], t["state"], note, origin)
@@ -434,7 +439,7 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
                results: list[dict[str, Any]] = ()) -> dict[str, Any]:
         """Saves what was sent, to whom, what came back and what was measured. Returns the record without the reply."""
         aim = tr(f"Automatic criteria: {spec.get('aim')}. ", f"Criteris automàtics: {spec.get('aim')}. ") if "aim" in spec else ""
-        r = {"model_name": spec["name"], "provider": spec["provider"]["label"], "model": spec["model"],
+        r = {"app_version": __version__, "model_name": spec["name"], "provider": spec["provider"]["label"], "model": spec["model"],
              "effort": spec["effort"], "url": spec["provider"]["base_url"], "goal": (aim + spec["goal"]).strip(), "summary": summary,
              "sent": text, "created": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "mode": spec["mode"], "base": spec["base"],
              "model_sha256": space(spec["name"]).sha, "error": error, "results": list(results)}

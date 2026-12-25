@@ -23,6 +23,22 @@ npm run dev
 
 Vite redirigeix `/api` al backend.
 
+## Versions i releases
+
+Les versions són `0.x.y`. La `x` puja amb funcions noves o canvis que trenquen el format dels models exportats, de `data/` o de `llm.json`; la `y`, amb correccions. La `1.0.0` espera que aquests formats siguin estables.
+
+El número és `__version__` a `backend/weightspace/__init__.py`, repetit a `frontend/package.json` i `package-lock.json` (un test comprova que coincideixen). L'aplicació el mostra, i les versions desades, els models exportats i les propostes el guarden a `app_version`.
+
+Per publicar una release, canvia el número amb una pull request i després etiqueta `main`:
+
+```powershell
+git switch main; git pull
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+El workflow `Release` passa els tests, genera la interfície i publica la release amb el zip i les notes fetes a partir de les pull requests.
+
 ## Convencions
 
 - Tot el que veu l'usuari, en anglès i en català: `tr(en, ca)` al backend i `t(en, ca)` a la interfície. Punt decimal en anglès i coma en català, i signe menys tipogràfic.

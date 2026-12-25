@@ -49,6 +49,7 @@ input[type=checkbox] { width: 16px; height: 16px; margin: 0; vertical-align: -3p
 .top { grid-area: top; display: flex; align-items: center; gap: 10px; padding: 0 16px; background: var(--surface); border-bottom: 1px solid var(--line); }
 .top .btn { margin-left: auto; }
 .welcome .language { justify-self: center; align-self: center; }
+.app-version { font-size: 12px; color: var(--ink-2); white-space: nowrap; } .welcome .app-version { justify-self: center; }
 .side { grid-area: side; overflow: auto; border-right: 1px solid var(--line); }
 .side-toggle { display: none; } .side-body { padding: 14px 8px; display: grid; gap: 24px; align-content: start; }
 .side h2 { padding: 0 8px 6px; font-size: 12px; font-weight: 600; color: var(--ink-2); } .side .small { padding: 8px; }
@@ -159,7 +160,7 @@ fieldset { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; min-
   .side { border: 0; border-bottom: 1px solid var(--line); } .side-toggle { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 44px; padding: 0 16px; border: 0; background: none; font-weight: 550; }
   .side-body { display: none; } [data-open=true] .side-body { display: grid; } [data-open=true] .side-toggle svg { transform: rotate(180deg); }
   .pane { padding: 16px; } .pane-head { flex-wrap: wrap; gap: 10px; }
-  .top { gap: 10px; } .top .model { min-width: 0; } .top .model select { width: 100%; } .top .btn { overflow: hidden; } .top .crumb, .top .current { display: none; }
+  .top { gap: 10px; } .top .model { min-width: 0; } .top .model select { width: 100%; } .top .btn { overflow: hidden; } .top .crumb, .top .current, .top .app-version { display: none; }
   .export-name { display: none; }
 }
 @media (max-width: 640px) {
