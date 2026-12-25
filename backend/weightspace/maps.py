@@ -26,6 +26,16 @@ def summarise(t: torch.Tensor, rows: int, cols: int) -> dict[str, Any]:
             "peak": fold(t.abs(), "amax").tolist(), "max": float(t.abs().max())}
 
 
+def differences(a: torch.Tensor, b: torch.Tensor, rows: int = 32, cols: int = 32) -> dict[str, Any]:
+    """How many values differ between two tensors of the same shape, in all and in each zone of `summarise`."""
+    d = (a != b).reshape(a.shape[0], -1)
+    (ri, rlim), (ci, clim) = (_zones(n, most) for n, most in zip(d.shape, (rows, cols)))
+    nr, nc = len(rlim) - 1, len(clim) - 1
+    at = d.nonzero()
+    zones = torch.bincount(ri[at[:, 0]] * nc + ci[at[:, 1]], minlength=nr * nc).reshape(nr, nc)
+    return {"count": len(at), "zones": zones.tolist()}
+
+
 def _zones(n: int, most: int) -> tuple[torch.Tensor, torch.Tensor]:
     """The zone of each of the n positions, and where each zone starts, with n at the end. No zone is empty."""
     k = min(n, most)

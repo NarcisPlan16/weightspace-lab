@@ -26,7 +26,6 @@ class Adapter(Protocol):
     family: str
     state: State
     origin: dict[str, Any] | None
-    max_llm_params: int  # Above this the weights are not sent to an LLM.
 
     def structure(self) -> dict[str, Any]:
         """The layers in a flat list, and in `tree` the same ones nested in blocks (see `blocks.py`).
@@ -40,7 +39,10 @@ class Adapter(Protocol):
     def score(self, metric: str, base: dict[str, Any], result: dict[str, Any]) -> float: ...
     def brief(self, result: dict[str, Any]) -> dict[str, Any]:
         """The figures of a result that are kept in the proposal log and in a model's origin."""
-    def llm_context(self, state: State, result: dict[str, Any]) -> str: ...
+    def llm_task(self) -> str:
+        """What each input and output means and how the network is computed. The core adds the weights."""
+    def llm_examples(self, result: dict[str, Any]) -> str:
+        """How a version does, with validation examples. Text for the LLM is in English."""
     def llm_effect(self, base: dict[str, Any], result: dict[str, Any]) -> str:
         """What a patch fixed and broke, in detail. Text for the LLM is in English."""
     def llm_line(self, base: dict[str, Any], result: dict[str, Any]) -> str:
@@ -78,8 +80,6 @@ NOT_FINITE = ("With these weights some activation gives non-finite values and th
 
 class MLP2D:
     family = "mlp-2d"
-    max_llm_params = 4000
-
     def __init__(self, blob: dict[str, Any]):
         if blob.get("format") not in (FORMAT, FORMAT_2):
             raise ValueError("The file is not a WeightSpace Lab 2D MLP.")
@@ -326,25 +326,18 @@ class MLP2D:
             return f"{acts[0]} activation"
         return f"activations per layer {', '.join(acts)}" if acts else "no hidden layers"
 
-    def llm_context(self, state: State, result: dict[str, Any]) -> str:
-        x, y = self.data["val"]
-        lines = [
+    def llm_task(self) -> str:
+        return "\n".join([
             f"Network: MLP {'-'.join(map(str, self.sizes))}, {self._activations()}, sigmoid output.",
             "Task: classify points (x, y) into classes 0 and 1. The output is P(class 1), with a 0.5 threshold.",
-            "weight[i][j] connects input j to neuron i. bias[i] is the bias of neuron i.",
-            "", "Current weights:",
-        ]
-        for name, t in state.items():
-            vals = np.round(t.double().numpy(), 4).tolist()
-            lines.append(f"{name} (shape {list(t.shape)}): {vals}")
-        lines += ["", f"Validation: {result['correct']} correct out of {result['total']}.",
-                  "Misclassified points, as (x, y, true class):"]
-        wrong = [i for i, p in enumerate(result["pred"]) if p != int(y[i])]
-        lines += [f"({x[i][0]:.3f}, {x[i][1]:.3f}, {int(y[i])})" for i in wrong[:80]]
-        lines += ["", "Sample of correctly classified points:"]
-        right = [i for i, p in enumerate(result["pred"]) if p == int(y[i])]
-        lines += [f"({x[i][0]:.3f}, {x[i][1]:.3f}, {int(y[i])})" for i in right[:40]]
-        return "\n".join(lines)
+            "weight[i, j] connects input j to neuron i. bias[i] is the bias of neuron i."])
+
+    def llm_examples(self, result: dict[str, Any]) -> str:
+        wrong = self._diff(result, result)[2]
+        right = [i for i in range(len(result["pred"])) if i not in set(wrong)]
+        return "\n".join([f"Validation: {result['correct']} correct out of {result['total']}.",
+                          f"Misclassified points, as (x, y, true class): {self._points(wrong, 80)}",
+                          f"Sample of correctly classified points: {self._points(right[:40], 40)}"])
 
 
 FAMILIES: dict[str, type] = {FORMAT: MLP2D, FORMAT_2: MLP2D}  # The `format` of a file says which class opens it.

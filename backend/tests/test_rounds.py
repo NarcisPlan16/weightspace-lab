@@ -12,11 +12,14 @@ from weightspace.app import create_app
 from weightspace.llm import DEFAULTS, LLM, price_of
 
 M = "/api/models/mlp-2d"
-BIAS = {"param": "capa3.bias", "index": [0], "reason": "r"}
 
 
-def patch(value, **kw):
-    return {"summary": "s", "changes": [{**BIAS, "value": value, **kw}]}
+def reply(*statements):
+    return {"summary": "s", "edits": [{"statement": s, "reason": "r"} for s in statements]}
+
+
+def patch(value):
+    return reply(f"capa3.bias[0] = {value}")
 
 
 class FakeLLM:
@@ -246,9 +249,8 @@ def test_automatic_knows_the_earlier_rounds(api, fake):
 
 
 def test_repeated_with_hand_made_changes(api, fake):
-    mine = {"param": "capa1.bias", "index": [1], "value": 0.3, "reason": "r"}
     e = evaluate(api, manual(0.4, author="manual"), manual(0.3, "capa1.bias", (1,)))
-    fake.replies = [{"summary": "s", "changes": [mine, {**BIAS, "value": 0.9}]}]
+    fake.replies = [reply("capa1.bias[1] = 0.3", "capa3.bias[0] = 0.9")]
     run = finish(api, go(api, auto(api, evaluation=e["evaluation"], limits={"rounds": 1})))
     assert "ja s'han provat" in run["rounds"][0]["error"]
     assert "ja s'han provat" in outcome(api, ask(api, evaluation=e["evaluation"]))["error"]
@@ -326,11 +328,10 @@ def test_max_tokens(api, provider, default):
 
 
 def test_changes_per_proposal(api, fake):
-    many = {"summary": "s", "changes": [{"param": "capa2.weight", "index": [i, j], "value": 0.1, "reason": "r"}
-                                        for i in range(8) for j in range(8)] + patch(0.0)["changes"]}
+    many = reply(*(f"capa2.weight[{i}, {j}] = 0.1" for i in range(8) for j in range(8)), "capa3.bias[0] = 0")
     fake.replies = [many]
     pre = ask(api, max_changes=65).json()
-    assert "At most 65 changes" in pre["request"]["system"]
+    assert "At most 65 statements" in pre["request"]["system"]
     j = api.post(f"/api/previews/{pre['id']}/send").json()
     while j["status"] == "running":
         time.sleep(0.01)
@@ -402,9 +403,7 @@ def test_stop_during_the_pause(api, fake):
 
 def test_respects_hand_made_and_unticked_changes(api, fake):
     e = evaluate(api, manual(0.4, "capa1.bias", (1,), "manual"))
-    fake.replies = [{"summary": "s", "changes": [
-        {**BIAS, "value": 0.2}, {"param": "capa1.bias", "index": [1], "value": 9, "reason": "r"},
-        {"param": "capa2.bias", "index": [4], "value": 9, "reason": "r"}]}]
+    fake.replies = [reply("capa3.bias[0] = 0.2", "capa1.bias[1] = 9", "capa2.bias[4] = 9")]
     run = finish(api, go(api, auto(api, evaluation=e["evaluation"], limits={"rounds": 1},
                                    excluded=[manual(1.0, "capa2.bias", (4,))])))
     got = {(c["param"], c["index"][0]): (c["after"], c["author"]) for c in run["rounds"][0]["changes"]}

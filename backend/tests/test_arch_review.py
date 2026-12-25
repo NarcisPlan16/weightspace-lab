@@ -33,7 +33,7 @@ def test_a_weight_giving_non_finite_values_is_explained(api, value):
 
 def test_a_patch_with_non_finite_values_is_an_invalid_round(api, fake):
     url = log_model(api)
-    fake.replies = [{"summary": "s", "changes": [{"param": "capa1.weight", "index": [0, 0], "value": 60, "reason": "r"}]}]
+    fake.replies = [{"summary": "s", "edits": [{"statement": "capa1.weight[0, 0] = 60", "reason": "r"}]}]
     r = api.post(f"{url}/preview", json={"provider": "claude", "model": "m", "base": "original",
                                          "auto": {"criteria": [{"metric": "accuracy", "target": 100}], "limits": {"rounds": 9}}})
     run = finish(api, go(api, r))
@@ -64,7 +64,7 @@ def test_text_that_cannot_be_written_in_utf8(api, fake):
     fake.replies = [raw]
     j = propose(api, ref, arch={"objective": "new"})
     assert j["status"] == "done" and j["result"]["layers"][0]["reason"] == "b?"
-    out = Reply('{"summary": "\\ud83d", "changes": [{"param": "p", "index": [0], "value": 1, "reason": "\\ud83d"}]}', None, None).proposal()
+    out = Reply('{"summary": "\\ud83d", "edits": [{"statement": "\\ud83d", "reason": "\\ud83d"}]}', None, None).proposal()
     json.dumps(out, ensure_ascii=False).encode()
 
 
@@ -72,7 +72,7 @@ def test_broken_text_inside_a_name(api, fake):
     ref = reference(api)
     fake.replies = ['{"summary": "s", "layers": [{"units": 4, "activation": "\\ud83d", "reason": "r"}]}']
     assert "activació" in propose(api, ref, arch={"objective": "new"})["error"]
-    fake.replies = ['{"summary": "s", "changes": [{"param": "\\ud83d", "index": [0], "value": 1, "reason": "r"}]}']
+    fake.replies = ['{"summary": "s", "edits": [{"statement": "\\ud83d[0] = 1", "reason": "r"}]}']
     r = api.post(f"{M}/preview", json={"provider": "claude", "model": "m", "base": "original", "goal": "g"})
     assert "paràmetre" in wait(api, api.post(f"/api/previews/{r.json()['id']}/send"))["error"]
 

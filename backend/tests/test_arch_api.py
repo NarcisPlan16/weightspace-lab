@@ -191,12 +191,13 @@ def test_the_next_round_starts_from_the_previous(api, fake):
     assert j["result"]["edits"] == 2 and "2-8-1 (tanh)" in fake.text() and "2-5-1 (tanh)" in fake.text()
 
 
-def test_a_large_model_can_change_architecture_but_not_weights(api):
+def test_a_large_model_can_change_architecture_but_not_send_its_weights_to_a_small_context(api):
     ref = reference(api)
     t = train(api, T(1500), ref["id"], size=FREE)["result"]
     save(api, t, ref, "gran")
-    r = api.post("/api/models/gran/preview", json={"provider": "claude", "model": "m", "base": "original", "goal": "g"})
-    assert r.status_code == 422 and "massa pesos" in r.json()["error"]
+    r = api.post("/api/models/gran/preview", json={"provider": "claude", "model": "m", "base": "original", "goal": "g",
+                                                  "context": 2000})
+    assert r.status_code == 422 and "context" in r.json()["error"]
     j = wait(api, api.post("/api/models/gran/train", json={"layers": T(4), "size": SIZE, "recipe": RECIPE}))
     a = {"objective": "new", "size": SIZE, "recipe": RECIPE, "max_edits": 2, "reference": j["result"]["id"]}
     r = api.post("/api/models/gran/preview", json={"provider": "claude", "model": "m", "base": "original", "mode": "architecture", "arch": a})

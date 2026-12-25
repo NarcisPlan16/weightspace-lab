@@ -12,15 +12,13 @@ from weightspace.blocks import outline
 FORMAT = "tiny-ae-1"
 M = "/api/models/tiny"
 CHANGE = {"param": "dec.bias", "index": [0], "after": 0.5, "author": "manual"}
-PATCH = {"summary": "s", "changes": [{"param": "dec.bias", "index": [1], "value": 0.3, "reason": "r"}]}
+PATCH = {"summary": "s", "edits": [{"statement": "dec.bias[1] = 0.3", "reason": "r"}]}
 
 
 class TinyAE:
     """A 4-2-4 linear autoencoder. Its results have no hits, only a reconstruction error."""
 
     family = "tiny-ae"
-    max_llm_params = 100
-
     def __init__(self, blob):
         self.state, self.data, self.origin = blob["state"], blob.get("data"), blob.get("origin")
 
@@ -49,8 +47,11 @@ class TinyAE:
     def brief(self, result):
         return {"error": result["error"]}
 
-    def llm_context(self, state, result):
-        return f"Autoencoder. Error: {result['error']}."
+    def llm_task(self):
+        return "Autoencoder."
+
+    def llm_examples(self, result):
+        return f"Error: {result['error']}."
 
     def llm_effect(self, base, result):
         return f"Result: {self.llm_line(base, result)}."
@@ -136,10 +137,9 @@ def test_automatic_rounds_with_a_metric_of_their_own(api, fake, tmp_path):
     assert set(log(tmp_path)[0]["results"][0]) == {"changes", "error"}
 
 
-def test_the_family_sets_how_large_a_model_can_be_sent(api, monkeypatch):
-    monkeypatch.setattr(TinyAE, "max_llm_params", 21)
-    r = ask(api)
-    assert r.status_code == 422 and "21" in r.json()["error"]
+def test_a_request_larger_than_the_context_is_not_made(api, fake):
+    r = ask(api, context=21)
+    assert r.status_code == 422 and "21" in r.json()["error"] and "tokens" in r.json()["error"]
 
 
 def test_the_export_carries_no_data(api, tmp_path):
@@ -177,7 +177,7 @@ def test_saved_figures_keep_their_order(api, fake, tmp_path):
     """Files written by earlier versions have these keys in this order, and new ones must look the same."""
     api.post("/api/models/example")
     mlp = "/api/models/mlp-2d"
-    fake.reply = {"summary": "s", "changes": [{"param": "capa1.bias", "index": [0], "value": 0.3, "reason": "r"}]}
+    fake.reply = {"summary": "s", "edits": [{"statement": "capa1.bias[0] = 0.3", "reason": "r"}]}
     pre = api.post(f"{mlp}/preview", json={"provider": "claude", "model": "m", "base": "original", "goal": "g"}).json()
     pid = wait(api, api.post(f"/api/previews/{pre['id']}/send"))["result"]["id"]
     change = {"param": "capa1.bias", "index": [0], "after": 0.3, "author": "llm"}

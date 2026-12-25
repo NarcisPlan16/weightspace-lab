@@ -17,12 +17,14 @@ import httpx
 
 from .activations import FUNCTIONS, MAX_CHARS, NAMED
 from .architecture import CEILING, Layers, Size, num
-from .i18n import LANGUAGES, lang, speak, tr
+from .compact import estimate_tokens
+from .i18n import LANGUAGES, both, lang, speak, tr
 from .problem import Problem
 
 ANTHROPIC_VERSION = "2026-10-21"
-MAX_CHANGES = 64  # Default; it can be changed on each request.
-MAX_PARAMS = 4000
+MAX_CHANGES = 64  # Statements per proposal. Default; it can be changed on each request.
+MAX_PARAMS = 4000  # Changes weight by weight that a request can carry.
+CONTEXT = 200_000  # Tokens. Used when the provider does not say what the model's context is.
 MAX_TOKENS = 64000  # Default with Claude; it can be changed on each request. Includes reasoning.
 IDLE = 300  # Seconds without receiving anything before the connection is considered lost.
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
@@ -45,23 +47,28 @@ DEFAULTS = [
 ]
 
 SCHEMA = {
-    "type": "object", "additionalProperties": False, "required": ["summary", "changes"],
+    "type": "object", "additionalProperties": False, "required": ["summary", "edits"],
     "properties": {
         "summary": {"type": "string"},
-        "changes": {"type": "array", "items": {
-            "type": "object", "additionalProperties": False,
-            "required": ["param", "index", "value", "reason"],
-            "properties": {"param": {"type": "string"},
-                           "index": {"type": "array", "items": {"type": "integer"}},
-                           "value": {"type": "number"}, "reason": {"type": "string"}}}}},
+        "edits": {"type": "array", "items": {
+            "type": "object", "additionalProperties": False, "required": ["statement", "reason"],
+            "properties": {"statement": {"type": "string"}, "reason": {"type": "string"}}}}},
 }
 
-SYSTEM = """You are the weight editor of WeightSpace Lab. You propose a patch for a neural network: a list of weight changes.
-Reply only with a JSON: {"summary": text, "changes": [{"param": name, "index": position, "value": number, "reason": text}]}.
-- index has two integers for a weight and one integer for a bias, starting at 0.
-- value is the new value, not the difference. It must be between -100 and 100.
-- At most MAX_CHANGES changes, without repeating a position. Prefer a few well-justified changes.
-- reason explains in one short sentence what the change is meant to do.
+SYSTEM = """You are the weight editor of WeightSpace Lab. You propose a patch for a neural network: a list of statements that change its weights.
+Reply only with a JSON: {"summary": text, "edits": [{"statement": text, "reason": text}]}.
+A statement is a parameter name, a range in brackets, one of =, *=, += or -=, and a number or a list of numbers:
+  capa2.weight[6:9, :] = 0
+  capa2.weight[:, 3] *= 0.5
+  capa2.bias[0:3] = [0.5, 2, -1]
+  capa1.weight[0, 1] += 0.25
+- A matrix takes two ranges, [rows, columns], and a bias takes one. Ranges start at 0 and leave out the end.
+- = sets the new value, *= multiplies the current one, += and -= add to it or subtract from it.
+- A list fits only part of one row, one column or a bias, with one value per weight and at most 64.
+- Every resulting value must be between -100 and 100.
+- Statements are applied in order. At most MAX_CHANGES statements. Prefer a few well-justified ones.
+- The current weights are written as integers with one scale per matrix: value = integer × scale.
+- reason explains in one short sentence what the statement is meant to do.
 - summary and reason are read by the user: write them in LANGUAGE.
 - If you get the result of an earlier patch, learn from what it fixed and what it broke. Always return the whole patch
   on top of the starting weights: whatever is not in it goes back to its starting value.
@@ -277,6 +284,7 @@ class LLM:
             out["models"] = [{"id": m["id"], "name": m.get("display_name") or m["id"],
                               "price": price_of(m["id"]) if p["kind"] == "claude" else None,
                               "max_tokens": (m.get("max_tokens") or None) if p["kind"] == "claude" else None,
+                              "context": (m.get("max_input_tokens") or None) if p["kind"] == "claude" else None,
                               "efforts": efforts_of(m) if p["kind"] == "claude" else list(OPENAI_EFFORTS)}
                              for m in data]
             if not data:
@@ -367,6 +375,17 @@ class Reply:
         return parse_architecture(self.text)
 
 
+def check_fits(task: Task, text: str, context: int) -> None:
+    """Rejects a request that the model cannot read whole."""
+    need = estimate_tokens(task.system + text)
+    if need > context:
+        raise Problem(*both(lambda: tr(
+            f"The request is about {num(need)} tokens and the model's context is {num(context)}. "
+            "Choose a model with a larger context or a smaller network.",
+            f"La petició fa uns {num(need)} tokens i el context del model és de {num(context)}. "
+            "Tria un model amb més context o una xarxa més petita.")), 422)
+
+
 def clean(value: Any, most: int) -> str:
     """LLM text that can always be saved and sent: half a character cannot be written in UTF-8."""
     return str(value).encode("utf-8", "replace").decode()[:most]
@@ -385,18 +404,17 @@ def parse(text: str, max_changes: int = MAX_CHANGES) -> dict[str, Any]:
         data = json.loads(text)
     except ValueError:
         raise bad("the LLM did not reply in the requested format", "l'LLM no ha respost amb el format demanat")
-    changes = data.get("changes") if isinstance(data, dict) else None
-    if not isinstance(changes, list) or not all(isinstance(c, dict) for c in changes):
+    edits = data.get("edits") if isinstance(data, dict) else None
+    if not isinstance(edits, list) or not all(isinstance(e, dict) for e in edits):
         raise bad("there is no list of changes", "no hi ha cap llista de canvis")
-    if not changes:
+    if not edits:
         raise Problem("The LLM proposed no change. Try writing a more specific goal.",
                       "L'LLM no ha proposat cap canvi. Prova d'escriure un objectiu més concret.", 502)
-    if len(changes) > max_changes:
-        raise bad(f"it has {len(changes)} changes and the maximum is {max_changes}",
-                  f"té {len(changes)} canvis i el màxim és {max_changes}")
+    if len(edits) > max_changes:
+        raise bad(f"it has {len(edits)} statements and the maximum is {max_changes}",
+                  f"té {len(edits)} sentències i el màxim és {max_changes}")
     return {"summary": clean(data.get("summary", ""), 600),
-            "changes": [{"param": name(c.get("param")), "index": c.get("index"), "after": c.get("value"),
-                         "reason": clean(c.get("reason", ""), 300)} for c in changes]}
+            "edits": [{"statement": name(e.get("statement")), "reason": clean(e.get("reason", ""), 300)} for e in edits]}
 
 
 def parse_architecture(text: str) -> dict[str, Any]:
