@@ -1,14 +1,18 @@
 # <picture><source media="(prefers-color-scheme: dark)" srcset="logo/logo-horitzontal-fosc.svg"><img src="logo/logo-horitzontal.svg" alt="WeightSpace Lab" height="56"></picture>
 
-Explora els pesos d'un model, modifica'ls a mà o amb un LLM i mesura què millora i què empitjora. Cada edició és una versió reversible i l'original no es toca mai.
+**English** · [Català](README.ca.md)
 
-També pots demanar a l'LLM una altra arquitectura, entrenar-la aquí i comparar-la amb l'actual.
+Explore a model's weights, change them by hand or with an LLM, and measure what gets better and what gets worse. Every edit is a reversible version and the original is never touched.
 
-Aquesta primera versió treballa amb un MLP de classificació 2D.
+You can also ask the LLM for another architecture, train it here and compare it with the current one.
 
-## Engegar-lo
+This first release works with a 2D classification MLP.
 
-Cal Python 3.11 o posterior. A PowerShell, des d'aquesta carpeta:
+The app and the [website](site/) are available in English and Catalan, with English as the default. In the app, you pick the language in the header: it starts in Catalan if your browser is in Catalan, the choice is remembered and switching keeps your draft. The LLM's explanations come in the selected language.
+
+## Run it
+
+You need Python 3.11 or later. In PowerShell, from this folder:
 
 ```powershell
 python -m venv .venv
@@ -18,125 +22,126 @@ cd backend
 python -m uvicorn --factory weightspace.app:create_app --port 8000
 ```
 
-Obre http://localhost:8000. La primera vegada, l'aplicació t'ofereix entrenar l'MLP d'exemple.
+Open http://localhost:8000. The first time, the app offers to train the example MLP.
 
-El backend serveix la interfície de `frontend/dist`. Si no hi és, genera-la amb `npm ci` i `npm run build` dins de `frontend` (cal Node 20.19 o posterior).
+The backend serves the interface from `frontend/dist`. If it is not there, build it with `npm ci` and `npm run build` inside `frontend` (you need Node 20.19 or later).
 
-## Connectar un LLM
+## Connect an LLM
 
-Les claus van al fitxer `.secrets`, a l'arrel del projecte. Git l'ignora i no arriba mai al navegador. Crea'l a partir de l'exemple i omple-hi les que facis servir:
+Keys go in the `.secrets` file, at the root of the project. Git ignores it and it never reaches the browser. Create it from the example and fill in the ones you use:
 
 ```powershell
 Copy-Item .secrets.example .secrets
 notepad .secrets
 ```
 
-Una variable d'entorn amb el mateix nom té preferència sobre el fitxer. El fitxer és text sense xifrar: no el comparteixis.
+An environment variable with the same name takes precedence over the file. The file is unencrypted text: do not share it.
 
-**Claude.** Escriu la clau a `ANTHROPIC_API_KEY`.
+**Claude.** Put the key in `ANTHROPIC_API_KEY`.
 
-Els models de la llista són els que l'API ofereix a la teva clau.
+The models listed are the ones the API offers to your key.
 
-**Effort.** Al costat del model es tria quant ha de raonar. Amb Claude surten els nivells que declara cada model; amb Ollama i els servidors compatibles amb l'API d'OpenAI, baix, mitjà i alt (s'envien com a `reasoning_effort`, i no tots els models l'admeten). Amb «Per defecte» no s'envia res.
+**Effort.** Next to the model you choose how much it should reason. With Claude you get the levels each model declares; with Ollama and servers compatible with the OpenAI API, low, medium and high (sent as `reasoning_effort`, which not every model accepts). With "Default" nothing is sent.
 
-**Ollama.** Si està en marxa a `localhost:11434`, els models descarregats surten sols.
+**Ollama.** If it is running on `localhost:11434`, the downloaded models show up on their own.
 
-**Altres servidors compatibles amb l'API d'OpenAI.** Copia `llm.example.json` a `llm.json`, edita'l i reinicia el backend. `key_env` és el nom de la clau dins de `.secrets`, no la clau.
+**Other servers compatible with the OpenAI API.** Copy `llm.example.json` to `llm.json`, edit it and restart the backend. `key_env` is the name of the key inside `.secrets`, not the key.
 
-Amb un proveïdor extern, l'aplicació ensenya la petició completa i no l'envia fins que ho confirmes (en mode automàtic, confirmes la primera i els límits). L'LLM rep dades de validació, mai les de prova. Els pesos només s'envien quan li demanes canvis de pesos.
+With an external provider, the app shows the full request and does not send it until you confirm (in automatic mode, you confirm the first one and the limits). The LLM gets validation data, never test data. Weights are only sent when you ask it for weight changes.
 
-## Iterar amb l'LLM
+## Iterate with the LLM
 
-- **Ronda a ronda.** Quan la millora està avaluada, la petició següent explica a l'LLM què ha arreglat i què ha espatllat. Cada ronda avaluada queda en una llista i es pot recuperar.
-- **Automàtic.** Defineixes una mètrica principal i, si vols, més condicions. L'aplicació proposa i avalua sola fins que es compleixen totes a validació. La millor ronda queda en esborrany: desar-la és cosa teva.
+- **Round by round.** Once the patch is evaluated, the next request tells the LLM what it fixed and what it broke. Every evaluated round is kept in a list and can be restored.
+- **Automatic.** You set a main metric and, if you like, more conditions. The app proposes and evaluates on its own until all of them are met on validation. The best round is left as a draft: saving it is up to you.
 
-**Sense repetir.** L'historial que rep l'LLM diu quins canvis s'han provat a cada ronda. Si el conjunt que s'avaluaria (amb els canvis fets a mà i sense els desmarcats) ja s'ha provat, amb els 4 decimals que veu l'LLM, o no canvia cap pes, la proposta no és vàlida i no s'avalua. Només es compara amb les rondes que el backend encara té a la memòria: si es reinicia, les anteriors no compten.
+**No repeats.** The history the LLM receives says which changes were tried in each round. If the set that would be evaluated (including hand-made changes and excluding unticked ones) was already tried, at the 4 decimals the LLM sees, or changes no weight, the proposal is invalid and is not evaluated. It only compares with the rounds the backend still holds in memory: if it restarts, earlier ones do not count.
 
-**Registre.** Cada resposta de l'LLM, vàlida o no, queda a `data/proposals` amb la petició, la resposta literal, l'error si n'hi ha i els resultats de validació de tot el que se n'ha avaluat o entrenat. Mai res de la prova. La resposta es pot llegir a les versions desades.
+**Log.** Every LLM reply, valid or not, is kept in `data/proposals` with the request, the literal reply, the error if any and the validation results of everything evaluated or trained from it. Never anything from the test set. The reply can be read in saved versions.
 
-**Criteris.** Amb l'MLP 2D pots combinar la precisió, els encerts de cada classe, la pèrdua (entropia creuada) i el màxim de punts espatllats respecte de la versió de partida. La millor ronda és la que compleix més condicions; si empaten, decideix la mètrica principal.
+**Criteria.** With the 2D MLP you can combine accuracy, correct predictions of each class, loss (cross-entropy) and a maximum of points broken compared with the starting version. The best round is the one meeting most conditions; on a tie, the main metric decides.
 
-**Quan s'atura.** Tots els controls són al formulari i un camp buit vol dir sense límit:
+**When it stops.** All controls are in the form and an empty field means no limit:
 
-| Control | Per defecte |
+| Control | Default |
 |---|---|
-| Rondes | 10 |
-| Temps total | sense límit |
-| Cost | sense límit |
-| Rondes seguides sense millorar | sense límit |
-| Propostes no vàlides seguides | 2 |
-| Errors seguits de l'API | 1 |
-| Espera per resposta | 5 min |
+| Rounds | 10 |
+| Total time | no limit |
+| Cost | no limit |
+| Rounds in a row without improvement | no limit |
+| Invalid proposals in a row | 2 |
+| API errors in a row | 1 |
+| Wait per reply | 5 min |
 
-Cal posar com a mínim rondes, temps o cost. Si toleres més d'un error de l'API, es torna a provar amb una pausa que creix fins a un minut. Una clau o una petició rebutjada atura sempre.
+At least rounds, time or cost must be set. If you tolerate more than one API error, it retries with a pause that grows up to one minute. A rejected key or request always stops it.
 
-**Mida de la resposta.** En tots dos modes pots triar els tokens màxims per resposta (amb Claude, 64.000 per defecte o el màxim del model si és més baix) i els canvis màxims per proposta (64 per defecte). El raonament també gasta tokens. Amb un effort alt, apuja també l'espera per resposta. Els models de més de 4.000 paràmetres encara no es poden enviar a l'LLM.
+**Reply size.** In both modes you can choose the maximum tokens per reply (with Claude, 64,000 by default or the model's maximum if lower) and the maximum changes per proposal (64 by default). Reasoning uses tokens too. With a high effort, raise the wait per reply as well. Models with more than 4,000 parameters cannot yet be sent to the LLM.
 
-El cost és una estimació a partir dels tokens que informa l'API i dels preus del formulari. Amb Claude, l'aplicació retalla la resposta màxima perquè una ronda no superi el que queda, i compta pel màxim les respostes que es tallen a mitges. Amb altres proveïdors només ho pot comprovar entre rondes i l'última pot passar-se. Una petició interrompuda es pot cobrar sense sortir al cost que es mostra. Per tenir un topall segur, posa també un límit de despesa al compte del proveïdor.
+Cost is an estimate from the tokens the API reports and the prices in the form. With Claude, the app trims the maximum reply so that a round does not exceed what is left, and counts replies cut off halfway at the maximum. With other providers it can only check between rounds, so the last one may go over. An interrupted request may be billed without appearing in the cost shown. For a firm cap, also set a spending limit on your provider account.
 
-La iteració viu a la memòria del backend: continua si tanques la pàgina, però no si l'atures.
+The iteration lives in the backend's memory: it goes on if you close the page, but not if you stop the backend.
 
-## Demanar una arquitectura
+## Ask for an architecture
 
-A la pestanya «Proposta», tria **Arquitectura** en lloc de **Pesos**. Funciona ronda a ronda i en automàtic.
+In the "Proposal" tab, choose **Architecture** instead of **Weights**. It works round by round and automatically.
 
-- **Millora l'actual.** L'LLM rep l'arquitectura i els seus errors, i proposa pocs canvis cada vegada (2 per defecte).
-- **Fes-ne una de nova.** Sense base, l'LLM no sap quina és l'arquitectura actual. Amb base (un model desat o una d'escrita a mà), la rep com a referència i se'n pot allunyar.
+- **Improve the current one.** The LLM gets the architecture and its errors, and proposes a few edits each time (2 by default).
+- **Make a new one.** Without a base, the LLM does not know the current architecture. With a base (a saved model or one written by hand), it gets it as a reference and may move away from it.
 
-**Com es compara.** La proposta i la referència (la base o, si no n'hi ha, l'arquitectura actual) s'entrenen des de zero amb la mateixa configuració i les mateixes llavors. Només surt «Millor» o «Pitjor» si els rangs d'encerts no se solapen i els punts arreglats i espatllats no s'expliquen per l'atzar (prova de signes, p < 0,05). Si no, és un empat. Es mostra la llavor mediana, no la millor.
+**How it is compared.** The proposal and the reference (the base or, failing that, the current architecture) are trained from scratch with the same configuration and the same seeds. "Better" or "Worse" only appears if the ranges of correct predictions do not overlap and the points fixed and broken are not explained by chance (sign test, p < 0.05). Otherwise it is a tie. The median seed is shown, not the best one.
 
-**Quina és la millor, en automàtic.** Primer compta complir més criteris. Entre les que en compleixen els mateixos, es busca la de millor mètrica principal i, de totes les que hi empaten, es queda la que té menys paràmetres (i, si cal, menys capes). La referència també hi entra: una proposta més petita que hi empati compta com a millora. Amb una sola llavor no es pot saber si hi ha empat i mana la mètrica.
+**Which is best, in automatic mode.** Meeting more criteria counts first. Among those meeting the same ones, it looks for the best main metric and, of all that tie on it, keeps the one with fewest parameters (and, if needed, fewest layers). The reference takes part too: a smaller proposal that ties with it counts as an improvement. With a single seed there is no way to tell a tie and the metric rules.
 
-**Simplificar sense perdre rendiment.** En automàtic, «Simplifica sense perdre rendiment» omple dos criteris, editables: una reducció de paràmetres del 50 % o més i una precisió perduda d'1 punt percentual o menys. Tots dos es mesuren respecte de la referència, entrenada igual. La precisió perduda és la diferència entre les mitjanes de les llavors, i val 0 si la proposta encerta més. En lloc dels paràmetres pots triar les operacions per predicció: un producte i una suma per pes, més les de les activacions (una per a cada activació amb nom, i les que surtin escrites en una fórmula). És una estimació del cost, no un temps mesurat. Si cap proposta no manté el rendiment, es queda la referència. Deixa la reducció com a mètrica principal: així, entre les que mantenen el rendiment, guanya la que més redueix.
+**Simplify without losing performance.** In automatic mode, "Simplify without losing performance" fills in two editable criteria: a parameter reduction of 50% or more and an accuracy loss of 1 percentage point or less. Both are measured against the reference, trained the same way. Accuracy lost is the difference between the means over the seeds, and is 0 if the proposal gets more right. Instead of parameters you can choose operations per prediction: one product and one sum per weight, plus those of the activations (one for each named activation, and those written out in a formula). It is an estimate of the cost, not a measured time. If no proposal keeps the performance, the reference stays. Leave the reduction as the main metric: that way, among those that keep the performance, the one that reduces most wins.
 
-**Mida màxima.** 8 capes ocultes, 256 neurones per capa i 4.000 paràmetres, tot editable. Un camp buit vol dir sense límit, amb un topall d'un milió de paràmetres.
+**Maximum size.** 8 hidden layers, 256 units per layer and 4,000 parameters, all editable. An empty field means no limit, with a cap of one million parameters.
 
-**Quan para l'entrenament.**
+**When training stops.**
 
-| Camp | Per defecte |
+| Field | Default |
 |---|---|
-| Llavors | 5 |
-| Passos màxims | 3.000 |
-| Passos sense millorar | 500 (buit: no para sol) |
-| Mira | pèrdua (o encerts) |
-| Millora mínima | 0,0001 |
-| Punts d'entrenament separats per decidir-ho | 80 |
+| Seeds | 5 |
+| Max steps | 3,000 |
+| Steps without improvement | 500 (empty: never stops early) |
+| Watch | loss (or correct) |
+| Minimum improvement | 0.0001 |
+| Training points held out to decide it | 80 |
 
-**Activacions.** Cada capa té la seva: un nom de PyTorch (`tanh`, `gelu`, `silu`, `mish`…) o una fórmula amb `x`, com `x * sigmoid(1.5 * x)`. Les fórmules admeten nombres, `+ - * / **`, parèntesis i `exp log sqrt abs sin cos tanh sigmoid relu erf softplus min max`. Es llegeixen com a matemàtiques i no s'executa mai cap codi de l'LLM.
+**Activations.** Each layer has its own: a PyTorch name (`tanh`, `gelu`, `silu`, `mish`…) or a formula in `x`, such as `x * sigmoid(1.5 * x)`. Formulas accept numbers, `+ - * / **`, parentheses and `exp log sqrt abs sin cos tanh sigmoid relu erf softplus min max`. They are read as mathematics and no code from the LLM is ever executed.
 
-**Desar.** L'arquitectura es desa com un model nou a `data/models`, amb l'origen anotat, i llavors es mesura la prova. El model de partida no canvia, i els seus canvis de pesos no passen al nou. Fins que no la desis, el resultat viu a la memòria del backend: si el reinicies, cal tornar-la a entrenar.
+**Save.** The architecture is saved as a new model in `data/models`, with its origin noted, and the test set is measured then. The starting model does not change, and its weight changes do not carry over to the new one. Until you save it, the result lives in the backend's memory: if you restart it, it has to be trained again.
 
-## Exportar un model
+## Export a model
 
-«Exporta» baixa la versió triada com un model complet (format `weightspace-mlp-2d-2`): mides, activacions, pesos i dades. Per tornar-lo a obrir, copia el fitxer a `data/models` i recarrega la pàgina. La versió exportada n'és l'«Original». L'origen d'una arquitectura només es conserva si exportes l'original.
+"Export" downloads the chosen version as a complete model (format `weightspace-mlp-2d-2`): sizes, activations, weights and data. To open it again, copy the file to `data/models` and reload the page. The exported version is its "Original". The origin of an architecture is only kept if you export the original.
 
-**El fitxer porta les dades**, també els punts de prova, perquè sense elles no es pot avaluar. Tingues-ho present abans de compartir-lo.
+**The file carries the data**, including the test points, because without them it cannot be evaluated. Keep that in mind before sharing it.
 
-Els pesos són a `state`:
+The weights are in `state`:
 
 ```python
 import torch
 
 model = torch.load("mlp-2d-v2.pt", weights_only=True)
-model["state"]["capa1.weight"]  # els pesos
-model["exported"]               # d'on surt: model, versió i data
+model["state"]["capa1.weight"]  # the weights
+model["exported"]               # where it comes from: model, version and date
 ```
 
-## Desenvolupament
+## Development
 
 ```powershell
 cd backend; python -m pytest            # tests
-cd frontend; npm ci; npm run dev        # interfície amb recàrrega, amb el backend al port 8000
+cd frontend; npm ci; npm run dev        # interface with hot reload, with the backend on port 8000
 ```
 
-- `backend/weightspace/store.py`: nucli comú (millores i versions).
-- `backend/weightspace/adapters.py`: el que és propi de cada família de models. L'autoencoder FDD hi serà un altre adaptador.
-- `backend/weightspace/llm.py`: connexió amb els LLM.
-- `backend/weightspace/rounds.py`: rondes i iteració automàtica.
-- `backend/weightspace/architecture.py`, `activations.py`, `training.py`: arquitectures, activacions i entrenament.
-- `backend/weightspace/arch_rounds.py`: rondes i iteració automàtica d'arquitectures.
-- `data/`: models, versions i propostes. No es puja a Git.
+- `backend/weightspace/store.py`: shared core (patches and versions).
+- `backend/weightspace/adapters.py`: what is specific to each family of models. The FDD autoencoder will be another adapter.
+- `backend/weightspace/llm.py`: connection to the LLMs.
+- `backend/weightspace/rounds.py`: rounds and automatic iteration.
+- `backend/weightspace/architecture.py`, `activations.py`, `training.py`: architectures, activations and training.
+- `backend/weightspace/arch_rounds.py`: rounds and automatic iteration for architectures.
+- `backend/weightspace/i18n.py` and `frontend/src/i18n.ts`: English and Catalan.
+- `data/`: models, versions and proposals. Not pushed to Git.
 
-## Llicència
+## License
 
 [Apache License 2.0](LICENSE). Copyright 2026 NarcisPlan16.

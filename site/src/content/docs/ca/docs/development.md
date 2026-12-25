@@ -25,10 +25,14 @@ Vite redirigeix `/api` al backend.
 
 ## Convencions
 
-- Interfície, errors i comentaris en català, amb coma decimal i signe menys tipogràfic.
+- Tot el que veu l'usuari, en anglès i en català: `tr(en, ca)` al backend i `t(en, ca)` a la interfície. Punt decimal en anglès i coma en català, i signe menys tipogràfic.
+- Codi, comentaris, tests i instruccions a l'LLM, en anglès.
+- Cada canvi a la web va a les dues llengües: `site/src/content/docs` i `site/src/content/docs/ca`.
 - WCAG 2.1 AA i ús complet amb teclat.
 - Cap informació només amb el color: millor i pitjor s'indiquen també amb text.
 - El text de l'LLM no s'executa mai.
 - L'original no es modifica.
+
+Els tests s'executen en català (`tests/conftest.py`); `tests/test_i18n.py` comprova el canvi d'idioma.
 
 El sistema visual és a `DESIGN.md` i la definició del producte a `PRODUCT.md`, al repositori.

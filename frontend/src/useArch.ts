@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { call, run, type ArchLayer, type Model, type Size, type Trained } from './api'
+import { t } from './i18n'
 import { addArchRound, emptyArch, FREE, makeArchRound, parseSettings, readArchDrafts, readSettings, sigOf, writeArchDrafts, writeSettings, type ArchDraft, type ArchSettings } from './arch'
 
 export interface Training { base: string; id: string; progress: number; text: string }
 
-/** Els esborranys d'arquitectura de cada versió i els seus entrenaments. */
+/** Each version's architecture drafts and their trainings. */
 export function useArch(model: Model) {
   const store = `weightspace-arch-${model.sha256}`
   const [drafts, setDrafts] = useState(() => readArchDrafts(localStorage.getItem(store)))
@@ -12,12 +13,12 @@ export function useArch(model: Model) {
   const [job, setJob] = useState<Training | null>(null)
   const now = useRef(drafts)
   now.current = drafts
-  useEffect(() => { try { localStorage.setItem(store, writeArchDrafts(drafts)) } catch { /* sense emmagatzematge */ } }, [drafts, store])
+  useEffect(() => { try { localStorage.setItem(store, writeArchDrafts(drafts)) } catch { /* no storage */ } }, [drafts, store])
   useEffect(() => writeSettings(settings), [settings])
   const empty = emptyArch(model)
   const update = (base: string, f: (d: ArchDraft) => ArchDraft) => setDrafts(ds => ({ ...ds, [base]: f(ds[base] ?? empty) }))
 
-  /** Entrena una arquitectura. El backend reaprofita el resultat si ja el té. Null si es cancel·la. */
+  /** Trains an architecture. The backend reuses the result if it has it. Null if cancelled. */
   const train = async (base: string, layers: ArchLayer[], recipe: Trained['recipe'], text: string, reference: string | null = null, size: Size = FREE, proposal: string | null = null) => {
     setJob({ base, id: '', progress: 0, text })
     try {
@@ -25,17 +26,17 @@ export function useArch(model: Model) {
         id => setJob({ base, id, progress: 0, text }), progress => setJob(j => j && { ...j, progress }))
     } finally { setJob(null) }
   }
-  /** Entrena la proposta i la referència i ho apunta a la versió que ho ha demanat. */
+  /** Trains the proposal and the reference and records it on the version that asked. */
   const evaluate = async (base: string): Promise<Trained | null> => {
     const d = now.current[base], p = parseSettings(settings)
     if (typeof p === 'string') throw new Error(p)
     if (!d?.proposal) return null
     const { proposal, against } = d
-    const reference = await train(base, against.layers, p.recipe, 'Entrenant la referència')
-    const trained = reference && await train(base, proposal.layers, p.recipe, 'Entrenant la proposta', reference.id, FREE, d.chain.at(-1) ?? null)
+    const reference = await train(base, against.layers, p.recipe, t('Training the reference', 'Entrenant la referència'))
+    const trained = reference && await train(base, proposal.layers, p.recipe, t('Training the proposal', 'Entrenant la proposta'), reference.id, FREE, d.chain.at(-1) ?? null)
     if (!reference || !trained) return null
     update(base, x => addArchRound(
-      // Si mentrestant hi ha una altra proposta en pantalla, el resultat només va a la llista.
+      // If another proposal is on screen by now, the result only goes to the list.
       x.proposal && sigOf(x.proposal.layers) === sigOf(proposal.layers) ? { ...x, trained, reference } : x,
       makeArchRound(d, trained, reference, proposal.edits, d.chain, false)))
     return trained
@@ -47,8 +48,8 @@ export function useArch(model: Model) {
         trained: d.trained!.id, reference: d.reference!.id, version: base, name, objective: d.objective, base: d.base, proposals: d.chain.slice(-200),
       })).name
     } catch (e) {
-      // El backend pot haver-se reiniciat: la proposta es conserva i cal tornar-la a entrenar.
-      if (/Torna a entrenar/.test((e as Error).message)) update(base, x => ({ ...x, trained: undefined, reference: undefined, rounds: x.rounds.map(r => ({ ...r, trained: undefined, reference: undefined })) }))
+      // The backend may have restarted: the proposal is kept and has to be trained again.
+      if (/Torna a entrenar|Train the architecture again/.test((e as Error).message)) update(base, x => ({ ...x, trained: undefined, reference: undefined, rounds: x.rounds.map(r => ({ ...r, trained: undefined, reference: undefined })) }))
       throw e
     }
   }

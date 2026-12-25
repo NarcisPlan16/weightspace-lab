@@ -6,7 +6,7 @@ __pycache__/
 /data/
 .env
 
-# Claus dels proveïdors
+# Provider keys
 .secrets
 .secrets.*
 !.secrets.example
@@ -14,5 +14,5 @@ __pycache__/
 .impeccable/review/
 /llm.json
 
-# Lloc web (site/)
+# Website (site/)
 site/.astro/

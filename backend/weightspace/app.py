@@ -21,6 +21,8 @@ from starlette.background import BackgroundTask
 from .adapters import train_example
 from .arch_rounds import ArchRun, accept, arch_brief, arch_measured
 from .architecture import CEILING, Size, check, params, signature
+from .i18n import Localize, speak, tr
+from .i18n import lang as current
 from .jobs import Job, Jobs
 from .llm import LLM, MAX_CHANGES, MAX_PARAMS, architecture_task, clean, is_local, load_providers
 from .rounds import Run, brief, check_new, combine, measured
@@ -30,7 +32,7 @@ from .training import Recipe, verdict
 ROOT = Path(__file__).resolve().parents[2]
 WINDOW = 32
 FREE = Size(layers=None, units=None, params=CEILING)
-MAX_REPLY = 200_000  # Caràcters de la resposta literal que es guarden.
+MAX_REPLY = 200_000  # Characters of the literal reply that are kept.
 
 
 def brief_of(result: dict[str, Any]) -> dict[str, Any]:
@@ -64,7 +66,7 @@ class Price(BaseModel):
 
 
 class Limits(BaseModel):
-    """Cada control d'aturada. None vol dir sense límit."""
+    """Each stop control. None means no limit."""
     rounds: int | None = Field(10, ge=1, le=1_000_000)
     seconds: float | None = Field(None, gt=0, le=86400)
     usd: float | None = Field(None, gt=0, le=1000)
@@ -80,7 +82,7 @@ class Criterion(BaseModel):
 
 
 class AutoIn(BaseModel):
-    criteria: list[Criterion] = Field(min_length=1, max_length=20)  # El primer és el principal.
+    criteria: list[Criterion] = Field(min_length=1, max_length=20)  # The first one is the main one.
     limits: Limits
     price: Price | None = None
     chain: list[str] = Field(default_factory=list, max_length=200)
@@ -155,11 +157,13 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
     llm = llm or LLM(load_providers(ROOT / "llm.json"), secrets=ROOT / ".secrets")
     app = FastAPI(title="WeightSpace Lab")
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "testserver"])
+    app.add_middleware(Localize)
     jobs, spaces = Jobs(), {}
     runs: dict[str, Run] = {}
     starting, saving, recording = threading.Lock(), threading.Lock(), threading.Lock()
     evaluations, previews, nets = Recent(), Recent(), Recent()
-    LOST = "Aquest entrenament ja no és a la memòria del backend. Torna a entrenar l'arquitectura."
+    LOST = ("This training is no longer in the backend's memory. Train the architecture again.",
+            "Aquest entrenament ja no és a la memòria del backend. Torna a entrenar l'arquitectura.")
     proposals = data / "proposals"
 
     @app.exception_handler(Problem)
@@ -170,13 +174,14 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
         if name not in spaces:
             path = {p.stem: p for p in models.glob("*.pt")}.get(name)
             if not path:
-                raise Problem(f"No s'ha trobat el model «{name}».", 404)
+                raise Problem(f"Model “{name}” was not found.", f"No s'ha trobat el model «{name}».", 404)
             try:
                 spaces[name] = Workspace(path, data / "versions")
             except Problem:
                 raise
             except Exception:
-                raise Problem(f"No s'ha pogut llegir «{path.name}». Ha de ser un MLP 2D de WeightSpace Lab.", 422)
+                raise Problem(f"“{path.name}” could not be read. It must be a WeightSpace Lab 2D MLP.",
+                              f"No s'ha pogut llegir «{path.name}». Ha de ser un MLP 2D de WeightSpace Lab.", 422)
         return spaces[name]
 
     @app.get("/api/models")
@@ -196,13 +201,17 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
         return {"name": name, "sha256": w.sha, "structure": w.adapter.structure(),
                 "layers": w.adapter.layers, "origin": w.adapter.origin,
                 "arch_metrics": w.adapter.arch_metrics(), "points": w.adapter.points(), "bounds": w.adapter.bounds,
-                "metrics": w.adapter.metrics(), "versions": list(w.versions.values())}
+                "metrics": w.adapter.metrics(), "versions": [shown(v) for v in w.versions.values()]}
+
+    def shown(v: dict[str, Any]) -> dict[str, Any]:
+        # The original is not a saved file: its name follows the language.
+        return v if v["id"] != ORIGINAL else {**v, "name": "Original"}
 
     @app.get("/api/models/{name}/versions/{vid}/params/{param}")
     def param(name: str, vid: str, param: str, row: int = 0, col: int = 0):
         state = space(name).state(vid)
         if param not in state:
-            raise Problem(f"No existeix cap paràmetre «{param}».", 404)
+            raise Problem(f"There is no parameter “{param}”.", f"No existeix cap paràmetre «{param}».", 404)
         t = state[param]
         if t.dim() == 1:
             t = t.unsqueeze(1)
@@ -211,12 +220,14 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
                 "max": float(t.abs().max()), "values": t[row:row + WINDOW, col:col + WINDOW].tolist()}
 
     @app.get("/api/models/{name}/versions/{vid}/export")
-    def export(name: str, vid: str):
+    def export(name: str, vid: str, lang: Literal["en", "ca"] | None = None):
         w = space(name)
         w.version(vid)
         fd, tmp = tempfile.mkstemp(suffix=".pt")
         os.close(fd)
-        w.export(vid, Path(tmp))
+        # A download link cannot set headers, so the language of the note comes in the address.
+        with speak(lang or current()):
+            w.export(vid, Path(tmp))
         return FileResponse(tmp, filename=f"{name}-{vid}.pt", background=BackgroundTask(os.unlink, tmp))
 
     @app.post("/api/models/{name}/evaluate")
@@ -225,7 +236,7 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
         base = w.state(body.base)
         changes = check_changes(base, [c.model_dump() for c in body.changes])
         if not changes:
-            raise Problem("Marca com a mínim un canvi per avaluar-lo.")
+            raise Problem("Select at least one change to evaluate it.", "Marca com a mínim un canvi per avaluar-lo.")
 
         def work(job: Job):
             steps = w.adapter.evaluate(apply(base, changes), "val")
@@ -245,7 +256,8 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
     def save(name: str, body: SaveIn):
         e = evaluations.get(body.evaluation)
         if not e or e["model"] != name:
-            raise Problem("Aquesta avaluació ja no és a la memòria. Torna a avaluar la millora per desar-la.", 409)
+            raise Problem("This evaluation is no longer in memory. Evaluate the patch again to save it.",
+                          "Aquesta avaluació ja no és a la memòria. Torna a avaluar la millora per desar-la.", 409)
         v = space(name).save(e["base"], e["changes"], body.name, e["val"], cited(name, body.proposals))
         del evaluations[body.evaluation]
         return v
@@ -258,14 +270,15 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
         used = [json.loads(f.read_text("utf-8")) for p in ids if (f := proposal_file(p))]
         return [p for p in used if p["model_name"] == name]
 
-    # Arquitectures entrenades: viuen a la memòria fins que es desen com a model.
+    # Trained architectures: they live in memory until they are saved as a model.
 
     def net(tid: str, name: str, recipe: Recipe | None = None) -> dict[str, Any]:
         t = nets.get(tid)
         if not t or t["model"] != name:
-            raise Problem(LOST, 409)
+            raise Problem(*LOST, 409)
         if recipe and t["recipe"] != recipe.model_dump():
-            raise Problem("La referència es va entrenar amb una altra configuració. Torna-la a entrenar.", 409)
+            raise Problem("The reference was trained with another configuration. Train it again.",
+                          "La referència es va entrenar amb una altra configuració. Torna-la a entrenar.", 409)
         nets.move_to_end(tid)
         return t
 
@@ -305,18 +318,20 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
         w = space(name)
         t, ref = net(body.trained, name), net(body.reference, name)
         if t["recipe"] != ref["recipe"]:
-            raise Problem("La proposta i la referència s'han entrenat amb configuracions diferents.", 409)
+            raise Problem("The proposal and the reference were trained with different configurations.",
+                          "La proposta i la referència s'han entrenat amb configuracions diferents.", 409)
         side = lambda x: {**{k: x[k] for k in ("layers", "params", "runs", "low", "high", "median")},
                           "val": brief_of(x["val"]), "test": brief_of(w.adapter.test_of(x))}
         origin = {"model": name, "model_sha256": w.sha, "version": body.version, "version_name": w.version(body.version)["name"],
                   "objective": body.objective, "base": body.base.model_dump() if body.base else None, "recipe": t["recipe"],
                   **side(t), "reference": side(ref), "verdict": verdict(t, ref, w.adapter.points()["val"]["y"]),
                   "proposals": cited(name, body.proposals), "created": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
-        note = f"Arquitectura entrenada des de zero a partir de «{name}». Es mostra la llavor mediana de {len(t['runs'])}."
+        note = tr(f"Architecture trained from scratch starting from “{name}”. The median seed of {len(t['runs'])} is shown.",
+                  f"Arquitectura entrenada des de zero a partir de «{name}». Es mostra la llavor mediana de {len(t['runs'])}.")
         blob = w.adapter.with_network(t["layers"], t["state"], note, origin)
         with saving:
             made = save_model(models, data / "versions", body.name, blob)
-            # Pot haver-hi a la memòria un model esborrat que es deia igual.
+            # A deleted model with the same name may still be in memory.
             spaces.pop(made, None)
             runs.pop(made, None)
             return {"name": made}
@@ -331,10 +346,11 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
         if body.mode == "architecture":
             return preview_architecture(w, p, name, body)
         if w.adapter.structure()["params"] > MAX_PARAMS:
-            raise Problem(f"El model té massa pesos per enviar-los tots (màxim {MAX_PARAMS}).", 422)
+            raise Problem(f"The model has too many weights to send them all (maximum {MAX_PARAMS}).",
+                          f"El model té massa pesos per enviar-los tots (màxim {MAX_PARAMS}).", 422)
         goal = body.goal.strip()
         if not goal and not body.auto:
-            raise Problem("Escriu què vols que intenti l'LLM.", 422)
+            raise Problem("Write what you want the LLM to try.", "Escriu què vols que intenti l'LLM.", 422)
 
         def evaluation(eid: str) -> dict[str, Any] | None:
             e = evaluations.get(eid)
@@ -342,7 +358,8 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
 
         start = evaluation(body.evaluation) if body.evaluation else None
         if body.evaluation and not start:
-            raise Problem("Aquesta avaluació ja no és a la memòria. Torna a avaluar la millora i demana la ronda.", 409)
+            raise Problem("This evaluation is no longer in memory. Evaluate the patch again and ask for the round.",
+                          "Aquesta avaluació ja no és a la memòria. Torna a avaluar la millora i demana la ronda.", 409)
         excluded = check_changes(w.state(body.base), [c.model_dump() for c in body.excluded])
         common = {"mode": body.mode, "name": name, "base": body.base, "provider": p, "model": body.model, "effort": body.effort, "goal": goal,
                   "max_tokens": body.max_tokens, "max_changes": body.max_changes}
@@ -353,7 +370,7 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
             spec = {**common, **body.auto.model_dump(), "start": start, "excluded": excluded, "history": history}
 
             def keep(e: dict[str, Any], best: str | None) -> str:
-                # Una execució llarga no ha de fer caducar l'avaluació de la millor ronda.
+                # A long run must not let the best round's evaluation expire.
                 if best in evaluations:
                     evaluations.move_to_end(best)
                 return evaluations.put({"model": name, "base": body.base, **e})
@@ -369,13 +386,14 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
     def preview_architecture(w: Workspace, p: dict[str, Any], name: str, body: PreviewIn):
         a = body.arch
         if not a:
-            raise Problem("Falten les dades de l'arquitectura.", 422)
+            raise Problem("The architecture data is missing.", "Falten les dades de l'arquitectura.", 422)
         w.version(body.base)
         if body.auto:
             idle(name)
         ref = net(a.reference, name, a.recipe)
         if a.base and signature(check(a.base.layers, a.size)) != signature(ref["layers"]):
-            raise Problem("La referència entrenada no és la base triada. Torna-la a entrenar.", 409)
+            raise Problem("The trained reference is not the chosen base. Train it again.",
+                          "La referència entrenada no és la base triada. Torna-la a entrenar.", 409)
         start = net(a.start, name, a.recipe) if a.start else None
         known = a.objective == "improve" or a.base is not None
         limit = a.max_edits if a.objective == "improve" else None
@@ -409,14 +427,15 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
 
     def idle(name: str) -> None:
         if name in runs and runs[name].status == "running":
-            raise Problem("Ja hi ha una iteració automàtica en marxa amb aquest model. Atura-la abans.", 409)
+            raise Problem("An automatic iteration is already running on this model. Stop it first.",
+                          "Ja hi ha una iteració automàtica en marxa amb aquest model. Atura-la abans.", 409)
 
     def record(spec: dict[str, Any], text: str, reply: str, summary: str = "", error: str | None = None,
                results: list[dict[str, Any]] = ()) -> dict[str, Any]:
-        """Desa què s'ha enviat, a qui, què ha respost i què se n'ha mesurat. Retorna el registre sense la resposta."""
-        fita = f"Criteris automàtics: {spec['aim']}. " if "aim" in spec else ""
+        """Saves what was sent, to whom, what came back and what was measured. Returns the record without the reply."""
+        aim = tr(f"Automatic criteria: {spec.get('aim')}. ", f"Criteris automàtics: {spec.get('aim')}. ") if "aim" in spec else ""
         r = {"model_name": spec["name"], "provider": spec["provider"]["label"], "model": spec["model"],
-             "effort": spec["effort"], "url": spec["provider"]["base_url"], "goal": (fita + spec["goal"]).strip(), "summary": summary,
+             "effort": spec["effort"], "url": spec["provider"]["base_url"], "goal": (aim + spec["goal"]).strip(), "summary": summary,
              "sent": text, "created": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "mode": spec["mode"], "base": spec["base"],
              "model_sha256": space(spec["name"]).sha, "error": error, "results": list(results)}
         rid = uuid.uuid4().hex
@@ -430,7 +449,7 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
         os.replace(tmp, path)
 
     def add_result(pid: str | None, name: str, result: dict[str, Any]) -> None:
-        """Afegeix una mesura a una proposta d'aquest model. Les propostes antigues, sense mesures, no es toquen."""
+        """Adds a measurement to a proposal of this model. Old proposals, without measurements, are left alone."""
         if not pid:
             return
         with recording:
@@ -443,11 +462,12 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
                     return
                 write(f, {**r, "results": [*r["results"], result]})
             except (OSError, ValueError, KeyError):
-                pass  # El registre no pot fer fallar una avaluació.
+                pass  # The log must not make an evaluation fail.
 
     def take(pid: str, auto: bool) -> dict[str, Any]:
         if pid not in previews or ("run" in previews[pid]) != auto:
-            raise Problem("Aquesta petició ja s'ha enviat o ha caducat. Torna-la a preparar.", 409)
+            raise Problem("This request has already been sent or has expired. Prepare it again.",
+                          "Aquesta petició ja s'ha enviat o ha caducat. Torna-la a preparar.", 409)
         return previews.pop(pid)
 
     @app.post("/api/previews/{pid}/send")
@@ -469,7 +489,8 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
                     fixed = [c for c in (pre["start"] or {}).get("changes", []) if c["author"] == "manual"]
                     check_new(combine(changes, fixed, pre["excluded"]), pre["tried"])
                 except Problem as e:
-                    raise Problem(f"Proposta no vàlida. {e.message} No s'ha afegit res a la millora.")
+                    raise Problem(f"Invalid proposal. {e.en} Nothing was added to the patch.",
+                                  f"Proposta no vàlida. {e.ca} No s'ha afegit res a la millora.")
             except Problem as e:
                 record(pre, pre["text"], reply.text, summary, e.message)
                 raise
@@ -487,7 +508,7 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
             try:
                 layers, n = pre["accept"](out["layers"])
             except Problem as e:
-                raise Problem(f"Proposta no vàlida. {e.message}") from None
+                raise Problem(f"Invalid proposal. {e.en}", f"Proposta no vàlida. {e.ca}") from None
         except Problem as e:
             record(pre, pre["text"], reply.text, summary, e.message)
             raise
@@ -511,7 +532,8 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
         for run in runs.values():
             if run.id == rid:
                 return run
-        raise Problem("Aquesta iteració ja no existeix. Potser s'ha reiniciat el backend.", 404)
+        raise Problem("This iteration no longer exists. The backend may have been restarted.",
+                      "Aquesta iteració ja no existeix. Potser s'ha reiniciat el backend.", 404)
 
     @app.get("/api/runs/{rid}")
     def view_run(rid: str, since: int = 0):

@@ -10,11 +10,11 @@ def T(*units):
     return [{"units": n, "activation": "tanh"} for n in units]
 
 
-def test_parametres():
+def test_parameters():
     assert [params(x) for x in (T(), T(2), T(4), T(8, 8), T(16, 16), T(32, 32, 32))] == [3, 9, 17, 105, 337, 2241]
 
 
-def test_canvis():
+def test_edits():
     assert edits(T(8, 8), T(8, 8)) == 0 and edits(T(8, 8), T(8)) == 1 and edits(T(), T(4)) == 1
     assert edits(T(8, 8), [{"units": 16, "activation": "gelu"}, *T(8)]) == 2
     assert edits(T(8, 16), T(4, 8, 16)) == 1
@@ -30,11 +30,11 @@ def test_limits(bad, size):
     assert e.value.status == 422
 
 
-def test_un_camp_buit_no_limita():
+def test_an_empty_field_does_not_limit():
     assert params(check(T(300), Size(units=None))) == 1201 and CEILING == 1_000_000
 
 
-def test_normalitza_i_compara():
+def test_normalizes_and_compares():
     a = check([{"units": 4, "activation": "GELU", "reason": "r"}], Size())
     assert a == [{"units": 4, "activation": "gelu", "reason": "r"}]
     assert signature(a) == signature([{"units": 4, "activation": "gelu"}]) != signature(T(4))
@@ -48,7 +48,7 @@ def path(tmp_path):
     return tmp_path / "m.pt"
 
 
-def test_format_antic_i_nou(path, tmp_path):
+def test_old_and_new_format(path, tmp_path):
     before = path.read_bytes()
     old = MLP2D.load(path)
     assert old.layers == T(8, 8) and old.origin is None and path.read_bytes() == before
@@ -58,7 +58,7 @@ def test_format_antic_i_nou(path, tmp_path):
     assert drain(new.evaluate(new.state, "val")) == drain(old.evaluate(old.state, "val"))
 
 
-def test_una_activacio_per_capa(path):
+def test_one_activation_per_layer(path):
     old = MLP2D.load(path)
     m = MLP2D(old.with_network([{"units": 8, "activation": "relu"}, {"units": 8, "activation": "x * 2"}], old.state, "", None))
     x = old.data["val"][0]
@@ -69,7 +69,7 @@ def test_una_activacio_per_capa(path):
     assert [x["activation"] for x in m.structure()["layers"]] == ["relu", "x * 2", "sigmoid"]
 
 
-def test_sense_capes_ocultes(path):
+def test_no_hidden_layers(path):
     old = MLP2D.load(path)
     m = MLP2D(old.with_network([], {"capa1.weight": torch.ones(1, 2), "capa1.bias": torch.zeros(1)}, "", None))
     layers = m.structure()["layers"]

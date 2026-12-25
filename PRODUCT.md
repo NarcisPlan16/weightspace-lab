@@ -7,56 +7,57 @@
 web
 
 ## Stack
-React i TypeScript al frontend; Python, FastAPI i PyTorch al backend.
+React and TypeScript in the frontend; Python, FastAPI and PyTorch in the backend.
 
 ## Users
-Enginyers i investigadors de ML que volen entendre i modificar un model en local.
+ML engineers and researchers who want to understand and modify a model locally.
 
-Usuari secundari (per confirmar): qui visita el repositori de GitHub per valorar el projecte.
+Secondary user (to be confirmed): whoever visits the GitHub repository to assess the project.
 
 ## Product Purpose
-Carregar un model, inspeccionar-ne l'estructura i els pesos, modificar-los (a mà o amb un LLM editor) i comprovar què canvia en el comportament. L'èxit és poder respondre, per a cada edició: què s'ha tocat, què ha millorat i què ha empitjorat.
+Load a model, inspect its structure and weights, modify them (by hand or with an editor LLM) and check what changes in its behaviour. Success is being able to answer, for every edit: what was touched, what got better and what got worse.
 
 ## Positioning
-Cada edició de pesos és una versió reversible, lligada a la seva avaluació, tant si la fa una persona com un LLM.
+Every weight edit is a reversible version, tied to its evaluation, whether a person or an LLM makes it.
 
 ## Operating Context
-1. Carregar un model i el seu adaptador d'avaluació.
-2. Navegar: model, capa, matriu, pes.
-3. Crear una millora (manual o proposada per l'LLM).
-4. Avaluar-la i comparar-la amb l'original o amb una altra versió.
-5. Desar o exportar.
+1. Load a model and its evaluation adapter.
+2. Navigate: model, layer, matrix, weight.
+3. Create a patch (manual or proposed by the LLM).
+4. Evaluate it and compare it with the original or another version.
+5. Save or export.
 
 ## Capabilities and Constraints
-- Models de PyTorch. Famílies previstes: MLP, autoencoder per a FDD (Tennessee Eastman) i LLM petits de pesos oberts.
-- Ordre de cap a cap: primer un MLP de classificació 2D; després l'autoencoder FDD amb TEP; després els LLM petits com a model inspeccionat.
-- L'LLM editor pot ser local o per API externa, i és configurable. Cada proposta indica quin LLM l'ha fet i quines dades ha rebut.
-- L'LLM pot iterar sabent l'efecte de la millora anterior: ronda a ronda, o sol fins a una fita, amb límit de rondes, temps o cost.
-- L'LLM també pot proposar una arquitectura, millorant l'actual o fent-ne una de nova. S'entrena aquí, es compara amb una referència entrenada igual i es desa com a model a part.
-- D'una millora proposada per l'LLM se'n pot acceptar només una part.
-- Un adaptador per família defineix l'avaluació: frontera de decisió i precisió; reconstrucció, alarma, FDR i FAR; respostes i proves.
-- Les matrius grans es mostren resumides i per fragments.
-- El model original no es modifica mai. Les millores es guarden a part.
-- El càlcul es fa al backend. Les avaluacions llargues mostren progrés i es poden cancel·lar.
-- El detector FDD s'entrena només amb normalitat. La interfície ha de distingir les edicions que han vist fallades de les que no.
-- Termes: model, adaptador, millora, versió, avaluació.
-- Per decidir: mida màxima de LLM i maquinari.
+- PyTorch models. Planned families: MLP, autoencoder for FDD (Tennessee Eastman) and small open-weight LLMs.
+- End-to-end order: first a 2D classification MLP; then the FDD autoencoder with TEP; then small LLMs as the inspected model.
+- The editor LLM can be local or behind an external API, and is configurable. Each proposal says which LLM made it and what data it received.
+- The LLM can iterate knowing the effect of the previous patch: round by round, or on its own up to a target, with a limit on rounds, time or cost.
+- The LLM can also propose an architecture, improving the current one or making a new one. It is trained here, compared with a reference trained the same way and saved as a separate model.
+- A patch proposed by the LLM can be accepted only in part.
+- One adapter per family defines the evaluation: decision boundary and accuracy; reconstruction, alarm, FDR and FAR; answers and tests.
+- Large matrices are shown summarised and in pieces.
+- The original model is never modified. Patches are saved separately.
+- The computation happens in the backend. Long evaluations show progress and can be cancelled.
+- The FDD detector is trained on normal operation only. The interface must tell apart edits that have seen faults from those that have not.
+- Terms: model, adapter, patch, version, evaluation.
+- Languages: English (default) and Catalan, in the app, the website and the README. Code and LLM instructions in English.
+- To be decided: maximum LLM size and hardware.
 
 ## Evidence on Hand
-- Autoencoder FDD propi i benchmark Tennessee Eastman (encara no integrats; cal confirmar que es poden publicar).
-- Prototip HTML amb dades inventades: referència de funcions, no de disseny.
-- Encara no hi ha resultats. No se n'han d'inventar.
+- Own FDD autoencoder and the Tennessee Eastman benchmark (not yet integrated; to be confirmed that they can be published).
+- HTML prototype with invented data: a reference for features, not for design.
+- There are no results yet. None should be invented.
 
 ## Product Principles
-1. Cap canvi sense el seu efecte mesurat.
-2. De la visió general al pes concret sense perdre el context.
-3. Tot es pot desfer i reproduir.
-4. El nucli és comú; el que és específic d'un model viu a l'adaptador.
-5. Es mostren tant les millores com les regressions.
+1. No change without its measured effect.
+2. From the overview to a single weight without losing context.
+3. Everything can be undone and reproduced.
+4. The core is shared; what is specific to a model lives in its adapter.
+5. Both improvements and regressions are shown.
 
 ## Brand Commitments
-- Aspecte: l'estàndard de les eines de ML, ben executat. Panells neutres, un sol color d'accent i controls coneguts, sense metàfores visuals.
-- Referències de qualitat: Linear (acabat i densitat), la vista de canvis de GitHub (revisió), Weights & Biases (comparació de versions) i Netron (estructura del model).
+- Look: the standard of ML tools, well executed. Neutral panels, a single accent colour and familiar controls, without visual metaphors.
+- Quality references: Linear (finish and density), GitHub's diff view (review), Weights & Biases (version comparison) and Netron (model structure).
 
 ## Accessibility & Inclusion
-Proposta: WCAG 2.1 AA, ús amb teclat i cap informació transmesa només amb el color.
+Proposed: WCAG 2.1 AA, keyboard use and no information conveyed by colour alone.

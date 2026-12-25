@@ -1,4 +1,4 @@
-/* Colors i tipografia de DESIGN.md: un sol accent. */
+/* Colours and type from DESIGN.md: a single accent. */
 :root {
   --sl-font: 'Public Sans Variable', system-ui, sans-serif;
   --sl-color-accent-low: #1c2647;
@@ -25,7 +25,7 @@
 starlight-theme-select select {
   width: 10em;
 }
-/* El símbol de la portada, més petit que el que posa Starlight per defecte. */
+/* The symbol on the home page, smaller than Starlight's default. */
 .hero > img {
   width: min(100%, 11rem);
   justify-self: center;

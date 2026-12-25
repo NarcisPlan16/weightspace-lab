@@ -1,4 +1,4 @@
-"""Nucli comú: models, millores i versions. No sap res de cap família concreta."""
+"""Common core: models, patches and versions. It knows nothing about any particular family."""
 from __future__ import annotations
 
 import hashlib
@@ -14,6 +14,7 @@ from typing import Any
 import torch
 
 from .adapters import MLP2D, Adapter, State
+from .i18n import tr
 from .problem import Problem
 
 ORIGINAL = "original"
@@ -29,22 +30,24 @@ def drain(steps) -> dict[str, Any]:
 
 
 def check_changes(state: State, changes: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Valida una millora i n'afegeix el valor d'abans, llegit del model."""
+    """Validates a patch and adds each previous value, read from the model."""
     seen, out = set(), []
     for n, c in enumerate(changes, 1):
         name, index, value = c.get("param"), c.get("index"), c.get("after")
         if name not in state:
-            raise Problem(f"Canvi {n}: no existeix cap paràmetre «{name}».", 422)
+            raise Problem(f"Change {n}: there is no parameter “{name}”.", f"Canvi {n}: no existeix cap paràmetre «{name}».", 422)
         shape = state[name].shape
         ok = (isinstance(index, list) and len(index) == len(shape)
               and all(type(i) is int and 0 <= i < s for i, s in zip(index, shape)))
         if not ok:
-            raise Problem(f"Canvi {n}: la posició {index} no és dins de {name}, de forma {list(shape)}.", 422)
+            raise Problem(f"Change {n}: position {index} is outside {name}, of shape {list(shape)}.",
+                          f"Canvi {n}: la posició {index} no és dins de {name}, de forma {list(shape)}.", 422)
         if type(value) not in (int, float) or not math.isfinite(value) or abs(value) > MAX_ABS:
-            raise Problem(f"Canvi {n}: el valor ha de ser un número entre −100 i 100.", 422)
+            raise Problem(f"Change {n}: the value must be a number between −100 and 100.",
+                          f"Canvi {n}: el valor ha de ser un número entre −100 i 100.", 422)
         key = (name, *index)
         if key in seen:
-            raise Problem(f"Canvi {n}: {name}{index} surt més d'una vegada.", 422)
+            raise Problem(f"Change {n}: {name}{index} appears more than once.", f"Canvi {n}: {name}{index} surt més d'una vegada.", 422)
         seen.add(key)
         out.append({**c, "after": float(value), "before": float(state[name][tuple(index)])})
     return out
@@ -61,14 +64,17 @@ RESERVED = {"con", "prn", "aux", "nul", *(f"{k}{i}" for k in ("com", "lpt") for 
 
 
 def save_model(models: Path, versions: Path, name: str, blob: dict[str, Any]) -> str:
-    """Desa un model nou. No en substitueix mai cap."""
+    """Saves a new model. It never replaces one."""
     name = name.strip(" ")
     if not re.fullmatch(r"\w[\w .\-]{0,59}", name) or name[-1] == "." or name.split(".")[0].strip().lower() in RESERVED:
-        raise Problem("El nom ha de tenir entre 1 i 60 lletres, xifres, espais, punts o guions, i no pot començar ni acabar amb un punt.", 422)
+        raise Problem("The name must be 1 to 60 letters, digits, spaces, dots or hyphens, and cannot start or end with a dot.",
+                      "El nom ha de tenir entre 1 i 60 lletres, xifres, espais, punts o guions, i no pot començar ni acabar amb un punt.", 422)
     if name.lower() in {p.stem.lower() for p in models.glob("*.pt")}:
-        raise Problem(f"Ja hi ha un model que es diu «{name}». Tria un altre nom.", 409)
+        raise Problem(f"There is already a model called “{name}”. Choose another name.",
+                      f"Ja hi ha un model que es diu «{name}». Tria un altre nom.", 409)
     if any((versions / name).glob("v*.json")):
-        raise Problem(f"Hi ha versions desades d'un altre model que es deia «{name}». Tria un altre nom.", 409)
+        raise Problem(f"There are saved versions of another model that was called “{name}”. Choose another name.",
+                      f"Hi ha versions desades d'un altre model que es deia «{name}». Tria un altre nom.", 409)
     tmp = models / f"{name}.tmp"
     torch.save(blob, tmp)
     os.replace(tmp, models / f"{name}.pt")
@@ -76,7 +82,7 @@ def save_model(models: Path, versions: Path, name: str, blob: dict[str, Any]) ->
 
 
 class Workspace:
-    """Un model carregat, l'original intacte i les versions desades a part."""
+    """A loaded model: the original untouched and the saved versions kept apart."""
 
     def __init__(self, model_path: Path, root: Path):
         self.name = model_path.stem
@@ -92,7 +98,9 @@ class Workspace:
         for f in files:
             v = json.loads(f.read_text("utf-8"))
             if v["model_sha256"] != self.sha:
-                raise Problem(f"La versió {v['id']} es va fer amb un altre fitxer de «{self.name}». "
+                raise Problem(f"Version {v['id']} was made with another file of “{self.name}”. "
+                              "Restore it or move the versions to another folder.",
+                              f"La versió {v['id']} es va fer amb un altre fitxer de «{self.name}». "
                               "Recupera'l o mou les versions a una altra carpeta.", 409)
             self.versions[v["id"]] = v
 
@@ -101,7 +109,7 @@ class Workspace:
 
     def version(self, vid: str) -> dict[str, Any]:
         if vid not in self.versions:
-            raise Problem(f"No existeix la versió «{vid}».", 404)
+            raise Problem(f"There is no version “{vid}”.", f"No existeix la versió «{vid}».", 404)
         return self.versions[vid]
 
     def state(self, vid: str) -> State:
@@ -120,7 +128,7 @@ class Workspace:
         test = drain(self.adapter.evaluate(state, "test"))
         with self.lock:
             n = max((int(k[1:]) for k in self.versions if k != ORIGINAL), default=0) + 1
-            v = {"id": f"v{n}", "name": name.strip() or f"Versió {n}", "parent": base,
+            v = {"id": f"v{n}", "name": name.strip() or tr(f"Version {n}", f"Versió {n}"), "parent": base,
                  "changes": changes, "created": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                  "model_sha256": self.sha, "provenance": provenance,
                  "evaluation": {"val": val, "test": test}}
@@ -131,11 +139,12 @@ class Workspace:
         return v
 
     def export(self, vid: str, path: Path) -> None:
-        """Un model complet, amb les dades, que es pot tornar a obrir copiant-lo a la carpeta de models."""
+        """A complete model, data included, that can be opened again by copying it into the models folder."""
         v = self.version(vid)
-        # L'origen són els resultats dels pesos originals: una versió canviada no els pot heretar.
+        # The origin holds results of the original weights: a changed version cannot inherit them.
         origin = self.adapter.origin if vid == ORIGINAL else None
-        blob = self.adapter.with_network(self.adapter.layers, self.state(vid), f"Exportat de «{self.name}», {v['name']}.", origin)
+        note = tr(f"Exported from “{self.name}”, {v['name']}.", f"Exportat de «{self.name}», {v['name']}.")
+        blob = self.adapter.with_network(self.adapter.layers, self.state(vid), note, origin)
         blob["exported"] = {"model": self.name, "model_sha256": self.sha, "version": vid, "version_name": v["name"],
                             "created": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
         torch.save(blob, path)

@@ -1,3 +1,5 @@
+import { lang, t } from './i18n'
+
 export type Author = 'llm' | 'manual'
 export interface Change {
   param: string; index: number[]; before: number; after: number
@@ -8,9 +10,9 @@ export interface Result { split: Split; total: number; correct: number; pred: nu
 export type Split = 'val' | 'test'
 export interface Proposal {
   id: string; provider: string; model: string; effort?: Effort | null; url: string; goal: string; summary: string; sent: string; created: string
-  // Les propostes antigues no porten res del que ve a sota.
+  // Old proposals have nothing of what follows.
   mode?: 'weights' | 'architecture'; base?: string; model_sha256?: string; error?: string | null; results?: unknown[]
-  /** La resposta literal. Només arriba amb les versions i els models desats. */
+  /** The literal reply. It only comes with saved versions and models. */
   reply?: string
 }
 export interface Version {
@@ -41,7 +43,7 @@ export interface Price { input: number; output: number }
 export interface AutoRound {
   n: number; error: string | null; changes: Change[]; evaluation: string | null; val: Result | null; trained: (Trained & { edits: number }) | null; scores: Score[] | null; proposal: Proposal
 }
-/** Els controls d'aturada. `null` vol dir sense límit. */
+/** The stop controls. `null` means no limit. */
 export interface Limits {
   rounds: number | null; seconds: number | null; usd: number | null
   stalled: number | null; invalid: number | null; errors: number | null; wait: number | null
@@ -55,11 +57,11 @@ export interface Run {
 export interface Preview { id: string; local: boolean; url: string; request: unknown }
 export interface Slice { shape: [number, number]; row: number; col: number; window: number; max: number; values: number[][] }
 
-// Arquitectures
+// Architectures
 export interface ArchLayer { units: number; activation: string; reason?: string }
 export interface BaseArch { label: string; layers: ArchLayer[] }
 export type Objective = 'improve' | 'new'
-/** `null` vol dir sense límit. */
+/** `null` means no limit. */
 export interface Size { layers: number | null; units: number | null; params: number | null }
 export interface Recipe { seeds: number; steps: number; watch: 'loss' | 'accuracy'; patience: number | null; delta: number; held: number }
 export interface Verdict { kind: 'better' | 'worse' | 'tie' | null; p: number; fixed: number; broken: number }
@@ -78,18 +80,20 @@ export async function call<T>(path: string, body?: unknown, method = body === un
   let r: Response
   try {
     r = await fetch('/api' + path, {
-      method, headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+      method, headers: { 'Accept-Language': lang, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
       body: body === undefined ? undefined : JSON.stringify(body),
     })
   } catch {
-    throw new Error('No hi ha connexió amb el backend. Comprova que estigui en marxa i torna-ho a provar.')
+    throw new Error(t('No connection to the backend. Check that it is running and try again.',
+      'No hi ha connexió amb el backend. Comprova que estigui en marxa i torna-ho a provar.'))
   }
   const data = await r.json().catch(() => null)
-  if (!r.ok) throw new Error(data?.error ?? `El backend ha respost amb l'error ${r.status}. Comprova que estigui en marxa.`)
+  if (!r.ok) throw new Error(data?.error ?? t(`The backend replied with error ${r.status}. Check that it is running.`,
+    `El backend ha respost amb l'error ${r.status}. Comprova que estigui en marxa.`))
   return data as T
 }
 
-/** Engega una feina i l'espera. Retorna null si es cancel·la. */
+/** Starts a job and waits for it. Returns null if it is cancelled. */
 export async function run<T>(path: string, body: unknown, onStart: (id: string) => void, onProgress?: (p: number) => void): Promise<T | null> {
   let job = await call<Job<T>>(path, body, 'POST')
   onStart(job.id)
@@ -98,6 +102,6 @@ export async function run<T>(path: string, body: unknown, onStart: (id: string) 
     job = await call<Job<T>>(`/jobs/${job.id}`)
     onProgress?.(job.progress)
   }
-  if (job.status === 'failed') throw new Error(job.error ?? 'La feina ha fallat.')
+  if (job.status === 'failed') throw new Error(job.error ?? t('The job failed.', 'La feina ha fallat.'))
   return job.status === 'done' ? job.result : null
 }

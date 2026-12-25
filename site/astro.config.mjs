@@ -1,8 +1,8 @@
 import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
 
-// Els enllaços escrits dins del contingut (.md/.mdx) porten `/weightspace-lab/`
-// escrit a mà: si canvia `base`, cal canviar-los també.
+// Links written inside the content (.md/.mdx) have `/weightspace-lab/` typed by
+// hand: if `base` changes, change them too.
 export default defineConfig({
   site: 'https://narcisplan16.github.io',
   base: '/weightspace-lab',
@@ -11,8 +11,9 @@ export default defineConfig({
     starlight({
       title: 'WeightSpace Lab',
       description:
-        "Explora els pesos d'un model, modifica'ls a mà o amb un LLM i mesura què millora i què empitjora.",
-      locales: { root: { label: 'Català', lang: 'ca' } },
+        "Explore a model's weights, change them by hand or with an LLM, and measure what gets better and what gets worse.",
+      // English at the root, Catalan under /ca/. Both use the same file names.
+      locales: { root: { label: 'English', lang: 'en' }, ca: { label: 'Català', lang: 'ca' } },
       logo: {
         light: './src/assets/logo-horitzontal.svg',
         dark: './src/assets/logo-horitzontal-fosc.svg',
@@ -29,16 +30,17 @@ export default defineConfig({
       },
       sidebar: [
         {
-          label: 'Ús',
+          label: 'Using it',
+          translations: { ca: 'Ús' },
           items: [
-            { label: 'Inici', slug: 'docs' },
-            'docs/installacio',
-            'docs/explorador-de-pesos',
-            'docs/iterar-amb-un-llm',
-            'docs/arquitectures',
+            { label: 'Home', translations: { ca: 'Inici' }, slug: 'docs' },
+            'docs/installation',
+            'docs/weight-explorer',
+            'docs/iterate-with-llm',
+            'docs/architectures',
           ],
         },
-        { label: 'Codi', items: ['docs/disseny-intern', 'docs/desenvolupament'] },
+        { label: 'Code', translations: { ca: 'Codi' }, items: ['docs/internals', 'docs/development'] },
       ],
     }),
   ],

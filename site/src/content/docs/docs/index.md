@@ -1,34 +1,34 @@
 ---
-title: "Inici"
+title: "Home"
 ---
 
-WeightSpace Lab serveix per explorar els pesos d'un model, modificar-los a mà o amb un LLM i mesurar què millora i què empitjora. Cada edició és una versió reversible i l'original no es toca mai. També pots demanar a l'LLM una altra arquitectura, entrenar-la aquí i comparar-la amb l'actual.
+WeightSpace Lab is for exploring a model's weights, changing them by hand or with an LLM, and measuring what gets better and what gets worse. Every edit is a reversible version and the original is never touched. You can also ask the LLM for another architecture, train it here and compare it with the current one.
 
-**Abast actual:** un MLP de classificació 2D. L'autoencoder per a FDD (Tennessee Eastman) i els LLM petits de pesos oberts estan previstos, però encara no hi són.
+**Current scope:** a 2D classification MLP. The autoencoder for FDD (Tennessee Eastman) and small open-weight LLMs are planned, but not there yet.
 
-## Per on començar
+## Where to start
 
-1. [Instal·lació](/weightspace-lab/docs/installacio/): engegar l'aplicació i connectar un LLM.
-2. [Explorador de pesos](/weightspace-lab/docs/explorador-de-pesos/): inspeccionar, editar, avaluar i desar.
-3. [Iterar amb un LLM](/weightspace-lab/docs/iterar-amb-un-llm/): ronda a ronda o en automàtic.
-4. [Arquitectures](/weightspace-lab/docs/arquitectures/): demanar, entrenar i comparar una altra xarxa.
+1. [Installation](/weightspace-lab/docs/installation/): run the app and connect an LLM.
+2. [Weight explorer](/weightspace-lab/docs/weight-explorer/): inspect, edit, evaluate and save.
+3. [Iterate with an LLM](/weightspace-lab/docs/iterate-with-llm/): round by round or automatically.
+4. [Architectures](/weightspace-lab/docs/architectures/): ask for, train and compare another network.
 
-Per al codi: [Disseny intern](/weightspace-lab/docs/disseny-intern/) i [Desenvolupament](/weightspace-lab/docs/desenvolupament/).
+For the code: [Internals](/weightspace-lab/docs/internals/) and [Development](/weightspace-lab/docs/development/).
 
-## Principis
+## Principles
 
-- Cap canvi sense el seu efecte mesurat.
-- De la visió general al pes concret sense perdre el context.
-- Tot es pot desfer i reproduir.
-- El nucli és comú; el que és específic d'un model viu a l'adaptador.
-- Es mostren tant les millores com les regressions.
+- No change without its measured effect.
+- From the overview to a single weight without losing context.
+- Everything can be undone and reproduced.
+- The core is shared; what is specific to a model lives in its adapter.
+- Both improvements and regressions are shown.
 
-## Vocabulari
+## Vocabulary
 
-| Terme | Què vol dir |
+| Term | What it means |
 |---|---|
-| Model | El fitxer `.pt` original, a `data/models`. |
-| Adaptador | El codi propi d'una família de models: estructura, avaluació i mètriques. |
-| Millora | Una llista de canvis de pesos en esborrany. El nom diu què es busca: si ho aconsegueix, ho diu l'avaluació. |
-| Versió | Una millora avaluada i desada, amb un pare i la seva avaluació. |
-| Avaluació | El resultat d'un model o versió sobre les dades de validació o de prova. |
+| Model | The original `.pt` file, in `data/models`. |
+| Adapter | The code specific to a family of models: structure, evaluation and metrics. |
+| Patch | A draft list of weight changes. The name says what it is for: whether it succeeds is up to the evaluation. |
+| Version | A patch that was evaluated and saved, with a parent and its evaluation. |
+| Evaluation | The result of a model or version on the validation or test data. |
