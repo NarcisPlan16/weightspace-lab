@@ -1,4 +1,4 @@
-import { ChevronDown, Download, Pencil, Play, Save, Trash2, X } from 'lucide-react'
+import { ChevronDown, Download, Play, Save, Trash2, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { LANGUAGES, lang, setLang, t, type Lang } from './i18n'
 import { call, run, type Layer, type Model, type AutoRound, type Result, type Run, type Version } from './api'
@@ -8,7 +8,8 @@ import { addArchRun, propose, recoverArch, recipeKey, parseSettings } from './ar
 import { OriginPanel } from './Architecture'
 import Patch, { type Mode } from './Patch'
 import { Provenance } from './Provenance'
-import Structure, { changedIn } from './Structure'
+import { LayerList, placeOf, TOP, type At } from './Blocks'
+import Structure from './Structure'
 import { useArch } from './useArch'
 import { addRound, addRun, differing, editByHand, EMPTY, key, makeRound, mergeProposal, plural, readDrafts, recover, signature, writeDrafts, type Draft } from './model'
 
@@ -110,6 +111,7 @@ function Explorer({ active, model, names, hello, picker, onModel, onCreated, onV
   const [tab, setTab] = useState<Tab>(hello ? 'patch' : 'structure')
   const [layerId, setLayerId] = useState(layers[0].id)
   const [row, setRow] = useState<number | null>(null)
+  const [at, setAt] = useState<At>(TOP)
   const [choice, setChoice] = useState('auto')
   const [drafts, setDrafts] = useState<Record<string, Draft>>(() => readDrafts(localStorage.getItem(store)))
   const [auto, setAuto] = useState<Run | null>(null)
@@ -294,15 +296,7 @@ function Explorer({ active, model, names, hello, picker, onModel, onCreated, onV
       <Sidebar>
         <nav aria-label={t('Model layers', 'Capes del model')}>
           <h2>{t('Model', 'Model')}</h2>
-          <ul className="tree">
-            {layers.map(l => {
-              const n = changedIn(l, changed)
-              return <li key={l.id}>
-                <button aria-current={layerId === l.id || undefined} onClick={() => { setLayerId(l.id); setRow(null) }}>{l.name}{n > 0 && <span className="count"><Pencil size={11} aria-hidden />{n}<span className="sr"> {n === 1 ? t('weight changed', 'pes canviat') : t('weights changed', 'pesos canviats')}</span></span>}</button>
-                <button className="dims" title={t(`Open the matrix: weights ${l.outputs} × ${l.inputs}, biases ${l.outputs}`, `Obre la matriu: pesos ${l.outputs} × ${l.inputs}, biaixos ${l.outputs}`)} onClick={() => openLayer(l)}>{l.outputs} × {l.inputs}<span className="sr">, {t(`open the matrix of ${l.name}`, `obre la matriu de ${l.name}`)}</span></button>
-              </li>
-            })}
-          </ul>
+          <LayerList model={model} changed={changed} layer={layerId} onPick={l => { setLayerId(l.id); setRow(null); setAt(placeOf(model, l.id)) }} onMatrix={openLayer} />
         </nav>
         <nav aria-label={t('Versions', 'Versions')}>
           <h2>{t('Versions', 'Versions')}</h2>
@@ -327,7 +321,7 @@ function Explorer({ active, model, names, hello, picker, onModel, onCreated, onV
           {TABS.map(id => <button key={id} id={`tab-${id}`} role="tab" aria-selected={tab === id} aria-controls="panel" tabIndex={tab === id ? 0 : -1} onClick={() => setTab(id)}>{id === 'structure' ? t('Structure', 'Estructura') : id === 'matrix' ? t('Matrix', 'Matriu') : t('Proposal', 'Proposta')}{id === 'patch' && mode === 'weights' && draft.changes.length > 0 && <span className="count">{draft.changes.length}</span>}</button>)}
         </div>
         <div id="panel" className="panel" role="tabpanel" aria-labelledby={`tab-${tab}`}>
-          {tab === 'structure' && <Structure model={model} version={sel} draft={draft.changes} changed={changed} against={changed.size ? against!.name : null} layer={layerId} onSelect={l => setLayerId(l.id)} onOpen={openLayer} />}
+          {tab === 'structure' && <Structure model={model} version={sel} draft={draft.changes} changed={changed} against={changed.size ? against!.name : null} layer={layerId} onSelect={l => setLayerId(l.id)} onOpen={openLayer} at={at} onAt={setAt} />}
           {tab === 'matrix' && <Matrix model={model} version={sel} layer={layer} draft={draft.changes} focusRow={row} onEdit={(c, v) => { setRow(null); setNotice(null); update(sel, d => editByHand(d, c, v)) }} />}
           <div hidden={tab !== 'patch'}>
             <Patch mode={mode} names={names} arch={arch} onMode={m => { setMode(m); setError(''); setNotice(null) }}

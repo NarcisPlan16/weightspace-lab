@@ -5,7 +5,7 @@ title: "Weight explorer"
 ## The screen
 
 - **Header:** the model, the open version and whether it has a draft, **Export** and the language selector.
-- **Left:** the model's layers, with the size of their weights, and the list of versions. The name selects the layer and the size opens the matrix.
+- **Left:** the model's layers, with the size of their weights, and the list of versions. The name selects the layer and the size opens the matrix. With more than 12 layers, they are folded into the model's blocks.
 - **Centre:** the **Structure**, **Matrix** and **Proposal** tabs.
 - **Right:** the evaluation: a table of correct predictions, where you also pick validation or test, the points fixed and broken, and the decision boundary. You can choose which version to compare with.
 - **Bottom bar:** the state and the actions of the patch.
@@ -19,6 +19,14 @@ The summary and explanations written by the LLM come in the language selected wh
 ## Inspect
 
 **Structure** shows the layers from input to output, with dimensions, parameters and activation. In small models, each layer heads its column of neurons. Layers with changes are marked. The matrix opens from here.
+
+Every neuron and connection is drawn when no layer has more than 64 neurons or inputs and there are at most 6,000 connections. Larger models are shown **by blocks**:
+
+- You go from the model into a repeated group (×12), a block, a layer, a map of its matrix and the neurons of one zone.
+- A click selects a block and shows its data. A double click, Enter or **Open** goes inside. Esc or the path at the top goes back. Inside a block, the previous and next ones are one step away.
+- Arrows are only drawn between blocks when the model says they run in series. “+ input” marks a part whose input is added to its output.
+- A matrix of up to 64 × 64 is shown neuron by neuron. A larger one is shown as a map of at most 32 × 32 zones, coloured by the mean of each zone; each one gives its rows, columns, mean and largest absolute value. Opening a zone shows up to 32 × 32 neurons, with arrows to the ones next to them. A neuron opens its row in the matrix.
+- A block or zone with changed weights carries a mark with the number of changes.
 
 **Matrix** shows the weights and biases of the layer. Large matrices are shown in 32 × 32 pieces.
 

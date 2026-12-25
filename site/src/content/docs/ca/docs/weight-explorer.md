@@ -5,7 +5,7 @@ title: "Explorador de pesos"
 ## La pantalla
 
 - **Capçalera:** el model, la versió oberta i si té un esborrany, **Exporta** i el selector d'idioma.
-- **Esquerra:** capes del model, amb les mides dels pesos, i llista de versions. El nom selecciona la capa i la mida obre la matriu.
+- **Esquerra:** capes del model, amb les mides dels pesos, i llista de versions. El nom selecciona la capa i la mida obre la matriu. Amb més de 12 capes, surten plegades dins dels blocs del model.
 - **Centre:** les pestanyes **Estructura**, **Matriu** i **Proposta**.
 - **Dreta:** l'avaluació: una taula d'encerts, on també es tria validació o prova, els punts arreglats i espatllats i la frontera de decisió. Es pot triar amb quina versió es compara.
 - **Barra inferior:** l'estat i les accions de la millora.
@@ -19,6 +19,14 @@ El resum i les explicacions que escriu l'LLM surten en l'idioma triat en el mome
 ## Inspeccionar
 
 **Estructura** mostra les capes de l'entrada a la sortida, amb dimensions, paràmetres i activació. En models petits, cada capa fa de capçalera de la seva columna de neurones. Les capes amb canvis porten una marca. Des d'aquí s'obre la matriu.
+
+Es dibuixen totes les neurones i connexions quan cap capa té més de 64 neurones o entrades i hi ha com a màxim 6.000 connexions. Els models més grans es veuen **per blocs**:
+
+- Del model s'entra en un grup repetit (×12), un bloc, una capa, un mapa de la seva matriu i les neurones d'una zona.
+- Un clic selecciona un bloc i en mostra les dades. Un doble clic, Retorn o **Obre** hi entren. Esc o la ruta de dalt tornen enrere. Dins d'un bloc, l'anterior i el següent són a un pas.
+- Només hi ha fletxes entre blocs quan el model diu que van en sèrie. «+ entrada» marca una part que suma l'entrada a la sortida.
+- Una matriu de fins a 64 × 64 es veu neurona a neurona. Una de més gran es veu com un mapa de com a màxim 32 × 32 zones, acolorit per la mitjana de cada zona; cadascuna diu files, columnes, mitjana i màxim absolut. Obrir una zona mostra fins a 32 × 32 neurones, amb fletxes per passar a les del costat. Una neurona obre la seva fila a la matriu.
+- Un bloc o una zona amb pesos canviats porta una marca amb el nombre de canvis.
 
 **Matriu** mostra els pesos i els biaixos de la capa. Les matrius grans es veuen per fragments de 32 × 32.
 

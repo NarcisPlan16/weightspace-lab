@@ -1,0 +1,102 @@
+import { useEffect, useState, type FocusEvent } from 'react'
+import { call, type DraftChange, type Layer, type Model, type Slice } from './api'
+import { t } from './i18n'
+import { fmt, inputName, key } from './model'
+
+/** A layer, or the piece of it between `rows` (its neurons) and `cols` (its inputs). */
+export interface Part { l: Layer; rows: [number, number]; cols: [number, number] }
+export const whole = (l: Layer): Part => ({ l, rows: [0, l.outputs], cols: [0, l.inputs] })
+
+/** A rectangle of a matrix, asked for in the windows the backend serves. */
+async function piece(url: string, [r0, r1]: [number, number], [c0, c1]: [number, number]) {
+  const values: number[][] = []
+  let max = 0
+  for (let r = r0; r < r1;) {
+    const band: number[][] = []
+    let step = r1 - r
+    for (let c = c0; c < c1;) {
+      const s = await call<Slice>(`${url}?row=${r}&col=${c}`)
+      step = Math.min(s.window, r1 - r); max = s.max
+      s.values.slice(0, step).forEach((row, i) => (band[i] ??= []).push(...row.slice(0, c1 - c)))
+      c += s.window
+    }
+    values.push(...band); r += step
+  }
+  return { values, max }
+}
+
+interface Props {
+  model: Model; version: string; draft: DraftChange[]; changed: Map<string, string>; layer: string
+  onOpen: (l: Layer, row?: number) => void
+  /** Consecutive layers. */
+  parts: Part[]
+  /** Only a part of the model: a narrow drawing of two columns. */
+  zoom?: boolean
+}
+
+export default function Network({ model, version, draft, changed, layer, onOpen, parts, zoom }: Props) {
+  const { layers, inputs } = model.structure
+  const wanted = [model.name, version, ...parts.map(p => `${p.l.weight}:${p.rows}:${p.cols}`)].join('|')
+  const [got, setGot] = useState<{ of: string; w: Awaited<ReturnType<typeof piece>>[] } | null>(null)
+  const [error, setError] = useState('')
+  const [hot, setHot] = useState<string | null>(null)
+  useEffect(() => {
+    let live = true
+    setError(''); setHot(null)
+    Promise.all(parts.map(p => piece(`/models/${model.name}/versions/${version}/params/${p.l.weight}`, p.rows, p.cols)))
+      .then(w => live && setGot({ of: wanted, w }), e => live && setError(e.message))
+    return () => { live = false }
+  }, [wanted, layers])
+  if (error) return <p className="error" role="alert">{error}</p>
+  if (got?.of !== wanted) return <div className="skeleton net" aria-hidden />
+
+  const sizes = [parts[0].cols[1] - parts[0].cols[0], ...parts.map(p => p.rows[1] - p.rows[0])]
+  const first = [parts[0].cols[0], ...parts.map(p => p.rows[0])]
+  const W = zoom ? 420 : 1000, gap = Math.max(28, Math.min(46, 420 / Math.max(...sizes))), H = gap * Math.max(...sizes) + 20
+  const x = (c: number) => (c + 0.5) * W / sizes.length
+  const y = (c: number, i: number) => H / 2 + (i - (sizes[c] - 1) / 2) * gap
+  const drafted = new Map(draft.filter(c => c.on).map(c => [key(c), c.after]))
+  const max = Math.max(...got.w.map(p => p.max), 0.001)
+  const edges = parts.flatMap(({ l, rows, cols }, k) => got.w[k].values.flatMap((r, i) => r.map((v0, j) => {
+    const id = key({ param: l.weight, index: [rows[0] + i, cols[0] + j] })
+    return { id, k, i, j, v: drafted.get(id) ?? v0, mod: changed.has(id), l }
+  })))
+  edges.sort((a, b) => Number(a.mod) - Number(b.mod))
+  return (
+    <svg className={zoom ? 'net zoom' : 'net'} viewBox={`0 0 ${W} ${H}`} role="group" aria-label={t('Neurons and connections. Each neuron opens its row of the matrix.', 'Neurones i connexions. Cada neurona obre la seva fila de la matriu.')}>
+      {edges.map(e => {
+        const lit = hot === null ? null : hot === `${e.k + 1}-${e.i}` || hot === `${e.k}-${e.j}`
+        return <line key={e.id} x1={x(e.k) + 13} y1={y(e.k, e.j)} x2={x(e.k + 1) - 13} y2={y(e.k + 1, e.i)}
+          className={e.mod ? 'mod' : e.v < 0 ? 'neg' : 'pos'} strokeDasharray={e.v < 0 ? '6 4' : undefined}
+          strokeWidth={0.6 + 4 * Math.abs(e.v) / max + (e.mod ? 1.2 : 0)}
+          opacity={lit === null ? (e.mod ? 1 : 0.55) : lit ? 1 : 0.07}>
+          <title>{t(`${e.l.name}, neuron ${first[e.k + 1] + e.i + 1}, weight from ${inputName(model, e.l, first[e.k] + e.j)}: ${fmt(e.v)}`, `${e.l.name}, neurona ${first[e.k + 1] + e.i + 1}, pes de ${inputName(model, e.l, first[e.k] + e.j)}: ${fmt(e.v)}`)}</title>
+        </line>
+      })}
+      {sizes.map((n, c) => Array.from({ length: n }, (_, i) => {
+        const id = `${c}-${i}`, l = c ? parts[c - 1].l : null, at = first[c] + i
+        const over = { onMouseEnter: () => setHot(id), onMouseLeave: () => setHot(null), onFocus: (e: FocusEvent) => { if (e.currentTarget.matches(':focus-visible')) setHot(id) }, onBlur: () => setHot(null) }
+        const name = !l && parts[0].l.id === layers[0].id ? inputs[at] ?? at + 1 : at + 1
+        const text = <text x={x(c)} y={y(c, i) + 4.5} textAnchor="middle" data-long={String(name).length > 3 || undefined}>{name}</text>
+        if (!l) return <g key={id} {...over} className="node in"><circle cx={x(c)} cy={y(c, i)} r="13" />{text}</g>
+        const mod = changed.has(key({ param: l.bias, index: [at] }))
+        return (
+          <g key={id} {...over} className="node" data-first={(c === 1 && i === 0) || undefined} data-mod={mod} data-selected={!zoom && l.id === layer} role="button" tabIndex={0}
+            aria-label={t(`${l.name}, neuron ${at + 1}${mod ? ', bias changed' : ''}. Open the matrix.`, `${l.name}, neurona ${at + 1}${mod ? ', biaix canviat' : ''}. Obre la matriu.`)}
+            onClick={() => onOpen(l, at)}
+            onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onOpen(l, at) } }}>
+            <circle cx={x(c)} cy={y(c, i)} r="13" />{text}
+          </g>
+        )
+      }))}
+    </svg>
+  )
+}
+
+export function WeightLegend() {
+  return <>
+    <li><svg width="28" height="8" aria-hidden><line x1="0" x2="28" y1="4" y2="4" className="pos" strokeWidth="2.5" /></svg>{t('Positive weight', 'Pes positiu')}</li>
+    <li><svg width="28" height="8" aria-hidden><line x1="0" x2="28" y1="4" y2="4" className="neg" strokeWidth="2.5" strokeDasharray="5 3" /></svg>{t('Negative weight', 'Pes negatiu')}</li>
+    <li>{t('The thicker, the larger the absolute value', 'Més gruix, més valor absolut')}</li>
+  </>
+}

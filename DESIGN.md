@@ -61,6 +61,7 @@ Flat. Surfaces are separated by tone and one-pixel lines.
 - Form: what has to be decided every time is visible; the rest is folded with a summary of the value.
 - Proposal: the changes or the result go before the form.
 - Structure: the layers are the column headings of the diagram, aligned with the neurons.
+- Large models: blocks as bordered cards, one level at a time, with the path above; a repeated group has a second edge and «×N». A matrix map marks negative zones with a minus sign and changed ones with their count on the accent.
 - Evaluation: a table of correct predictions that also picks the set; then the effect, the chart and the legend (points and boundaries).
 - Edited cell: accent background, new value highlighted and previous value struck through below.
 - Automatic iteration: a single panel with the state, each criterion with its value, target and whether it is met, and each consumption next to its limit.

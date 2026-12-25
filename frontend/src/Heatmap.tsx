@@ -1,0 +1,85 @@
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { call, type DraftChange } from './api'
+import { grouped, t } from './i18n'
+import { fmt, plural } from './model'
+
+interface MapData { shape: [number, number]; rows: number[]; cols: number[]; mean: number[][]; peak: number[][]; max: number }
+
+interface Props {
+  model: string; version: string; param: string; bias?: boolean; title: string; changed: Map<string, string>; draft: DraftChange[]
+  /** The cell to come back to, as `data-cell`. */
+  back: string | null
+  onOpen: (row: number, col: number, cell: string) => void
+}
+
+export default function Heatmap({ model, version, param, bias, title, changed, draft, back, onOpen }: Props) {
+  const [got, setGot] = useState<{ of: string; m: MapData } | null>(null)
+  const [error, setError] = useState('')
+  const [cur, setCur] = useState<[number, number]>(() => back?.startsWith(`${param}:`) ? back.slice(param.length + 1).split(',').map(Number) as [number, number] : [0, 0])
+  const grid = useRef<HTMLDivElement>(null)
+  const wanted = `${model}|${version}|${param}`
+  useEffect(() => {
+    let live = true
+    setError('')
+    call<MapData>(`/models/${model}/versions/${version}/params/${param}/map`)
+      .then(m => live && setGot({ of: wanted, m }), e => live && setError(e.message))
+    return () => { live = false }
+  }, [wanted])
+  if (error) return <p className="error" role="alert">{error}</p>
+  if (got?.of !== wanted) return <div className="skeleton grid" aria-hidden />
+
+  const m = got.m, nr = m.rows.length - 1, nc = m.cols.length - 1
+  const zone = (lim: number[], i: number) => lim.findIndex(x => x > i) - 1
+  const marks = new Map<string, number>()
+  for (const [k, p] of changed) if (p === param) {
+    const [i, j = 0] = k.slice(p.length + 1, -1).split(',').map(Number)
+    const id = `${zone(m.rows, i)},${zone(m.cols, j)}`
+    marks.set(id, (marks.get(id) ?? 0) + 1)
+  }
+  const strongest = Math.max(...m.mean.flat().map(Math.abs)) || 1
+  const span = (lim: number[], i: number) => lim[i + 1] - lim[i] === 1 ? grouped(lim[i] + 1) : `${grouped(lim[i] + 1)}–${grouped(lim[i + 1])}`
+  const where = (i: number, j: number) => bias ? t(`Rows ${span(m.rows, i)}, bias`, `Files ${span(m.rows, i)}, biaix`)
+    : t(`Rows ${span(m.rows, i)}, columns ${span(m.cols, j)}`, `Files ${span(m.rows, i)}, columnes ${span(m.cols, j)}`)
+  const text = (i: number, j: number) => {
+    const n = marks.get(`${i},${j}`)
+    return `${where(i, j)}: ${t('mean', 'mitjana')} ${fmt(m.mean[i][j])}, ${t('largest absolute value', 'màxim absolut')} ${fmt(m.peak[i][j])}${n ? `. ${t(plural(n, 'weight changed', 'weights changed'), plural(n, 'pes canviat', 'pesos canviats'))}` : ''}`
+  }
+  const at: [number, number] = [Math.min(cur[0], nr - 1), Math.min(cur[1], nc - 1)]
+  const open = (i: number, j: number) => onOpen(m.rows[i], m.cols[j], `${param}:${i},${j}`)
+  const keys = (e: KeyboardEvent, i: number, j: number) => {
+    if (e.ctrlKey || e.metaKey) return  // Ctrl+Enter evaluates.
+    const d = ({ ArrowUp: [i - 1, j], ArrowDown: [i + 1, j], ArrowLeft: [i, j - 1], ArrowRight: [i, j + 1], Home: [i, 0], End: [i, nc - 1] } as Record<string, number[]>)[e.key]
+    if (e.key === 'Enter') { e.preventDefault(); open(i, j) }
+    if (!d) return
+    e.preventDefault()
+    const to: [number, number] = [Math.max(0, Math.min(nr - 1, d[0])), Math.max(0, Math.min(nc - 1, d[1]))]
+    setCur(to)
+    grid.current?.querySelector<HTMLElement>(`[data-cell="${param}:${to}"]`)?.focus()
+  }
+  return (
+    <section className="heat" data-bias={bias}>
+      <h3>{title} <span className="muted">{bias ? grouped(m.shape[0]) : `${grouped(m.shape[0])} × ${grouped(m.shape[1])}`}</span></h3>
+      <p className="readout">{text(...at)}.</p>
+      <button className="btn" onClick={() => open(...at)}>{t('Open the zone', 'Obre la zona')}<span className="sr">: {where(...at)}</span></button>
+      <div className="scroll">
+        <div ref={grid} className="cells" role="grid" data-cells aria-label={t(`Map of ${title.toLowerCase()}. Each cell is a zone of the matrix.`, `Mapa de ${title.toLowerCase()}. Cada casella és una zona de la matriu.`)}
+          style={{ gridTemplateColumns: `repeat(${nc}, minmax(11px, ${bias ? 22 : Math.max(22, Math.min(40, 320 / nc))}px))` }}>
+          {m.mean.map((row, i) => (
+            <div key={i} role="row">
+              {row.map((v, j) => {
+                const n = marks.get(`${i},${j}`), here = at[0] === i && at[1] === j
+                return <button key={j} role="gridcell" data-cell={`${param}:${i},${j}`} data-mod={!!n} aria-selected={here} tabIndex={here ? 0 : -1}
+                  aria-label={text(i, j)} title={text(i, j)} onClick={() => setCur([i, j])} onFocus={() => setCur([i, j])} onDoubleClick={() => open(i, j)} onKeyDown={e => keys(e, i, j)}
+                  style={n ? undefined : { background: `color-mix(in oklab, var(${v < 0 ? '--c0' : '--c1'}) ${Math.round(85 * Math.abs(v) / strongest)}%, var(--surface))`, color: Math.abs(v) / strongest > 0.6 ? '#fff' : undefined }}>
+                  {n ?? (v < 0 ? '−' : '')}
+                </button>
+              })}
+            </div>
+          ))}
+        </div>
+      </div>
+      <p className="muted small">{t(`Strongest colour: a mean of ±${fmt(strongest)}.`, `Color més intens: una mitjana de ±${fmt(strongest)}.`)}
+        {draft.some(c => c.on && c.param === param) && ` ${t('The colours do not include the changes in draft.', "Els colors no inclouen els canvis de l'esborrany.")}`}</p>
+    </section>
+  )
+}
