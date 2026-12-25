@@ -14,12 +14,13 @@ Frontend in React and TypeScript (Vite). Backend in Python with FastAPI and PyTo
 |---|---|
 | `app.py` | HTTP API and in-memory state. |
 | `store.py` | Shared core: validate patches, versions, save and export models. |
-| `adapters.py` | What is specific to each family of models. For now, `MLP2D`. |
+| `adapters.py` | What is specific to each family of models, and the registry of families. For now, `MLP2D`. |
 | `blocks.py` | The model as nested blocks: groups the layers and folds the repeated ones. |
 | `llm.py` | Connection to the LLMs, instructions and reply format. |
 | `rounds.py` | Weight rounds and automatic iteration, and the check for repeated proposals. |
 | `arch_rounds.py` | The same for architectures. |
 | `architecture.py` | Validation and size of the layers. |
+| `maps.py` | Summary of a large matrix by zones. |
 | `activations.py` | Activations by name or by formula. |
 | `training.py` | Training, stopping and verdict. |
 | `jobs.py` | Long jobs with progress and cancellation. |
@@ -32,11 +33,11 @@ Each text carries both versions in the same place: `tr(en, ca)` in the backend a
 
 ## Models and versions
 
-A model is a `.pt` with format `weightspace-mlp-2d-1` or `weightspace-mlp-2d-2` (one activation per layer, and the origin), with weights and data. It is loaded with `weights_only=True`.
+A model is a `.pt` whose `format` says which family opens it. The 2D MLP uses `weightspace-mlp-2d-1` or `weightspace-mlp-2d-2` (one activation per layer, and the origin), with weights and data. Every file is loaded with `weights_only=True`.
 
 A version only stores the changes and its parent. The weights are rebuilt by applying the chain on top of the original. Each version records the model's SHA-256: if the file changes, it is not loaded. It also records the app that saved it, in `app_version`; older files do not have it.
 
-An exported model uses format 2 and adds `exported`: the model, SHA-256, version and date it comes from, and `app_version`. The origin of an architecture (`origin`) is only kept when exporting the original, because its results do not hold for other weights.
+Each family decides what an exported file carries. The 2D MLP exports in format 2, with its data. Every export adds `exported`: the model, SHA-256, version and date it comes from, and `app_version`. An export without data can only be reopened if the family's loader accepts it. The origin of an architecture (`origin`) is only kept when exporting the original, because its results do not hold for other weights.
 
 ## Proposals
 
@@ -54,9 +55,28 @@ Nothing from the test set is ever stored there. Old proposals, without these fie
 
 ## Adding a family of models
 
-The adapter implements the `Adapter` protocol: `structure`, `with_network`, `evaluate`, `metrics`, `score`, `llm_context`, `llm_effect` and `llm_line`. The FDD autoencoder will be another adapter.
+The core (`app.py`, `store.py`, `rounds.py`) only knows the protocols in `adapters.py`. An adapter is built from the dictionary saved in the file.
 
-Some ties to the 2D MLP remain today: `Workspace` always loads `MLP2D`, and architecture training and part of the interface (the decision boundary) are specific to this family. They will have to be separated when the second one is added.
+| `Adapter` member | What it is |
+|---|---|
+| `family`, `state`, `origin` | Name of the family, the weights, and where the model comes from (or `None`). |
+| `max_llm_params` | Above this, the weights are not sent to an LLM. The 2D MLP allows 4,000. |
+| `structure()` | `family`, `inputs`, `layers`, `tree`, `flow`, `params` and `note`. `tree` nests the layers in blocks and `flow` is `series` or `unknown`: with `unknown` no arrows are drawn. |
+| `view()` | Fixed data for the evaluation panel. The 2D MLP gives `points` and `bounds`. |
+| `evaluate(state, split)` | Yields progress and returns the result for `val` or `test`. |
+| `metrics()`, `score(...)` | What can be a criterion of the automatic iteration, and its value. |
+| `brief(result)` | The figures kept in the proposal log and in the origin. The 2D MLP keeps `total`, `correct` and `loss`. |
+| `llm_context`, `llm_effect`, `llm_line` | What the LLM reads, in English. |
+| `export(state, note, origin)` | The exported file. The family decides whether the data goes in. |
+
+A family that also takes architecture proposals implements `Trainable`: `layers`, `with_network`, `train`, `arch_metrics`, `arch_context`, `arch_line`, `arch_effect`, `test_of`, `verdict` and `tied`. Without it, the model is described with `trainable: false`, the interface does not offer architectures and those requests get a 422.
+
+To add a family:
+
+1. Write the adapter and add each `format` of its files to `FAMILIES`. `load_model` reads the file and picks the class.
+2. In `frontend/src/families.tsx`, add its entry under the same `family` name: the evaluation panel, the short result, the difference with another version, the sentences for “evaluated” and “saved”, what a request to the LLM sends, and how a round is compared. Without an entry, the app works and says that there is no evaluation view yet.
+
+`tests/test_families.py` has a minimal example. Some of the interface and of the LLM instructions is still worded for the 2D MLP, such as the hints in the request form. Check it when adding a real family.
 
 ## API
 
@@ -65,8 +85,9 @@ Some ties to the 2D MLP remain today: `Workspace` always loads `MLP2D`, and arch
 | `GET /api/version` | Version of the app. |
 | `GET /api/models` | List of models. |
 | `POST /api/models/example` | Trains the example MLP. |
-| `GET /api/models/{name}` | Structure, data, metrics and versions. |
+| `GET /api/models/{name}` | Family, structure, data, metrics and versions. |
 | `GET /api/models/{name}/versions/{vid}/params/{param}` | Piece of a matrix. |
+| `GET /api/models/{name}/versions/{vid}/params/{param}/map` | Mean and largest absolute value of a matrix by zones. `rows` and `cols`, from 1 to 64, set how many. |
 | `GET /api/models/{name}/versions/{vid}/export` | Downloads the version as a complete model. `?lang=en` or `ca` picks the language. |
 | `POST /api/models/{name}/evaluate` | Evaluates a patch. |
 | `POST /api/models/{name}/versions` | Saves a version. |

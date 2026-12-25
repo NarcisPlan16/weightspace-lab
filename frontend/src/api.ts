@@ -28,9 +28,11 @@ export type Block =
   | { kind: 'layer'; id: string; name: string; params: number; layer: string; residual?: boolean }
   | { kind: 'block' | 'repeat'; id: string; name: string; params: number; flow: 'series' | 'unknown'; children: Block[]; residual?: boolean }
 export interface Model {
-  name: string; sha256: string; bounds: [number, number, number, number]
+  name: string; sha256: string
+  /** The family decides which fields its view adds: `points` and `bounds` are the 2D MLP's. */
+  family: string; trainable: boolean; bounds?: [number, number, number, number]
   structure: { inputs: string[]; layers: Layer[]; tree: Block[]; flow: 'series' | 'unknown'; params: number; note: string }
-  points: Record<Split, { x: [number, number][]; y: number[] }>
+  points?: Record<Split, { x: [number, number][]; y: number[] }>
   versions: Version[]; metrics: Metric[]; arch_metrics: Metric[]
   layers: ArchLayer[]; origin: Origin | null
 }

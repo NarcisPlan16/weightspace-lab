@@ -47,18 +47,22 @@ export default function Patch(p: Props) {
 function Rounds({ draft, onRecover }: Props) {
   const { rounds } = draft
   if (!rounds.length) return null
-  const sig = signature(draft), top = Math.max(...rounds.map(r => r.correct))
+  // Stored rounds may come with or without figures.
+  const scored = rounds.some(r => r.correct !== undefined)
+  const sig = signature(draft), top = Math.max(...rounds.map(r => r.correct ?? 0))
   return (
     <section>
       <h3>{t('Evaluated rounds', 'Rondes avaluades')}</h3>
       <div className="scroll">
         <table className="changes rounds">
-          <thead><tr><th scope="col">{t('Round', 'Ronda')}</th><th scope="col" className="num">{t('Correct', 'Encerts')}</th><th scope="col" className="num">{t('Fixed', 'Arreglats')}</th><th scope="col" className="num">{t('Broken', 'Espatllats')}</th><th scope="col" className="num">{t('Changes', 'Canvis')}</th><th scope="col"><span className="sr">{t('Actions', 'Accions')}</span></th></tr></thead>
+          <thead><tr><th scope="col">{t('Round', 'Ronda')}</th>{scored && <><th scope="col" className="num">{t('Correct', 'Encerts')}</th><th scope="col" className="num">{t('Fixed', 'Arreglats')}</th><th scope="col" className="num">{t('Broken', 'Espatllats')}</th></>}<th scope="col" className="num">{t('Changes', 'Canvis')}</th><th scope="col"><span className="sr">{t('Actions', 'Accions')}</span></th></tr></thead>
           <tbody>{rounds.map((r, i) => (
             <tr key={r.sig}>
               <th scope="row">{i + 1}{r.auto && <small>{t('Automatic', 'Automàtica')}</small>}{r.criteria?.map(c => <small key={c.text}>{c.text} ({c.ok ? t('met', 'es compleix') : t('not met', 'no es compleix')})</small>)}</th>
-              <td className="num">{r.correct}/{r.total}{r.correct === top && <small>{t('Most correct', 'Més encerts')}</small>}</td>
-              <td className="num good">{signed(r.fixed)}</td><td className="num bad">{r.broken ? `−${r.broken}` : '0'}</td>
+              {scored && (r.correct === undefined ? <td className="num" colSpan={3}>…</td> : <>
+                <td className="num">{r.correct}/{r.total}{r.correct === top && <small>{t('Most correct', 'Més encerts')}</small>}</td>
+                <td className="num good">{signed(r.fixed!)}</td><td className="num bad">{r.broken ? `−${r.broken}` : '0'}</td>
+              </>)}
               <td className="num">{r.changes.filter(c => c.on).length}</td>
               <td className="num">{r.sig === sig ? <strong>{t('Current', 'Actual')}</strong> : <button className="link" aria-label={t(`Restore round ${i + 1}`, `Recupera la ronda ${i + 1}`)} onClick={() => onRecover(r)}>{t('Restore', 'Recupera')}</button>}</td>
             </tr>

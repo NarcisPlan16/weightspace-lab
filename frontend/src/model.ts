@@ -10,10 +10,12 @@ export interface Draft {
   evaluation?: Evaluated
 }
 export interface Evaluated { id: string; sig: string; val: Result }
+/** How a round did against its starting version. Each family fills in what it can compare. */
+export interface Figures { correct?: number; total?: number; fixed?: number; broken?: number }
 /** An evaluated patch with at least one LLM proposal behind it. */
-export interface Round {
+export interface Round extends Figures {
   sig: string; chain: string[]; changes: DraftChange[]; auto: boolean
-  correct: number; total: number; fixed: number; broken: number; evaluation?: Evaluated
+  evaluation?: Evaluated
   /** The criteria of the automatic iteration, already written out. */
   criteria?: { text: string; ok: boolean }[]
 }
@@ -112,34 +114,25 @@ export function editByHand(d: Draft, c: { param: string; index: number[]; before
   return { ...d, changes: old ? d.changes.map(x => x === old ? next : x) : [...d.changes, next] }
 }
 
-export function compare(now: Result, ref: Result, y: number[]) {
-  const fixed: number[] = [], broken: number[] = []
-  now.pred.forEach((p, i) => {
-    if (p === y[i] && ref.pred[i] !== y[i]) fixed.push(i)
-    if (p !== y[i] && ref.pred[i] === y[i]) broken.push(i)
-  })
-  return { fixed, broken }
-}
-
 /** Adds a round. If the same patch was already there, only its evaluation is refreshed. */
 export function addRound(d: Draft, r: Round): Draft {
   if (!r.chain.length) return d
   const i = d.rounds.findIndex(x => x.sig === r.sig)
   return { ...d, rounds: i < 0 ? [...d.rounds, r] : d.rounds.map((x, j) => j === i ? { ...x, evaluation: r.evaluation } : x) }
 }
-export function makeRound(changes: DraftChange[], chain: string[], id: string, val: Result, ref: Result, y: number[], auto: boolean): Round {
-  const { fixed, broken } = compare(val, ref, y), sig = signature({ changes })
-  return { sig, chain, changes, auto, correct: val.correct, total: val.total, fixed: fixed.length, broken: broken.length, evaluation: { id, sig, val } }
+export function makeRound(changes: DraftChange[], chain: string[], id: string, val: Result, figures: Figures, auto: boolean): Round {
+  const sig = signature({ changes })
+  return { sig, chain, changes, auto, ...figures, evaluation: { id, sig, val } }
 }
 
 /** Takes in the new rounds of an automatic iteration without touching the patch on screen. */
-export function addRun(d: Draft, run: Run, news: AutoRound[], ref: Result, y: number[]): Draft {
+export function addRun(d: Draft, run: Run, news: AutoRound[], figures: (val: Result) => Figures): Draft {
   let out = d, chain = [...run.chain, ...run.rounds.filter(r => r.n < (news[0]?.n ?? 0)).map(r => r.proposal.id)]
   for (const r of news) {
     chain = [...chain, r.proposal.id]
     out = { ...out, library: { ...out.library, [r.proposal.id]: r.proposal } }
     if (r.val && r.evaluation) out = addRound(out, {
-      ...makeRound(r.changes.map(c => ({ ...c, on: true })), chain, r.evaluation, r.val, ref, y, true),
+      ...makeRound(r.changes.map(c => ({ ...c, on: true })), chain, r.evaluation, r.val, figures(r.val), true),
       criteria: run.criteria.map((c, i) => ({ text: `${c.label}: ${amount(c, r.scores![i].value)}`, ok: r.scores![i].ok })),
     })
   }

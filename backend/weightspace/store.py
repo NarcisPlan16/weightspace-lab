@@ -14,7 +14,7 @@ from typing import Any
 import torch
 
 from . import __version__
-from .adapters import MLP2D, Adapter, State
+from .adapters import Adapter, State, load_model
 from .i18n import tr
 from .problem import Problem
 
@@ -88,7 +88,7 @@ class Workspace:
     def __init__(self, model_path: Path, root: Path):
         self.name = model_path.stem
         self.sha = hashlib.sha256(model_path.read_bytes()).hexdigest()
-        self.adapter: Adapter = MLP2D.load(model_path)
+        self.adapter: Adapter = load_model(model_path)
         self.dir = root / self.name
         self.dir.mkdir(parents=True, exist_ok=True)
         self.lock = threading.Lock()
@@ -140,12 +140,13 @@ class Workspace:
         return v
 
     def export(self, vid: str, path: Path) -> None:
-        """A complete model, data included, that can be opened again by copying it into the models folder."""
+        """A model file made by the adapter. It can be opened again from the models folder; one without data,
+        only if the family's loader accepts it."""
         v = self.version(vid)
         # The origin holds results of the original weights: a changed version cannot inherit them.
         origin = self.adapter.origin if vid == ORIGINAL else None
         note = tr(f"Exported from “{self.name}”, {v['name']}.", f"Exportat de «{self.name}», {v['name']}.")
-        blob = self.adapter.with_network(self.adapter.layers, self.state(vid), note, origin)
+        blob = self.adapter.export(self.state(vid), note, origin)
         blob["exported"] = {"model": self.name, "model_sha256": self.sha, "version": vid, "version_name": v["name"],
                             "app_version": __version__, "created": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
         torch.save(blob, path)

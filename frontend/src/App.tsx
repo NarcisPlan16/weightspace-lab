@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent }
 import { LANGUAGES, lang, setLang, t, type Lang } from './i18n'
 import { call, run, type Layer, type Model, type AutoRound, type Result, type Run, type Version } from './api'
 import Evaluation from './Evaluation'
+import { familyOf } from './families'
 import Matrix from './Matrix'
 import { addArchRun, propose, recoverArch, recipeKey, parseSettings } from './arch'
 import { OriginPanel } from './Architecture'
@@ -107,6 +108,7 @@ export default function App() {
 function Explorer({ active, model, names, hello, picker, onModel, onCreated, onVersion }: { active: boolean; model: Model; names: string[]; hello: string; picker: React.ReactNode; onModel: (n: string) => void; onCreated: (n: string) => Promise<void>; onVersion: (v: Version) => void }) {
   const store = `weightspace-drafts-${model.sha256}`
   const { layers } = model.structure
+  const family = familyOf(model)
   const [sel, setSel] = useState('original')
   const [tab, setTab] = useState<Tab>(hello ? 'patch' : 'structure')
   const [layerId, setLayerId] = useState(layers[0].id)
@@ -153,7 +155,8 @@ function Explorer({ active, model, names, hello, picker, onModel, onCreated, onV
     if (following.current === first.id) return
     following.current = first.id
     const seen = `weightspace-run-${first.id}`
-    const base = model.versions.find(v => v.id === first.base)!, y = model.points.val.y
+    const base = model.versions.find(v => v.id === first.base)!
+    const figures = (val: Result) => familyOf(model).round?.(val, base.evaluation.val, model) ?? {}
     let all: AutoRound[] = [], now = first, before = ''
     setDrafts(ds => { before = signature(ds[first.base] ?? EMPTY); return ds })
     let sketched: unknown
@@ -165,7 +168,7 @@ function Explorer({ active, model, names, hello, picker, onModel, onCreated, onV
       setAuto(run)
       if (localStorage.getItem(seen)) return
       if (news.length && run.mode === 'architecture') arch.setDrafts(ds => ({ ...ds, [run.base]: addArchRun(ds[run.base] ?? arch.empty, run, news, model) }))
-      else if (news.length) setDrafts(ds => ({ ...ds, [run.base]: addRun(ds[run.base] ?? EMPTY, run, news, base.evaluation.val, y) }))
+      else if (news.length) setDrafts(ds => ({ ...ds, [run.base]: addRun(ds[run.base] ?? EMPTY, run, news, figures) }))
       if (run.status === 'done' && all.length === run.total) {
         const best = all.find(r => r.n === run.best)
         if (best?.trained) arch.setDrafts(ds => {
@@ -205,7 +208,7 @@ function Explorer({ active, model, names, hello, picker, onModel, onCreated, onV
       if (r) { update(base, d => addRound(
         // If an already evaluated round was restored meanwhile, its result is not overwritten.
         d.evaluation && signature(d) !== sig && d.evaluation.sig === signature(d) ? d : { ...d, evaluation: { id: r.evaluation, sig, val: r.val } },
-        makeRound(changes, chain, r.evaluation, r.val, version.evaluation.val, model.points.val.y, false))); setNotice({ text: t(`Patch evaluated: ${r.val.correct} correct out of ${r.val.total}.`, `Millora avaluada: ${r.val.correct} encerts de ${r.val.total}.`) }) }
+        makeRound(changes, chain, r.evaluation, r.val, family.round?.(r.val, version.evaluation.val, model) ?? {}, false))); setNotice({ text: family.evaluated(r.val) }) }
       else setNotice({ text: t('Evaluation cancelled. The patch is kept.', 'Avaluació cancel·lada. La millora es conserva.') })
     } catch (e) { setError((e as Error).message) }
     setJob(null)
@@ -218,8 +221,7 @@ function Explorer({ active, model, names, hello, picker, onModel, onCreated, onV
       onVersion(v)
       setDrafts(ds => { const { [sel]: _, ...rest } = ds; return rest })
       pick(v.id)
-      setNotice({ text: t(`${v.name} saved. Correct: ${v.evaluation.val.correct} of ${v.evaluation.val.total} on validation and ${v.evaluation.test.correct} of ${v.evaluation.test.total} on test.`,
-        `${v.name} desada. Encerts: ${v.evaluation.val.correct} de ${v.evaluation.val.total} a validació i ${v.evaluation.test.correct} de ${v.evaluation.test.total} a la prova.`) })
+      setNotice({ text: family.saved(v) })
     } catch (e) {
       // Without a valid evaluation in the backend, it must be possible to evaluate again.
       update(sel, d => ({ ...d, evaluation: undefined }))
@@ -303,16 +305,16 @@ function Explorer({ active, model, names, hello, picker, onModel, onCreated, onV
           <ul className="versions">
             {[...model.versions].reverse().map(v => {
               const parent = model.versions.find(p => p.id === v.parent)
-              const delta = parent && v.evaluation.val.correct - parent.evaluation.val.correct
+              const score = family.score(v.evaluation.val)
               return <li key={v.id}><button aria-current={sel === v.id || undefined} onClick={() => pick(v.id)}>
                 <span className="vname">{v.name}</span>
                 <span className="vmeta">{parent ? t(`${plural(v.changes.length, 'change', 'changes')} on ${parent.name}`, `${plural(v.changes.length, 'canvi', 'canvis')} sobre ${parent.name}`) : t('Never modified', 'No es modifica mai')}</span>
-                <span className="vscore">{v.evaluation.val.correct}/{v.evaluation.val.total}{delta !== undefined && <> ({delta > 0 ? '+' : delta < 0 ? '−' : ''}{Math.abs(delta)})</>}</span>
+                {score && <span className="vscore">{score}{parent && family.delta(v.evaluation.val, parent.evaluation.val)}</span>}
                 {!!drafts[v.id]?.changes.length && <span className="vdraft">{t('Patch in draft', 'Millora en esborrany')}</span>}
               </button></li>
             })}
           </ul>
-          <p className="muted small">{t('Correct on validation', 'Encerts de validació')}</p>
+          {family.caption() && <p className="muted small">{family.caption()}</p>}
         </nav>
       </Sidebar>
 
@@ -333,7 +335,7 @@ function Explorer({ active, model, names, hello, picker, onModel, onCreated, onV
               onProposal={(b, p) => { update(b, d => mergeProposal(d, p)); setNotice({ text: t(`${plural(p.changes.length, 'change proposed', 'changes proposed')}. Review them and evaluate the patch.`, `${plural(p.changes.length, 'canvi proposat', 'canvis proposats')}. Revisa'ls i avalua la millora.`) }) }}
               onToggle={(ks, v) => { setNotice(null); update(sel, d => ({ ...d, changes: d.changes.map(c => ks.includes(key(c)) ? { ...c, on: v } : c) })) }}
               onRemove={k => { setNotice(null); update(sel, d => ({ ...d, changes: d.changes.filter(c => key(c) !== k) })) }} />
-            {model.origin && <OriginPanel name={model.name} o={model.origin} />}
+            {model.trainable && model.origin && <OriginPanel name={model.name} o={model.origin} />}
             {version.changes.length > 0 && <div className="pane history">
               <h3>{t(`How ${version.name} was made`, `Com es va fer ${version.name}`)}</h3>
               <p className="muted">{t(plural(version.changes.filter(c => c.author === 'llm').length, 'change by the LLM', 'changes by the LLM'), plural(version.changes.filter(c => c.author === 'llm').length, "canvi de l'LLM", "canvis de l'LLM"))} {t('and', 'i')} {t(plural(version.changes.filter(c => c.author === 'manual').length, 'change made by hand', 'changes made by hand'), plural(version.changes.filter(c => c.author === 'manual').length, 'canvi fet a mà', 'canvis fets a mà'))}.</p>

@@ -56,10 +56,10 @@ def listed(changes: Changes) -> str:
     return ", ".join(f"{c['param']}{c['index']} = {num(c['after'])}" for c in changes[:LISTED]) + more
 
 
-def measured(changes: Changes, val: dict[str, Any]) -> dict[str, Any]:
+def measured(changes: Changes, figures: dict[str, Any]) -> dict[str, Any]:
     """What the proposal log keeps of an evaluated patch. Always in the same order, so none is repeated."""
     return {"changes": [{k: c[k] for k in ("param", "index", "before", "after", "author")} for c in sorted(changes, key=place)],
-            **{k: val[k] for k in ("correct", "total", "loss")}}
+            **figures}
 
 
 def brief(w: Workspace, base: str, goal: str, best: dict[str, Any] | None = None, last: dict[str, Any] | None = None,
@@ -208,7 +208,7 @@ class Run:
 
     def result(self, e: dict[str, Any]) -> dict[str, Any]:
         """This round's measurement for the log."""
-        return measured(e["changes"], e["val"])
+        return measured(e["changes"], self.w.adapter.brief(e["val"]))
 
     def measure(self, metric: str, e: dict[str, Any]) -> float:
         return self.w.adapter.score(metric, self.ref["val"], e["val"])

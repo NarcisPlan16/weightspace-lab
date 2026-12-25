@@ -117,3 +117,23 @@ def verdict(new: dict[str, Any], ref: dict[str, Any], y: list[int]) -> dict[str,
     elif p < 0.05 and new["high"] < ref["low"] and broken > fixed:
         kind = "worse"
     return {"kind": kind, "p": p, "fixed": fixed, "broken": broken}
+
+
+SIZES = ("params", "params_cut", "ops_cut")  # Exact measures: they do not depend on the seeds.
+
+
+def tied(a: dict[str, Any], b: dict[str, Any], metric: str, y: list[int]) -> bool:
+    """Whether the difference may be chance: the verdict on hits and, if the main metric looks at something else, that too.
+    Size has no randomness: when it is the main metric, it rules."""
+    if metric in SIZES:
+        return False
+    if verdict(a, b, y)["kind"] != "tie":
+        return False
+    if metric == "loss":
+        x, z = ([r["loss"] for r in t["runs"]] for t in (a, b))
+        return min(x) <= max(z) and min(z) <= max(x)
+    if metric.startswith("recall"):
+        side = int(metric[-1])
+        pairs = [(p == t, q == t) for p, q, t in zip(a["val"]["pred"], b["val"]["pred"], y) if t == side]
+        return sign_test(pairs.count((True, False)), pairs.count((False, True))) >= 0.05
+    return True
