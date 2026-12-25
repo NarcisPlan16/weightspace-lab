@@ -161,7 +161,8 @@ export default function Ask({ model, base, draft, fresh, mode, names, arch, onMo
         ...common, max_changes: edits,
         evaluation: fresh ? draft.evaluation!.id : null,
         excluded: draft.changes.filter(c => !c.on).map(({ on: _, before: __, ...c }) => c),
-        history: draft.rounds.filter(r => r.sig !== sig).flatMap(r => r.evaluation?.id ?? []).slice(-20),
+        // La ronda en pantalla ja va a `evaluation`, si hi va.
+        history: draft.rounds.filter(r => !fresh || r.sig !== sig).flatMap(r => r.evaluation?.id ?? []).slice(-20),
       })
       setBusy('')
       setMeta(ready?.about ?? null)
