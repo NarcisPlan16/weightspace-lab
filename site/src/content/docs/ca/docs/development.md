@@ -9,9 +9,16 @@ cd backend
 python -m pytest
 ```
 
-Els tests són del backend. El frontend no en té: es comprova amb `npm run build`, que inclou la comprovació de tipus.
+Els tests són del backend. La interfície es comprova amb `npm run build`, que inclou la comprovació de tipus, i amb un script que la recorre amb Chrome: editar, avaluar, desar i obrir models grans. No crida cap LLM. Des de l'arrel del projecte, amb la interfície compilada:
 
-Cada pull request passa els tests i compila la interfície i la web (workflow `Tests`).
+```powershell
+pip install playwright
+python frontend/tests/check_ui.py --data C:\temp\weightspace-check
+$env:WEIGHTSPACE_DATA = "C:\temp\weightspace-check"   # després engega el backend des d'aquest terminal
+python frontend/tests/check_ui.py http://localhost:8000  # des d'un altre
+```
+
+Cada pull request passa els tests, recorre la interfície i la compila, amb la web (workflow `Tests`).
 
 ## Interfície amb recàrrega
 

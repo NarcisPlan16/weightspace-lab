@@ -9,9 +9,16 @@ cd backend
 python -m pytest
 ```
 
-The tests cover the backend. The frontend has none: it is checked with `npm run build`, which includes type checking.
+The tests cover the backend. The interface is checked with `npm run build`, which includes type checking, and with a script that walks through it in Chrome: editing, evaluating, saving and opening large models. It calls no LLM. From the root of the project, with the interface built:
 
-Every pull request runs the tests and builds the interface and the website (`Tests` workflow).
+```powershell
+pip install playwright
+python frontend/tests/check_ui.py --data C:\temp\weightspace-check
+$env:WEIGHTSPACE_DATA = "C:\temp\weightspace-check"   # then start the backend from this terminal
+python frontend/tests/check_ui.py http://localhost:8000  # from another one
+```
+
+Every pull request runs the tests, walks through the interface and builds it and the website (`Tests` workflow).
 
 ## Interface with hot reload
 
