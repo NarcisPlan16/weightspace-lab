@@ -15,11 +15,11 @@ import torch
 
 from . import __version__
 from .adapters import Adapter, State, load_model
+from .edits import MAX_ABS
 from .i18n import tr
 from .problem import Problem
 
 ORIGINAL = "original"
-MAX_ABS = 100.0
 
 
 def drain(steps) -> dict[str, Any]:
