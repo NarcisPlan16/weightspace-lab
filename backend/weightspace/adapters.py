@@ -69,6 +69,21 @@ class Trainable(Adapter, Protocol):
         """Whether two trained networks differ on the main metric by no more than chance."""
 
 
+@runtime_checkable
+class Inspectable(Adapter, Protocol):
+    """A family whose neurons can be looked at. Its validation also splits into two halves, "explore" and "confirm":
+    whoever explores only sees the first one (see `tools.py`)."""
+
+    def evaluate(self, state: State, split: str, part: str | None = None) -> Steps:
+        """With `part`, only that half of validation; the result then says which one in "part"."""
+    def exploration(self) -> tuple[torch.Tensor, list[str]]:
+        """The inputs of the exploration points and a short description of each one."""
+    def activations(self, state: State, layer: str, x: torch.Tensor) -> torch.Tensor:
+        """The values of the neurons of a layer for some inputs: one row per input."""
+    def influence(self, state: State, layer: str) -> torch.Tensor:
+        """Per neuron, gradient of the loss times activation, summed over the misclassified exploration points."""
+
+
 FORMAT = "weightspace-mlp-2d-1"
 FORMAT_2 = "weightspace-mlp-2d-2"  # One activation per layer, plus the origin when it comes from an architecture proposal.
 GRID = 72
@@ -120,6 +135,62 @@ class MLP2D:
 
     def _forward(self, state: State, x: torch.Tensor) -> torch.Tensor:
         return torch.sigmoid(self._logits(state, x))
+
+    def part_ids(self, part: str | None) -> list[int]:
+        """The validation points of one half, or all of them. The halves are fixed and have the classes in equal shares."""
+        y = self.data["val"][1]
+        if part is None:
+            return list(range(len(y)))
+        if part not in ("explore", "confirm"):
+            raise ValueError(f"Unknown part of validation: {part}")
+        gen = torch.Generator().manual_seed(0)
+        by_class = []
+        for c in y.unique():
+            ids = (y == c).nonzero().squeeze(1)
+            by_class.append(ids[torch.randperm(len(ids), generator=gen)])
+        return sorted(torch.cat(by_class)[part == "confirm"::2].tolist())
+
+    def exploration(self) -> tuple[torch.Tensor, list[str]]:
+        ids = self.part_ids("explore")
+        return self.data["val"][0][ids], [f"(x, y, true class) = {self._points([i], 1)}" for i in ids]
+
+    def _hidden(self, state: State, x: torch.Tensor, depth: int) -> torch.Tensor:
+        for i in range(1, depth + 1):
+            x = self._fns[i - 1](x @ state[f"capa{i}.weight"].T + state[f"capa{i}.bias"])
+        return x
+
+    def _depth(self, layer: str) -> int:
+        return [f"capa{i}" for i in range(1, len(self.sizes))].index(layer) + 1
+
+    @torch.no_grad()
+    def activations(self, state: State, layer: str, x: torch.Tensor) -> torch.Tensor:
+        depth = self._depth(layer)
+        if depth == len(self.sizes) - 1:
+            return self._forward(state, x).unsqueeze(1)
+        return self._hidden(state, x, depth)
+
+    def influence(self, state: State, layer: str) -> torch.Tensor:
+        depth, n = self._depth(layer), len(self.sizes) - 1
+        if depth == n:
+            raise Problem("Error influence only applies to hidden layers.",
+                          "La influència en l'error només val per a capes ocultes.", 422)
+        ids = self.part_ids("explore")
+        x, y = (t[ids] for t in self.data["val"])
+        with torch.no_grad():
+            wrong = (self._forward(state, x) >= 0.5).int() != y.int()
+        with torch.enable_grad():
+            a = self._hidden(state, x[wrong], depth).detach().requires_grad_(True)
+            out = a
+            for i in range(depth + 1, n + 1):
+                out = out @ state[f"capa{i}.weight"].T + state[f"capa{i}.bias"]
+                if i < n:
+                    out = self._fns[i - 1](out)
+            loss = nn.functional.binary_cross_entropy_with_logits(out.squeeze(-1), y[wrong].float(), reduction="sum")
+            grad, = torch.autograd.grad(loss, a)
+        values = (grad * a.detach()).sum(0)
+        if not torch.isfinite(values).all():
+            raise Problem(*NOT_FINITE, 422)
+        return values
 
     def train(self, layers: Layers, recipe: Recipe) -> Steps:
         """Trains an architecture from scratch, once per seed. Validation only measures."""
@@ -206,8 +277,13 @@ class MLP2D:
         return tied(a, b, metric, self.data["val"][1].tolist())
 
     @torch.no_grad()
-    def evaluate(self, state: State, split: str) -> Steps:
+    def evaluate(self, state: State, split: str, part: str | None = None) -> Steps:
         x, y = self.data[split]
+        if part is not None:
+            if split != "val":
+                raise ValueError("Only validation is split into parts.")
+            ids = self.part_ids(part)
+            x, y = x[ids], y[ids]
         p = self._forward(state, x)
         if not torch.isfinite(p).all():
             raise Problem(*NOT_FINITE, 422)
@@ -215,6 +291,8 @@ class MLP2D:
         loss = nn.functional.binary_cross_entropy(p.double().clamp(1e-7, 1 - 1e-7), y.double())
         result = {"split": split, "total": len(y), "correct": int((pred == y.int()).sum()),
                   "loss": round(float(loss), 6), "pred": pred.tolist()}
+        if part is not None:
+            result["part"] = part
         yield 0.1
         x0, y0, x1, y1 = self.bounds
         xs, rows = torch.linspace(x0, x1, GRID), []
@@ -260,13 +338,18 @@ class MLP2D:
         if metric == "accuracy":
             return result["correct"] * 100 / result["total"]
         side = int(metric[-1])
-        hits = [p == side for p, t in zip(result["pred"], self.data["val"][1].tolist()) if t == side]
+        y = self.data["val"][1].tolist()
+        hits = [p == side for p, i in zip(result["pred"], self.part_ids(result.get("part"))) if y[i] == side]
         return sum(hits) * 100 / max(1, len(hits))
 
     def _diff(self, base: dict[str, Any], result: dict[str, Any]) -> tuple[list[int], list[int], list[int]]:
-        ok = [(a == t, b == t) for a, b, t in zip(base["pred"], result["pred"], self.data["val"][1].tolist())]
-        return ([i for i, o in enumerate(ok) if o == (False, True)], [i for i, o in enumerate(ok) if o == (True, False)],
-                [i for i, o in enumerate(ok) if o == (False, False)])
+        """The points fixed, broken and still wrong, as positions in validation."""
+        if base.get("part") != result.get("part"):
+            raise ValueError("Results on different parts of validation cannot be compared.")
+        y = self.data["val"][1].tolist()
+        ok = {i: (a == y[i], b == y[i]) for i, a, b in zip(self.part_ids(result.get("part")), base["pred"], result["pred"])}
+        return ([i for i, o in ok.items() if o == (False, True)], [i for i, o in ok.items() if o == (True, False)],
+                [i for i, o in ok.items() if o == (False, False)])
 
     def _points(self, ids: list[int], most: int) -> str:
         x, y = self.data["val"]
