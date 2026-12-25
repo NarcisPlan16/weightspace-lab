@@ -54,6 +54,12 @@ def listed(changes: Changes) -> str:
     return ", ".join(f"{c['param']}{c['index']} = {num(c['after'])}" for c in changes[:LISTED]) + more
 
 
+def measured(changes: Changes, val: dict[str, Any]) -> dict[str, Any]:
+    """El que el registre de propostes guarda d'una millora avaluada. Sempre en el mateix ordre, per no repetir-ne cap."""
+    return {"changes": [{k: c[k] for k in ("param", "index", "before", "after", "author")} for c in sorted(changes, key=place)],
+            **{k: val[k] for k in ("correct", "total", "loss")}}
+
+
 def brief(w: Workspace, base: str, goal: str, best: dict[str, Any] | None = None, last: dict[str, Any] | None = None,
           excluded: Changes = (), history: list[dict[str, Any]] = (), error: str = "",
           judge: Callable[[dict[str, Any]], str] | None = None) -> str:
@@ -177,6 +183,10 @@ class Run:
         """Guarda el resultat. Retorna l'identificador i els camps que veurà la interfície."""
         key = self.keep(e, self.best_id)
         return key, {"changes": e["changes"], "val": e["val"], "evaluation": key}
+
+    def result(self, e: dict[str, Any]) -> dict[str, Any]:
+        """La mesura d'aquesta ronda per al registre."""
+        return measured(e["changes"], e["val"])
 
     def measure(self, metric: str, e: dict[str, Any]) -> float:
         return self.w.adapter.score(metric, self.ref["val"], e["val"])
@@ -319,12 +329,12 @@ class Run:
                 summary = out["summary"]
                 e = self.attempt(out)
             except Late:
-                self.record(s, text, summary)
+                self.record(s, text, reply.text, summary, "S'ha acabat el temps.")
                 return self.finish("time", "S'ha acabat el temps mentre es mesurava l'última proposta.")
             except Problem as x:
                 entry["error"] = self.error = x.message
                 invalid, stalled = invalid + 1, stalled + 1
-            entry["proposal"] = self.record(s, text, summary)
+            entry["proposal"] = self.record(s, text, reply.text, summary, entry["error"], [self.result(e)] if e else [])
             if e:
                 key, shown = self.store(e)
                 entry.update(shown, scores=self.scores(e))

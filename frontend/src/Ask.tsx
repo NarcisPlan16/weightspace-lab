@@ -132,7 +132,7 @@ export default function Ask({ model, base, draft, fresh, mode, names, arch, onMo
     if (!reference) return null
     // Es parteix de la proposta en pantalla si ja està entrenada i es compara amb el mateix.
     const go = again && sketch.proposal && sigOf(sketch.against.layers) === sigOf(against.layers) ? sketch.proposal.layers : null
-    const start = go && await arch.train(base, go, p.recipe, 'Tornant a entrenar la proposta', reference.id)
+    const start = go && await arch.train(base, go, p.recipe, 'Tornant a entrenar la proposta', reference.id, undefined, sketch.chain.at(-1) ?? null)
     if (go && !start) return null
     const rounds = sketch.rounds.filter(r => r.recipe === recipeKey(p.recipe) && r.ref === sigOf(against.layers) && same(r))
     return {

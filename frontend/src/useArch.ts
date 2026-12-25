@@ -18,10 +18,10 @@ export function useArch(model: Model) {
   const update = (base: string, f: (d: ArchDraft) => ArchDraft) => setDrafts(ds => ({ ...ds, [base]: f(ds[base] ?? empty) }))
 
   /** Entrena una arquitectura. El backend reaprofita el resultat si ja el té. Null si es cancel·la. */
-  const train = async (base: string, layers: ArchLayer[], recipe: Trained['recipe'], text: string, reference: string | null = null, size: Size = FREE) => {
+  const train = async (base: string, layers: ArchLayer[], recipe: Trained['recipe'], text: string, reference: string | null = null, size: Size = FREE, proposal: string | null = null) => {
     setJob({ base, id: '', progress: 0, text })
     try {
-      return await run<Trained>(`/models/${model.name}/train`, { layers, size, recipe, reference },
+      return await run<Trained>(`/models/${model.name}/train`, { layers, size, recipe, reference, proposal },
         id => setJob({ base, id, progress: 0, text }), progress => setJob(j => j && { ...j, progress }))
     } finally { setJob(null) }
   }
@@ -32,7 +32,7 @@ export function useArch(model: Model) {
     if (!d?.proposal) return null
     const { proposal, against } = d
     const reference = await train(base, against.layers, p.recipe, 'Entrenant la referència')
-    const trained = reference && await train(base, proposal.layers, p.recipe, 'Entrenant la proposta', reference.id)
+    const trained = reference && await train(base, proposal.layers, p.recipe, 'Entrenant la proposta', reference.id, FREE, d.chain.at(-1) ?? null)
     if (!reference || !trained) return null
     update(base, x => addArchRound(
       // Si mentrestant hi ha una altra proposta en pantalla, el resultat només va a la llista.

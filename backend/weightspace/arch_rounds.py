@@ -69,6 +69,12 @@ def simplest(nets: list[Trained], value: Callable[[Trained], float], tie: Callab
     return min((t for t in nets if t is top or tie(t, top)), key=lambda t: (t["params"], len(t["layers"]), -value(t)))
 
 
+def arch_measured(t: Trained, recipe: dict[str, Any]) -> dict[str, Any]:
+    """El que el registre de propostes guarda d'una arquitectura entrenada."""
+    return {"layers": [{"units": x["units"], "activation": x["activation"]} for x in t["layers"]],
+            **{k: t[k] for k in ("params", "low", "high")}, **{k: t["val"][k] for k in ("correct", "total", "loss")}, "recipe": recipe}
+
+
 def accept(layers: Layers, size: Size, start: Layers, max_edits: int | None, tried: list[Layers]) -> tuple[Layers, int]:
     """Valida una proposta. Retorna l'arquitectura i els canvis respecte de `start`."""
     layers = check(layers, size)
@@ -127,6 +133,9 @@ class ArchRun(Run):
     def store(self, e: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         shown = self.keep(e, self.best_id)
         return shown["id"], {"trained": {**shown, "edits": e["edits"]}}
+
+    def result(self, e: dict[str, Any]) -> dict[str, Any]:
+        return arch_measured(e, self.spec["recipe"].model_dump())
 
     def measure(self, metric: str, e: dict[str, Any]) -> float:
         return e["params"] if metric == "params" else super().measure(metric, e)

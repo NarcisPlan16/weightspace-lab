@@ -19,17 +19,18 @@ from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
 from .adapters import train_example
-from .arch_rounds import ArchRun, accept, arch_brief
+from .arch_rounds import ArchRun, accept, arch_brief, arch_measured
 from .architecture import CEILING, Size, check, params, signature
 from .jobs import Job, Jobs
-from .llm import LLM, MAX_CHANGES, MAX_PARAMS, architecture_task, is_local, load_providers
-from .rounds import Run, brief, check_new, combine
+from .llm import LLM, MAX_CHANGES, MAX_PARAMS, architecture_task, clean, is_local, load_providers
+from .rounds import Run, brief, check_new, combine, measured
 from .store import ORIGINAL, Problem, Workspace, apply, check_changes, save_model
 from .training import Recipe, verdict
 
 ROOT = Path(__file__).resolve().parents[2]
 WINDOW = 32
 FREE = Size(layers=None, units=None, params=CEILING)
+MAX_REPLY = 200_000  # Caràcters de la resposta literal que es guarden.
 
 
 def brief_of(result: dict[str, Any]) -> dict[str, Any]:
@@ -48,6 +49,7 @@ class Change(BaseModel):
 class EvaluateIn(BaseModel):
     base: str
     changes: list[Change] = Field(max_length=MAX_PARAMS)
+    proposal: str | None = None
 
 
 class SaveIn(BaseModel):
@@ -92,6 +94,7 @@ class TrainIn(BaseModel):
     size: Size = Field(default_factory=Size)
     recipe: Recipe = Field(default_factory=Recipe)
     reference: str | None = None
+    proposal: str | None = None
 
 
 class BaseArch(BaseModel):
@@ -154,7 +157,7 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "testserver"])
     jobs, spaces = Jobs(), {}
     runs: dict[str, Run] = {}
-    starting, saving = threading.Lock(), threading.Lock()
+    starting, saving, recording = threading.Lock(), threading.Lock(), threading.Lock()
     evaluations, previews, nets = Recent(), Recent(), Recent()
     LOST = "Aquest entrenament ja no és a la memòria del backend. Torna a entrenar l'arquitectura."
     proposals = data / "proposals"
@@ -232,6 +235,7 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
                 except StopIteration as end:
                     result = end.value
                     break
+            add_result(body.proposal, name, measured(changes, result))
             eid = evaluations.put({"model": name, "base": body.base, "changes": changes, "val": result})
             return {"evaluation": eid, "val": result}
 
@@ -246,9 +250,12 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
         del evaluations[body.evaluation]
         return v
 
+    def proposal_file(pid: str) -> Path | None:
+        f = proposals / f"{pid}.json"
+        return f if re.fullmatch(r"[0-9a-f]{32}", pid) and f.exists() else None
+
     def cited(name: str, ids: list[str]) -> list[dict[str, Any]]:
-        files = [proposals / f"{p}.json" for p in ids if re.fullmatch(r"[0-9a-f]{32}", p)]
-        used = [json.loads(f.read_text("utf-8")) for f in files if f.exists()]
+        used = [json.loads(f.read_text("utf-8")) for p in ids if (f := proposal_file(p))]
         return [p for p in used if p["model_name"] == name]
 
     # Arquitectures entrenades: viuen a la memòria fins que es desen com a model.
@@ -288,6 +295,7 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
                         result = end.value
                         break
                 tid = nets.put({"model": name, "recipe": recipe, **result, "layers": layers})
+            add_result(body.proposal, name, arch_measured(nets[tid], recipe))
             return show_net(tid, net(body.reference, name) if body.reference else None)
 
         return jobs.start(work).view()
@@ -336,7 +344,7 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
         if body.evaluation and not start:
             raise Problem("Aquesta avaluació ja no és a la memòria. Torna a avaluar la millora i demana la ronda.", 409)
         excluded = check_changes(w.state(body.base), [c.model_dump() for c in body.excluded])
-        common = {"name": name, "base": body.base, "provider": p, "model": body.model, "effort": body.effort, "goal": goal,
+        common = {"mode": body.mode, "name": name, "base": body.base, "provider": p, "model": body.model, "effort": body.effort, "goal": goal,
                   "max_tokens": body.max_tokens, "max_changes": body.max_changes}
         view = {"local": is_local(p["base_url"]), "url": p["base_url"]}
         history = [e for h in body.history if (e := evaluation(h))]
@@ -383,7 +391,7 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
                         nets.move_to_end(k)
                 return show_net(nets.put({**t, "model": name, "recipe": ref["recipe"]}), ref)
 
-            spec = {"name": name, "base": body.base, "provider": p, "model": body.model, "effort": body.effort, "goal": goal,
+            spec = {"mode": body.mode, "name": name, "base": body.base, "provider": p, "model": body.model, "effort": body.effort, "goal": goal,
                     "max_tokens": body.max_tokens, **body.auto.model_dump(), "objective": a.objective, "known": known,
                     "reference": ref, "start": start, "history": past, "tried": earlier, "size": a.size, "recipe": a.recipe,
                     "max_edits": a.max_edits, "shown": {"reference": show_net(a.reference), "objective": a.objective,
@@ -394,7 +402,7 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
         request = llm.body(p, body.model, text, body.max_tokens, body.effort, task=task)
         origin = (start or ref)["layers"]
         tried = [*([start["layers"]] if start else []), *([ref["layers"]] if known else []), *earlier]
-        pre = {"name": name, "base": body.base, "provider": p, "model": body.model, "effort": body.effort, "goal": goal,
+        pre = {"mode": body.mode, "name": name, "base": body.base, "provider": p, "model": body.model, "effort": body.effort, "goal": goal,
                "objective": a.objective, "body": request, "text": text,
                "accept": lambda layers: accept(layers, a.size, origin, limit, tried)}
         return {**view, "id": previews.put(pre), "request": request}
@@ -403,16 +411,39 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
         if name in runs and runs[name].status == "running":
             raise Problem("Ja hi ha una iteració automàtica en marxa amb aquest model. Atura-la abans.", 409)
 
-    def record(spec: dict[str, Any], text: str, summary: str) -> dict[str, Any]:
-        """Desa què s'ha enviat i a qui, perquè la versió ho pugui citar."""
+    def record(spec: dict[str, Any], text: str, reply: str, summary: str = "", error: str | None = None,
+               results: list[dict[str, Any]] = ()) -> dict[str, Any]:
+        """Desa què s'ha enviat, a qui, què ha respost i què se n'ha mesurat. Retorna el registre sense la resposta."""
         fita = f"Criteris automàtics: {spec['aim']}. " if "aim" in spec else ""
         r = {"model_name": spec["name"], "provider": spec["provider"]["label"], "model": spec["model"],
              "effort": spec["effort"], "url": spec["provider"]["base_url"], "goal": (fita + spec["goal"]).strip(), "summary": summary,
-             "sent": text, "created": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+             "sent": text, "created": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "mode": spec["mode"], "base": spec["base"],
+             "model_sha256": space(spec["name"]).sha, "error": error, "results": list(results)}
         rid = uuid.uuid4().hex
         proposals.mkdir(parents=True, exist_ok=True)
-        (proposals / f"{rid}.json").write_text(json.dumps(r, ensure_ascii=False), "utf-8")
+        write(proposals / f"{rid}.json", {**r, "reply": clean(reply, MAX_REPLY)})
         return {**r, "id": rid}
+
+    def write(path: Path, r: dict[str, Any]) -> None:
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(r, ensure_ascii=False), "utf-8")
+        os.replace(tmp, path)
+
+    def add_result(pid: str | None, name: str, result: dict[str, Any]) -> None:
+        """Afegeix una mesura a una proposta d'aquest model. Les propostes antigues, sense mesures, no es toquen."""
+        if not pid:
+            return
+        with recording:
+            f = proposal_file(pid)
+            if not f:
+                return
+            try:
+                r = json.loads(f.read_text("utf-8"))
+                if r.get("model_name") != name or r.get("model_sha256") != space(name).sha or result in r["results"]:
+                    return
+                write(f, {**r, "results": [*r["results"], result]})
+            except (OSError, ValueError, KeyError):
+                pass  # El registre no pot fer fallar una avaluació.
 
     def take(pid: str, auto: bool) -> dict[str, Any]:
         if pid not in previews or ("run" in previews[pid]) != auto:
@@ -427,26 +458,40 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
         state = space(pre["name"]).state(pre["base"])
 
         def work(job: Job):
-            out = llm.ask(pre["provider"], pre["body"], check=lambda: job.tick(job.progress)).proposal(pre["max_changes"])
+            reply = llm.ask(pre["provider"], pre["body"], check=lambda: job.tick(job.progress))
             job.tick(0.9)
+            summary = ""
             try:
-                changes = check_changes(state, out["changes"])
-                fixed = [c for c in (pre["start"] or {}).get("changes", []) if c["author"] == "manual"]
-                check_new(combine(changes, fixed, pre["excluded"]), pre["tried"])
+                out = reply.proposal(pre["max_changes"])
+                summary = out["summary"]
+                try:
+                    changes = check_changes(state, out["changes"])
+                    fixed = [c for c in (pre["start"] or {}).get("changes", []) if c["author"] == "manual"]
+                    check_new(combine(changes, fixed, pre["excluded"]), pre["tried"])
+                except Problem as e:
+                    raise Problem(f"Proposta no vàlida. {e.message} No s'ha afegit res a la millora.")
             except Problem as e:
-                raise Problem(f"Proposta no vàlida. {e.message} No s'ha afegit res a la millora.")
-            return {**record(pre, pre["text"], out["summary"]), "changes": changes}
+                record(pre, pre["text"], reply.text, summary, e.message)
+                raise
+            return {**record(pre, pre["text"], reply.text, summary), "changes": changes}
 
         return jobs.start(work).view()
 
     def propose_architecture(job: Job, pre: dict[str, Any]) -> dict[str, Any]:
-        out = llm.ask(pre["provider"], pre["body"], check=lambda: job.tick(job.progress)).architecture()
+        reply = llm.ask(pre["provider"], pre["body"], check=lambda: job.tick(job.progress))
         job.tick(0.9)
+        summary = ""
         try:
-            layers, n = pre["accept"](out["layers"])
+            out = reply.architecture()
+            summary = out["summary"]
+            try:
+                layers, n = pre["accept"](out["layers"])
+            except Problem as e:
+                raise Problem(f"Proposta no vàlida. {e.message}") from None
         except Problem as e:
-            raise Problem(f"Proposta no vàlida. {e.message}") from None
-        return {**record(pre, pre["text"], out["summary"]), "layers": layers, "params": params(layers), "edits": n}
+            record(pre, pre["text"], reply.text, summary, e.message)
+            raise
+        return {**record(pre, pre["text"], reply.text, summary), "layers": layers, "params": params(layers), "edits": n}
 
     @app.post("/api/previews/{pid}/start")
     def start_run(pid: str):

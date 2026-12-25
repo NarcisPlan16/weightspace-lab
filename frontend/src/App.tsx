@@ -159,7 +159,7 @@ function Explorer({ active, model, names, hello, onModel, onCreated, onVersion }
     setJob({ base, id: '', progress: 0 })
     try {
       const r = await run<{ evaluation: string; val: Result }>(`/models/${model.name}/evaluate`,
-        { base, changes: changes.filter(c => c.on).map(({ on: _, before: __, ...c }) => c) },
+        { base, changes: changes.filter(c => c.on).map(({ on: _, before: __, ...c }) => c), proposal: chain.at(-1) ?? null },
         id => setJob({ base, id, progress: 0 }), progress => setJob(j => j && { ...j, progress }))
       if (r) { update(base, d => addRound(
         // Si mentrestant s'ha recuperat una ronda ja avaluada, no se'n trepitja el resultat.
