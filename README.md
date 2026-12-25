@@ -12,6 +12,8 @@ The app and the [website](site/) are available in English and Catalan, with Engl
 
 ## Run it
 
+Each [release](https://github.com/NarcisPlan16/weightspace-lab/releases) has a zip with the interface already built. You can also clone the repository.
+
 You need Python 3.11 or later. In PowerShell, from this folder:
 
 ```powershell

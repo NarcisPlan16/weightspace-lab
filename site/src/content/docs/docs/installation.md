@@ -7,9 +7,15 @@ title: "Installation"
 - Python 3.11 or later.
 - Node 20.19 or later, only if the interface has to be built.
 
+## Get it
+
+Download the `weightspace-lab-v….zip` file of a version from [Releases](https://github.com/NarcisPlan16/weightspace-lab/releases) and unzip it. It comes with the interface built, so you do not need Node.
+
+You can also clone the repository, which has the latest changes. These pages describe what is in `main`, which may be ahead of the latest release.
+
 ## Run it
 
-In PowerShell, from the root of the repository:
+In PowerShell, from the folder of the project:
 
 ```powershell
 python -m venv .venv

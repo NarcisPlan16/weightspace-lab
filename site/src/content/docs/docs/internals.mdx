@@ -33,9 +33,9 @@ Each text carries both versions in the same place: `tr(en, ca)` in the backend a
 
 A model is a `.pt` with format `weightspace-mlp-2d-1` or `weightspace-mlp-2d-2` (one activation per layer, and the origin), with weights and data. It is loaded with `weights_only=True`.
 
-A version only stores the changes and its parent. The weights are rebuilt by applying the chain on top of the original. Each version records the model's SHA-256: if the file changes, it is not loaded.
+A version only stores the changes and its parent. The weights are rebuilt by applying the chain on top of the original. Each version records the model's SHA-256: if the file changes, it is not loaded. It also records the app that saved it, in `app_version`; older files do not have it.
 
-An exported model uses format 2 and adds `exported`: the model, SHA-256, version and date it comes from. The origin of an architecture (`origin`) is only kept when exporting the original, because its results do not hold for other weights.
+An exported model uses format 2 and adds `exported`: the model, SHA-256, version and date it comes from, and `app_version`. The origin of an architecture (`origin`) is only kept when exporting the original, because its results do not hold for other weights.
 
 ## Proposals
 
@@ -45,6 +45,7 @@ Every LLM reply, valid or not, is a JSON file in `data/proposals`:
 |---|---|
 | `sent`, `reply` | The request and the literal reply. |
 | `mode`, `base`, `model_sha256` | Weights or architecture, and what it starts from. |
+| `app_version` | Version of the app that asked. |
 | `error` | Why it is invalid, or `null`. |
 | `results` | Every measurement on validation: the changes or layers evaluated and the result. |
 
@@ -60,6 +61,7 @@ Some ties to the 2D MLP remain today: `Workspace` always loads `MLP2D`, and arch
 
 | Method and path | What for |
 |---|---|
+| `GET /api/version` | Version of the app. |
 | `GET /api/models` | List of models. |
 | `POST /api/models/example` | Trains the example MLP. |
 | `GET /api/models/{name}` | Structure, data, metrics and versions. |

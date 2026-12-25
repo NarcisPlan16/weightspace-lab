@@ -13,6 +13,7 @@ from typing import Any
 
 import torch
 
+from . import __version__
 from .adapters import MLP2D, Adapter, State
 from .i18n import tr
 from .problem import Problem
@@ -130,7 +131,7 @@ class Workspace:
             n = max((int(k[1:]) for k in self.versions if k != ORIGINAL), default=0) + 1
             v = {"id": f"v{n}", "name": name.strip() or tr(f"Version {n}", f"Versió {n}"), "parent": base,
                  "changes": changes, "created": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-                 "model_sha256": self.sha, "provenance": provenance,
+                 "model_sha256": self.sha, "app_version": __version__, "provenance": provenance,
                  "evaluation": {"val": val, "test": test}}
             tmp = self.dir / f"v{n}.tmp"
             tmp.write_text(json.dumps(v, ensure_ascii=False), "utf-8")
@@ -146,5 +147,5 @@ class Workspace:
         note = tr(f"Exported from “{self.name}”, {v['name']}.", f"Exportat de «{self.name}», {v['name']}.")
         blob = self.adapter.with_network(self.adapter.layers, self.state(vid), note, origin)
         blob["exported"] = {"model": self.name, "model_sha256": self.sha, "version": vid, "version_name": v["name"],
-                            "created": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+                            "app_version": __version__, "created": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
         torch.save(blob, path)

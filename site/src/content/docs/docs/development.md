@@ -23,6 +23,22 @@ npm run dev
 
 Vite forwards `/api` to the backend.
 
+## Versions and releases
+
+Versions are `0.x.y`. `x` goes up with new features or changes that break the format of exported models, of `data/` or of `llm.json`; `y` with fixes. `1.0.0` waits until those formats are stable.
+
+The number is `__version__` in `backend/weightspace/__init__.py`, repeated in `frontend/package.json` and `package-lock.json` (a test checks that they match). The app shows it, and saved versions, exported models and proposals record it in `app_version`.
+
+To release, change the number through a pull request and then tag `main`:
+
+```powershell
+git switch main; git pull
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+The `Release` workflow runs the tests, builds the interface and publishes the release with its zip and notes generated from the pull requests.
+
 ## Conventions
 
 - Everything the user sees, in English and Catalan: `tr(en, ca)` in the backend and `t(en, ca)` in the interface. Decimal point in English and comma in Catalan, and a typographic minus sign.

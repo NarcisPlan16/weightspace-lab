@@ -12,6 +12,8 @@ L'aplicació i el [lloc web](site/) són en anglès i en català, amb l'anglès 
 
 ## Engegar-lo
 
+Cada [release](https://github.com/NarcisPlan16/weightspace-lab/releases) porta un zip amb la interfície ja generada. També pots clonar el repositori.
+
 Cal Python 3.11 o posterior. A PowerShell, des d'aquesta carpeta:
 
 ```powershell

@@ -22,6 +22,13 @@ function Brand({ size }: { size: number }) {
   return <h1 className="brand"><img src="/simbol.svg" alt="" width={size} height={size} /><span>WeightSpace <span className="lab">Lab</span></span></h1>
 }
 
+/** The running version, to quote it when reporting a result. */
+function AppVersion() {
+  const [version, setVersion] = useState('')
+  useEffect(() => { void call<{ version: string }>('/version').then(v => setVersion(v.version), () => {}) }, [])
+  return version ? <span className="app-version" title={t('Application version', 'Versió de l’aplicació')}>v{version}</span> : null
+}
+
 function LanguagePicker({ onPick }: { onPick: (l: Lang) => void }) {
   return <select className="language" aria-label="Language / Idioma" value={lang} onChange={e => onPick(e.target.value as Lang)}>
     {LANGUAGES.map(([code, name]) => <option key={code} value={code} lang={code}>{name}</option>)}
@@ -78,6 +85,7 @@ export default function App() {
     <main className="welcome">
       <Brand size={40} />
       <LanguagePicker onPick={pickLanguage} />
+      <AppVersion />
       {error ? <><p className="error" role="alert">{error}</p><button className="btn" onClick={() => void start()}>{t('Try again', 'Torna-ho a provar')}</button></>
         : names === null || names.length ? <p role="status">{t('Loading the model…', 'Carregant el model…')}</p>
         : <>
@@ -279,6 +287,7 @@ function Explorer({ active, model, names, hello, picker, onModel, onCreated, onV
         <span className="crumb" aria-hidden />
         <span className="current"><span className="sr">{t('Open version', 'Versió oberta')}: </span>{version.name}{draft.changes.length > 0 && <span className="draft">{t('draft', 'esborrany')}</span>}</span>
         <a className="btn" href={`/api/models/${model.name}/versions/${sel}/export?lang=${lang}`} download><Download size={16} aria-hidden /><span>{t('Export', 'Exporta')}<span className="export-name"> {version.name}</span></span></a>
+        <AppVersion />
         {picker}
       </header>
 

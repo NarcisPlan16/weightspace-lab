@@ -33,9 +33,9 @@ Cada text porta les dues versions al mateix lloc: `tr(en, ca)` al backend i `t(e
 
 Un model és un `.pt` amb format `weightspace-mlp-2d-1` o `weightspace-mlp-2d-2` (una activació per capa i l'origen), amb pesos i dades. Es carrega amb `weights_only=True`.
 
-Una versió només guarda els canvis i el seu pare. Els pesos es reconstrueixen aplicant la cadena sobre l'original. Cada versió anota el SHA-256 del model: si el fitxer canvia, no es carrega.
+Una versió només guarda els canvis i el seu pare. Els pesos es reconstrueixen aplicant la cadena sobre l'original. Cada versió anota el SHA-256 del model: si el fitxer canvia, no es carrega. També anota l'aplicació que l'ha desat, a `app_version`; els fitxers antics no el tenen.
 
-Un model exportat fa servir el format 2 i hi afegeix `exported`: model, SHA-256, versió i data d'on surt. L'origen d'una arquitectura (`origin`) només es conserva en exportar l'original, perquè els seus resultats no valen per a uns altres pesos.
+Un model exportat fa servir el format 2 i hi afegeix `exported`: model, SHA-256, versió i data d'on surt, i `app_version`. L'origen d'una arquitectura (`origin`) només es conserva en exportar l'original, perquè els seus resultats no valen per a uns altres pesos.
 
 ## Propostes
 
@@ -45,6 +45,7 @@ Cada resposta de l'LLM, vàlida o no, és un JSON a `data/proposals`:
 |---|---|
 | `sent`, `reply` | La petició i la resposta literal. |
 | `mode`, `base`, `model_sha256` | Pesos o arquitectura, i d'on parteix. |
+| `app_version` | Versió de l'aplicació que l'ha demanada. |
 | `error` | Per què no és vàlida, o `null`. |
 | `results` | Cada mesura a validació: els canvis o les capes que s'han avaluat i el resultat. |
 
@@ -60,6 +61,7 @@ Avui encara queden lligams amb l'MLP 2D: `Workspace` carrega sempre `MLP2D`, i l
 
 | Mètode i ruta | Per a què |
 |---|---|
+| `GET /api/version` | Versió de l'aplicació. |
 | `GET /api/models` | Llista de models. |
 | `POST /api/models/example` | Entrena l'MLP d'exemple. |
 | `GET /api/models/{name}` | Estructura, dades, mètriques i versions. |

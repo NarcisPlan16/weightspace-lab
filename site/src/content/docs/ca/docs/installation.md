@@ -7,9 +7,15 @@ title: "Instal·lació"
 - Python 3.11 o posterior.
 - Node 20.19 o posterior, només si cal generar la interfície.
 
+## Aconseguir-lo
+
+Baixa el fitxer `weightspace-lab-v….zip` d'una versió a [Releases](https://github.com/NarcisPlan16/weightspace-lab/releases) i descomprimeix-lo. Porta la interfície generada, així que no et cal Node.
+
+També pots clonar el repositori, que té els últims canvis. Aquestes pàgines descriuen el que hi ha a `main`, que pot anar per davant de l'última release.
+
 ## Engegar-lo
 
-A PowerShell, des de l'arrel del repositori:
+A PowerShell, des de la carpeta del projecte:
 
 ```powershell
 python -m venv .venv
