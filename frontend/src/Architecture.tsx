@@ -15,7 +15,7 @@ export default function Architecture({ model, version, draft, settings, onRecove
     {!p ? <div className="empty"><h3>Encara no hi ha cap proposta</h3><p>Quan l'LLM proposi una arquitectura, veuràs aquí què canvia i la podràs entrenar.</p></div> : <>
       <section>
         <h3>Arquitectura proposada: {shape(p.layers)}</h3>
-        <p className="muted">{plural(p.params, 'paràmetre', 'paràmetres')}. {draft.objective === 'improve' ? 'Els canvis es compten' : 'Es compara'} respecte de {shape(draft.from)}.</p>
+        <p className="muted">{plural(p.params, 'paràmetre', 'paràmetres')}. A la taula, «Abans» és {shape(draft.from)}.</p>
         <Diff from={draft.from} to={p.layers} />
       </section>
       {t && reference && <section>
@@ -91,7 +91,7 @@ export function OriginPanel({ name, o }: { name: string; o: Origin }) {
         <thead><tr><th scope="col">Xarxa</th><th scope="col" className="num">Validació</th><th scope="col" className="num">Prova</th><th scope="col" className="num">Paràmetres</th></tr></thead>
         <tbody>{row(name, o)}{row('Referència, entrenada igual', o.reference)}</tbody>
       </table></div>
-      <p className="muted small">{plural(r.seeds, 'llavor', 'llavors')}, fins a {plural(r.steps, 'pas', 'passos')}{r.patience === null ? ', sense parada automàtica' : `, amb parada si ${r.watch === 'loss' ? 'la pèrdua' : 'els encerts'} de ${r.held} punts separats no milloren en ${r.patience} passos`}.</p>
+      <p className="muted small">{plural(r.seeds, 'llavor', 'llavors')}, fins a {plural(r.steps, 'pas', 'passos')}{r.patience === null ? ', sense parada automàtica' : `, amb parada després de ${r.patience} passos sense millorar ${r.watch === 'loss' ? 'la pèrdua' : 'els encerts'} de ${r.held} punts separats`}.</p>
       {o.proposals.map((p, i) => <Provenance key={i} p={p} />)}
     </div>
   )

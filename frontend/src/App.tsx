@@ -37,8 +37,9 @@ export default function App() {
   /** Un model acabat de desar: refresca la llista i l'obre. */
   const created = async (name: string) => {
     try { setNames(await call<string[]>('/models')) } catch { /* la llista es refrescarà en recarregar */ }
-    await open(name)
-    setHello(`Model ${name} desat. Aquí tens el resultat a validació i a la prova.`)
+    const made = await call<Model>(`/models/${name}`)
+    setHello(`Model ${name} desat, amb el resultat a validació i a la prova.`)
+    setModel(made)
   }
   const example = async () => {
     setBusy(true); setError('')
@@ -66,7 +67,7 @@ function Explorer({ model, names, hello, onModel, onCreated, onVersion }: { mode
   const store = `weightspace-drafts-${model.sha256}`
   const { layers } = model.structure
   const [sel, setSel] = useState('original')
-  const [tab, setTab] = useState<Tab>('structure')
+  const [tab, setTab] = useState<Tab>(hello ? 'patch' : 'structure')
   const [layerId, setLayerId] = useState(layers[0].id)
   const [row, setRow] = useState<number | null>(null)
   const [choice, setChoice] = useState('auto')
@@ -76,10 +77,9 @@ function Explorer({ model, names, hello, onModel, onCreated, onVersion }: { mode
   const [name, setName] = useState('')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
-  const [notice, setNotice] = useState<{ text: string; undo?: () => void } | null>(null)
+  const [notice, setNotice] = useState<{ text: string; undo?: () => void } | null>(hello ? { text: hello } : null)
   const [mode, setMode] = useState<Mode>('weights')
   const arch = useArch(model)
-  useEffect(() => { if (hello) setNotice({ text: hello }) }, [hello])
 
   useEffect(() => {
     try { localStorage.setItem(store, writeDrafts(drafts)) } catch { /* sense emmagatzematge */ }
@@ -189,7 +189,7 @@ function Explorer({ model, names, hello, onModel, onCreated, onVersion }: { mode
     setError(''); setNotice(null)
     try {
       const t = await arch.evaluate(sel)
-      setNotice({ text: t ? `Arquitectura entrenada: entre ${t.low} i ${t.high} encerts de ${t.val.total}.` : 'Entrenament cancel·lat. La proposta es conserva.' })
+      setNotice({ text: t ? `Proposta sobre ${version.name} entrenada: ${t.low === t.high ? t.low : `entre ${t.low} i ${t.high}`} encerts de ${t.val.total}.` : 'Entrenament cancel·lat. La proposta es conserva.' })
     } catch (e) { setError((e as Error).message) }
   }
   const saveArch = async () => {

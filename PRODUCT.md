@@ -32,6 +32,7 @@ Cada edició de pesos és una versió reversible, lligada a la seva avaluació, 
 - Ordre de cap a cap: primer un MLP de classificació 2D; després l'autoencoder FDD amb TEP; després els LLM petits com a model inspeccionat.
 - L'LLM editor pot ser local o per API externa, i és configurable. Cada proposta indica quin LLM l'ha fet i quines dades ha rebut.
 - L'LLM pot iterar sabent l'efecte del pegat anterior: ronda a ronda, o sol fins a una fita, amb límit de rondes, temps o cost.
+- L'LLM també pot proposar una arquitectura, millorant l'actual o fent-ne una de nova. S'entrena aquí, es compara amb una referència entrenada igual i es desa com a model a part.
 - D'un pegat proposat per l'LLM se'n pot acceptar només una part.
 - Un adaptador per família defineix l'avaluació: frontera de decisió i precisió; reconstrucció, alarma, FDR i FAR; respostes i proves.
 - Les matrius grans es mostren resumides i per fragments.

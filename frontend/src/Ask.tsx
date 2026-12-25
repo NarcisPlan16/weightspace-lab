@@ -2,7 +2,7 @@ import { Plus, RefreshCw, Send, Sparkles, TriangleAlert, X } from 'lucide-react'
 import { Fragment, useEffect, useState } from 'react'
 import { call, run, type ArchProposal, type Change, type Effort, type Limits, type Model, type Preview, type Proposal, type Provider, type Run, type Trained } from './api'
 import ArchFields from './ArchFields'
-import { emptyArch, HAND, parseSettings, propose, recipeKey, sigOf } from './arch'
+import { emptyArch, HAND, parseSettings, propose, recipeKey, sigOf, type ArchDraft } from './arch'
 import { plural, sign, signature } from './model'
 import type { Props } from './Patch'
 import { EFFORT } from './Provenance'
@@ -70,7 +70,11 @@ export default function Ask({ model, base, draft, fresh, mode, names, arch, onMo
   // Un nivell que el model triat no admet no s'envia.
   const level = effort && efforts.includes(effort) ? effort : ''
   const on = draft.changes.filter(c => c.on).length
-  const again = design ? !!sketch.trained : fresh && draft.chain.length > 0
+  /** La proposta en pantalla respon al mateix encàrrec que el formulari, i la ronda següent en pot partir. */
+  const { objective, source } = arch.settings
+  const label = objective === 'new' && source ? source === HAND ? 'Base escrita a mà' : source : null
+  const same = (x: Pick<ArchDraft, 'objective' | 'base'>) => x.objective === objective && (x.base?.label ?? null) === label
+  const again = design ? !!sketch.trained && same(sketch) : fresh && draft.chain.length > 0
 
   const send = async (pre: Preview, about: Meta | null) => {
     setBusy('send'); setPreview(null)
@@ -111,20 +115,20 @@ export default function Ask({ model, base, draft, fresh, mode, names, arch, onMo
   }
   /** Entrena la referència, que l'LLM ha de conèixer, i reuneix el que ja s'ha provat. Null si es cancel·la. */
   const prepareArch = async () => {
-    const p = parseSettings(arch.settings), { objective, source } = arch.settings
+    const p = parseSettings(arch.settings)
     if (typeof p === 'string') throw new Error(p)
-    const picked = objective === 'new' && source
-      ? source === HAND ? { label: 'Base escrita a mà', layers: p.hand! } : { label: source, layers: (await call<Model>(`/models/${source}`)).layers } : null
+    const picked = label !== null
+      ? source === HAND ? { label, layers: p.hand! } : { label, layers: (await call<Model>(`/models/${source}`)).layers } : null
     const against = picked ?? { label: model.name, layers: model.layers }
     let reference: Trained | null
     try { reference = await arch.train(base, against.layers, p.recipe, 'Entrenant la referència', null, picked ? p.size : undefined) }
     catch (e) { throw picked ? new Error(`Base: ${(e as Error).message}`) : e }
     if (!reference) return null
     // Es parteix de la proposta en pantalla si ja està entrenada i es compara amb el mateix.
-    const go = sketch.trained && sketch.proposal && sigOf(sketch.against.layers) === sigOf(against.layers) ? sketch.proposal.layers : null
+    const go = again && sketch.proposal && sigOf(sketch.against.layers) === sigOf(against.layers) ? sketch.proposal.layers : null
     const start = go && await arch.train(base, go, p.recipe, 'Tornant a entrenar la proposta', reference.id)
     if (go && !start) return null
-    const rounds = sketch.rounds.filter(r => r.recipe === recipeKey(p.recipe) && r.ref === sigOf(against.layers))
+    const rounds = sketch.rounds.filter(r => r.recipe === recipeKey(p.recipe) && r.ref === sigOf(against.layers) && same(r))
     return {
       about: { from: start?.layers ?? against.layers, against, objective, base: picked, reference },
       arch: {
@@ -239,7 +243,7 @@ export default function Ask({ model, base, draft, fresh, mode, names, arch, onMo
         {!design && field('edits', 'Canvis màxims per pegat', 'canvis')}
         <p className="muted small">El raonament també gasta tokens. Si les respostes surten tallades, apuja'ls o baixa l'effort.</p>
       </div>
-      {design && sketch.trained && <p className="note">L'LLM rebrà la proposta en pantalla i el seu resultat, i en partirà. Si en vols fer servir una altra, recupera-la de la llista.</p>}
+      {design && again && <p className="note">L'LLM rebrà la proposta en pantalla i el seu resultat, i en partirà, si la referència és la mateixa. Si en vols fer servir una altra, recupera-la de la llista.</p>}
       {design && sketch.proposal && !sketch.trained && <p className="note">La proposta en pantalla no està entrenada. Si demanes una altra ronda, l'LLM no en sabrà res i la substituirà.</p>}
       {!design && !auto && on > 0 && <p className="note">{fresh ? "L'LLM rebrà el pegat actual i què ha arreglat i espatllat. La proposta nova el substituirà, i el podràs recuperar." : "El pegat no està avaluat. Si vols que l'LLM en sàpiga l'efecte, avalua'l abans."}</p>}
       {busy === 'prep' && arch.job && <p className="working training" role="status">{arch.job.text}… <progress value={arch.job.progress} aria-label={arch.job.text} /><button type="button" className="btn" disabled={!arch.job.id} onClick={() => void arch.cancel().catch(e => setError(e.message))}><X size={16} aria-hidden />Cancel·la</button></p>}
