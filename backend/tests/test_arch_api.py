@@ -112,6 +112,7 @@ def test_flux_sencer(api, make, fake, tmp_path):
     assert [x["units"] for x in m["layers"]] == [8] and m["versions"][0]["evaluation"]["val"] == t["val"]
     assert o["model"] == "mlp-2d" and o["version"] == "original" and o["objective"] == "improve" and o["recipe"]["seeds"] == 2
     assert o["proposals"][0]["sent"] == fake.text() and len(o["runs"]) == len(o["reference"]["runs"]) == 2
+    assert o["layers"][0]["reason"] == "r"
     assert o["test"]["correct"] == m["versions"][0]["evaluation"]["test"]["correct"] and o["reference"]["test"]["total"] == 200
     e = wait(again, again.post("/api/models/compacta/evaluate", json={"base": "original", "changes": [CHANGE]}))
     assert again.post("/api/models/compacta/versions", json={"evaluation": e["result"]["evaluation"]}).json()["id"] == "v1"

@@ -5,8 +5,9 @@ from collections.abc import Callable
 from typing import Any
 
 from .architecture import Layers, Size, check, describe, edits, signature
+from .llm import Reply, Task, architecture_task
 from .problem import Problem
-from .rounds import HISTORY
+from .rounds import HISTORY, Late, Run
 from .store import Workspace
 
 Trained = dict[str, Any]
@@ -55,3 +56,61 @@ def accept(layers: Layers, size: Size, start: Layers, max_edits: int | None, tri
     if max_edits is not None and n > max_edits:
         raise Problem(f"Té {n} canvis respecte de {describe(start)} i el màxim és {max_edits}.", 422)
     return layers, n
+
+
+class ArchRun(Run):
+    """La mateixa iteració, però cada ronda entrena una arquitectura. `ref` i `best` són arquitectures entrenades."""
+
+    mode = "architecture"
+
+    def metrics(self) -> list[dict[str, Any]]:
+        return self.w.adapter.arch_metrics()
+
+    def setup(self) -> None:
+        s = self.spec
+        self.ref = s["reference"]
+        self.best = s["start"] or self.ref
+        self.improve = s["objective"] == "improve"
+        self.tried: list[Layers] = [*s["tried"], *([s["start"]["layers"]] if s["start"] else []), *([self.ref["layers"]] if s["known"] else [])]
+        self.evals_before = list(s["history"])
+
+    def task(self) -> Task:
+        return architecture_task(self.spec["size"], self.spec["max_edits"] if self.improve else None)
+
+    def compose(self, goal: str) -> str:
+        return arch_brief(self.w, self.spec["objective"], self.ref, goal, base_known=self.spec["known"],
+                          best=None if self.best is self.ref else self.best, last=self.last,
+                          history=[*self.evals_before, *self.evals], error=self.error, judge=self.judge)
+
+    def read(self, reply: Reply) -> dict[str, Any]:
+        return reply.architecture()
+
+    def attempt(self, out: dict[str, Any]) -> dict[str, Any]:
+        s = self.spec
+        layers, n = accept(out["layers"], s["size"], self.best["layers"], s["max_edits"] if self.improve else None, self.tried)
+        self.tried.append(layers)
+        steps = self.w.adapter.train(layers, s["recipe"])
+        while True:
+            try:
+                next(steps)
+            except StopIteration as end:
+                self.check()
+                # `layers` torna a portar els motius de l'LLM.
+                return {**end.value, "layers": layers, "edits": n}
+            self.check()
+            left = self.remaining()
+            if left is not None and left <= 0:
+                raise Late
+
+    def store(self, e: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+        shown = self.keep(e, self.best_id)
+        return shown["id"], {"trained": {**shown, "edits": e["edits"]}}
+
+    def measure(self, metric: str, e: dict[str, Any]) -> float:
+        return e["params"] if metric == "params" else super().measure(metric, e)
+
+    def rank(self, e: dict[str, Any]) -> tuple[float, ...]:
+        return (*super().rank(e), -e["params"])
+
+    def view(self, since: int = 0) -> dict[str, Any]:
+        return {**super().view(since), **({} if since else self.spec["shown"])}

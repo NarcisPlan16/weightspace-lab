@@ -236,7 +236,7 @@ class Run:
                 self.finish("error", f"Error inesperat: {type(e).__name__}.")
 
         self.start = time.monotonic()
-        threading.Thread(target=work, daemon=True).start()
+        threading.Thread(target=work, name=f"iteració-{self.id}", daemon=True).start()
 
     def loop(self) -> None:
         s, limits = self.spec, self.spec["limits"]
@@ -279,7 +279,7 @@ class Run:
             errors, self.warning = 0, ""
             for k, v in (reply.usage or {}).items():
                 self.tokens[k] += v
-            entry = {"n": len(self.rounds) + 1, "error": None, "changes": [], "evaluation": None, "val": None, "scores": None}
+            entry = {"n": len(self.rounds) + 1, "error": None, "changes": [], "evaluation": None, "val": None, "trained": None, "scores": None}
             summary, e = "", None
             try:
                 out = self.read(reply)

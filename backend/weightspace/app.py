@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
 from .adapters import train_example
-from .arch_rounds import accept, arch_brief
+from .arch_rounds import ArchRun, accept, arch_brief
 from .architecture import CEILING, Size, check, params, signature
 from .jobs import Job, Jobs
 from .llm import LLM, MAX_CHANGES, MAX_PARAMS, architecture_task, is_local, load_providers
@@ -287,7 +287,7 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
                     except StopIteration as end:
                         result = end.value
                         break
-                tid = nets.put({"model": name, "recipe": recipe, **result})
+                tid = nets.put({"model": name, "recipe": recipe, **result, "layers": layers})
             return show_net(tid, net(body.reference, name) if body.reference else None)
 
         return jobs.start(work).view()
@@ -357,6 +357,8 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
         if not a:
             raise Problem("Falten les dades de l'arquitectura.", 422)
         w.version(body.base)
+        if body.auto:
+            idle(name)
         ref = net(a.reference, name, a.recipe)
         start = net(a.start, name, a.recipe) if a.start else None
         known = a.objective == "improve" or a.base is not None
@@ -364,14 +366,30 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
         task = architecture_task(a.size, limit)
         goal = body.goal.strip()
         past = [nets[h] for h in a.history if h in nets and nets[h]["model"] == name and nets[h]["recipe"] == ref["recipe"]]
+        earlier = [check(x, FREE) for x in a.tried]
+        view = {"local": is_local(p["base_url"]), "url": p["base_url"]}
+        if body.auto:
+            def keep(t: dict[str, Any], best: str | None) -> dict[str, Any]:
+                for k in (a.reference, best):
+                    if k in nets:
+                        nets.move_to_end(k)
+                return show_net(nets.put({**t, "model": name, "recipe": ref["recipe"]}), ref)
+
+            spec = {"name": name, "base": body.base, "provider": p, "model": body.model, "effort": body.effort, "goal": goal,
+                    "max_tokens": body.max_tokens, **body.auto.model_dump(), "objective": a.objective, "known": known,
+                    "reference": ref, "start": start, "history": past, "tried": earlier, "size": a.size, "recipe": a.recipe,
+                    "max_edits": a.max_edits, "shown": {"reference": show_net(a.reference), "objective": a.objective,
+                                                        "base_arch": a.base.model_dump() if a.base else None}}
+            run = ArchRun(w, llm, spec, keep, record)
+            return {**view, "id": previews.put({"run": run}), "request": run.first[1]}
         text = arch_brief(w, a.objective, ref, goal, base_known=known, best=start, history=past)
         request = llm.body(p, body.model, text, body.max_tokens, body.effort, task=task)
         origin = (start or ref)["layers"]
-        tried = [*([start["layers"]] if start else []), *([ref["layers"]] if known else []), *(check(x, FREE) for x in a.tried)]
+        tried = [*([start["layers"]] if start else []), *([ref["layers"]] if known else []), *earlier]
         pre = {"name": name, "base": body.base, "provider": p, "model": body.model, "effort": body.effort, "goal": goal,
                "objective": a.objective, "body": request, "text": text,
                "accept": lambda layers: accept(layers, a.size, origin, limit, tried)}
-        return {"local": is_local(p["base_url"]), "url": p["base_url"], "id": previews.put(pre), "request": request}
+        return {**view, "id": previews.put(pre), "request": request}
 
     def idle(name: str) -> None:
         if name in runs and runs[name].status == "running":
