@@ -15,6 +15,7 @@ Frontend in React and TypeScript (Vite). Backend in Python with FastAPI and PyTo
 | `app.py` | HTTP API and in-memory state. |
 | `store.py` | Shared core: validate patches, versions, save and export models. |
 | `adapters.py` | What is specific to each family of models. For now, `MLP2D`. |
+| `blocks.py` | The model as nested blocks: groups the layers and folds the repeated ones. |
 | `llm.py` | Connection to the LLMs, instructions and reply format. |
 | `rounds.py` | Weight rounds and automatic iteration, and the check for repeated proposals. |
 | `arch_rounds.py` | The same for architectures. |

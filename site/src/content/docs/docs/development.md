@@ -11,6 +11,8 @@ python -m pytest
 
 The tests cover the backend. The frontend has none: it is checked with `npm run build`, which includes type checking.
 
+Every pull request runs the tests and builds the interface and the website (`Tests` workflow).
+
 ## Interface with hot reload
 
 With the backend on port 8000:

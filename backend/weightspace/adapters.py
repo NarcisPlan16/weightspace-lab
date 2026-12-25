@@ -11,6 +11,7 @@ from torch import nn
 
 from .activations import resolve
 from .architecture import CEILING, Layers, describe, params
+from .blocks import outline
 from .i18n import speak, tr
 from .problem import Problem
 from .training import BROKEN, Recipe, fit, initial
@@ -25,7 +26,8 @@ class Adapter(Protocol):
     layers: Layers
     origin: dict[str, Any] | None
 
-    def structure(self) -> dict[str, Any]: ...
+    def structure(self) -> dict[str, Any]:
+        """The layers in a flat list, and in `tree` the same ones nested in blocks (see `blocks.py`)."""
     def with_network(self, layers: Layers, state: State, note: str, origin: dict[str, Any] | None) -> dict[str, Any]:
         """The file of a new model with another network and the same data."""
     def evaluate(self, state: State, split: str) -> Steps:
@@ -148,6 +150,7 @@ class MLP2D:
             "family": self.family,
             "inputs": ["x", "y"],
             "layers": layers,
+            "tree": outline(layers, "series"),
             "params": sum(x["params"] for x in layers),
             "note": self.note,
         }

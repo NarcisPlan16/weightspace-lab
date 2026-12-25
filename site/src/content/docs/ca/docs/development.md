@@ -11,6 +11,8 @@ python -m pytest
 
 Els tests són del backend. El frontend no en té: es comprova amb `npm run build`, que inclou la comprovació de tipus.
 
+Cada pull request passa els tests i compila la interfície i la web (workflow `Tests`).
+
 ## Interfície amb recàrrega
 
 Amb el backend al port 8000:

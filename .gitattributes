@@ -1,0 +1,4 @@
+# The same line endings on every system, so that Git does not show files as changed when they are not.
+* text=auto eol=lf
+*.png binary
+*.woff2 binary
