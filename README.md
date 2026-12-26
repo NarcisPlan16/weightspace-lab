@@ -131,7 +131,7 @@ model["exported"]               # where it comes from: model, version and date
 ## Development
 
 ```powershell
-cd backend; python -m pytest            # tests
+cd backend; python -m pytest -n auto    # tests
 cd frontend; npm ci; npm run dev        # interface with hot reload, with the backend on port 8000
 ```
 

@@ -5,6 +5,7 @@ import pytest
 
 from test_arch_api import FREE, M, RECIPE, SIZE, api, arch, ask, fake, make, reference, save, train  # noqa: F401
 from test_architecture import T
+from waiting import settle
 from weightspace.arch_rounds import simplest, tied
 from weightspace.architecture import operations, params
 
@@ -22,15 +23,10 @@ def go(c, r):
 
 
 def finish(c, run):
-    for _ in range(3000):
-        run = c.get(f"/api/runs/{run['id']}").json()
-        if run["status"] != "running":
-            return run
-        time.sleep(0.01)
-    raise AssertionError("no acaba")
+    return settle(c, "run", run["id"])
 
 
-def idle(prefix="iteració"):
+def idle(prefix="run-"):
     t = time.time()
     while any(x.name.startswith(prefix) for x in threading.enumerate()):
         assert time.time() - t < 1

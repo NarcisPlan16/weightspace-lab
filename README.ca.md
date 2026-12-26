@@ -131,7 +131,7 @@ model["exported"]               # d'on surt: model, versió i data
 ## Desenvolupament
 
 ```powershell
-cd backend; python -m pytest            # tests
+cd backend; python -m pytest -n auto    # tests
 cd frontend; npm ci; npm run dev        # interfície amb recàrrega, amb el backend al port 8000
 ```
 

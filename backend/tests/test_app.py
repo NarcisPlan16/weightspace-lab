@@ -6,6 +6,7 @@ import pytest
 import torch
 from fastapi.testclient import TestClient
 
+from waiting import settle
 from weightspace.app import create_app
 from weightspace.llm import DEFAULTS, LLM, is_local
 
@@ -66,13 +67,7 @@ def api(make):
 
 def wait(c, r):
     assert r.status_code == 200, r.text
-    j = r.json()
-    for _ in range(3000):
-        if j["status"] != "running":
-            return j
-        time.sleep(0.01)
-        j = c.get(f"/api/jobs/{j['id']}").json()
-    raise AssertionError("the job does not finish")
+    return settle(c, "job", r.json()["id"])
 
 
 def evaluate(c, base="original", changes=(CHANGE,)):

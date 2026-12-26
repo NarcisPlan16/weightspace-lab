@@ -6,7 +6,7 @@ title: "Desenvolupament"
 
 ```powershell
 cd backend
-python -m pytest
+python -m pytest -n auto
 ```
 
 Els tests són del backend. La interfície es comprova amb `npm run build`, que inclou la comprovació de tipus, i amb un script que la recorre amb Chrome: editar, avaluar, desar i obrir models grans. No crida cap LLM. Des de l'arrel del projecte, amb la interfície compilada:
