@@ -1,7 +1,7 @@
 import { ChevronDown, Download, Play, Save, Trash2, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { LANGUAGES, lang, setLang, t, type Lang } from './i18n'
-import { call, run, type Layer, type Model, type AutoRound, type Result, type Run, type Version } from './api'
+import { call, run, type Author, type DraftOp, type Layer, type Model, type AutoRound, type Parts, type Result, type Run, type Version } from './api'
 import Evaluation from './Evaluation'
 import { familyOf } from './families'
 import Matrix from './Matrix'
@@ -12,7 +12,7 @@ import { Provenance } from './Provenance'
 import { everyNeuron, LayerList, placeOf, TOP, type At } from './Blocks'
 import Structure from './Structure'
 import { useArch } from './useArch'
-import { addRound, addRun, differing, editByHand, EMPTY, key, makeRound, mergeProposal, plural, readDrafts, recover, signature, writeDrafts, type Draft } from './model'
+import { addOp, addRound, addRun, chainOps, counted, differing, editByHand, EMPTY, fromDiff, items, key, makeRound, mergeProposal, opLabel, plural, readDrafts, recover, signature, writeDrafts, type Draft } from './model'
 
 const MOD = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl'
 
@@ -139,15 +139,30 @@ function Explorer({ active, model, names, hello, picker, onModel, onCreated, onV
   const draft = drafts[sel] ?? EMPTY
   const update = (base: string, f: (d: Draft) => Draft) => setDrafts(ds => ({ ...ds, [base]: f(ds[base] ?? EMPTY) }))
   const layer = layers.find(l => l.id === layerId)!
-  const on = draft.changes.filter(c => c.on).length
-  const ev = draft.changes.length ? draft.evaluation : undefined
+  const listed = items(draft).length
+  const on = items(draft).filter(c => c.on).length
+  const ev = listed ? draft.evaluation : undefined
   const stale = !!ev && ev.sig !== signature(draft)
   const autoId = ev ? sel : version.parent
   const refId = choice === 'auto' ? autoId : choice
   const ref = model.versions.find(v => v.id === refId && (ev || v.id !== sel)) ?? null
   const options = model.versions.filter(v => ev || v.id !== sel)
   const against = ref ?? (on ? version : null)
-  const changed = useMemo(() => differing(model.versions, sel, against?.id ?? sel, draft.changes), [model.versions, sel, against, draft.changes])
+  const keysChanged = useMemo(() => differing(model.versions, sel, against?.id ?? sel, draft.changes), [model.versions, sel, against, draft.changes])
+  const onOps = useMemo(() => draft.ops.filter(o => o.on), [draft.ops])
+  const ops = useMemo(() => [...chainOps(model.versions, sel, against?.id ?? sel), ...onOps], [model.versions, sel, against, onOps])
+  /** With operations, the changes are counted by the backend. */
+  const asked = ops.length ? JSON.stringify({ base: sel, against: against?.id ?? sel, ops: onOps.map(plain),
+    changes: draft.changes.filter(c => c.on).map(plain), excluded: draft.changes.filter(c => !c.on).map(plain) }) : ''
+  const [diff, setDiff] = useState<{ of: string; params: Record<string, { count: number; zones: number[][] }> } | null>(null)
+  useEffect(() => {
+    if (!asked) return
+    let live = true
+    call<{ params: Record<string, { count: number; zones: number[][] }> }>(`/models/${model.name}/diff`, JSON.parse(asked))
+      .then(r => live && setDiff({ of: asked, params: r.params }), e => live && setError(e.message))
+    return () => { live = false }
+  }, [asked, model.name])
+  const changed = useMemo(() => asked ? fromDiff(diff?.of === asked ? diff.params : {}, keysChanged, ops) : counted(keysChanged), [asked, diff, keysChanged, ops])
 
   const following = useRef('')
   /** Follows an automatic iteration. The backend carries on even if the page is closed. */
@@ -202,13 +217,16 @@ function Explorer({ active, model, names, hello, picker, onModel, onCreated, onV
     setError(''); setNotice(null)
     setJob({ base, id: '', progress: 0 })
     try {
-      const r = await run<{ evaluation: string; val: Result }>(`/models/${model.name}/evaluate`,
-        { base, changes: changes.filter(c => c.on).map(({ on: _, before: __, ...c }) => c), proposal: chain.at(-1) ?? null },
+      const ops = draft.ops
+      const r = await run<{ evaluation: string; val: Result; parts?: Parts }>(`/models/${model.name}/evaluate`,
+        { base, ops: ops.filter(o => o.on).map(plain), changes: changes.filter(c => c.on).map(plain), excluded: changes.filter(c => !c.on).map(plain), proposal: chain.at(-1) ?? null },
         id => setJob({ base, id, progress: 0 }), progress => setJob(j => j && { ...j, progress }))
+      // The halves only matter for a patch from an LLM that saw one of them.
+      const parts = draft.library[chain.at(-1) ?? '']?.tools ? r?.parts : undefined
       if (r) { update(base, d => addRound(
         // If an already evaluated round was restored meanwhile, its result is not overwritten.
-        d.evaluation && signature(d) !== sig && d.evaluation.sig === signature(d) ? d : { ...d, evaluation: { id: r.evaluation, sig, val: r.val } },
-        makeRound(changes, chain, r.evaluation, r.val, family.round?.(r.val, version.evaluation.val, model) ?? {}, false))); setNotice({ text: family.evaluated(r.val) }) }
+        d.evaluation && signature(d) !== sig && d.evaluation.sig === signature(d) ? d : { ...d, evaluation: { id: r.evaluation, sig, val: r.val, parts } },
+        makeRound(changes, ops, chain, r.evaluation, r.val, { ...family.round?.(r.val, version.evaluation.val, model), parts }, false))); setNotice({ text: family.evaluated(r.val) }) }
       else setNotice({ text: t('Evaluation cancelled. The patch is kept.', 'Avaluació cancel·lada. La millora es conserva.') })
     } catch (e) { setError((e as Error).message) }
     setJob(null)
@@ -259,7 +277,12 @@ function Explorer({ active, model, names, hello, picker, onModel, onCreated, onV
     setNotice({ text: t('Patch discarded.', 'Millora descartada.'), undo: () => { update(base, () => old); setNotice(null) } })
   }
   const canSave = !!ev && !stale && on > 0 && !saving
-  const canEvaluate = draft.changes.length > 0 && on > 0 && !job && !canSave
+  const canEvaluate = listed > 0 && on > 0 && !job && !canSave
+  const addByHand = (ops: DraftOp[]) => {
+    const base = sel, old = draft
+    update(base, d => ops.reduce(addOp, d)); setError('')
+    setNotice({ text: t('Added to the patch.', 'Afegit a la millora.'), undo: () => { update(base, () => old); setNotice(null) } })
+  }
   /** Ctrl or ⌘ with Enter evaluates and with S saves. Enter does nothing inside a field, so typing is not overridden. */
   const keys = useRef<(e: globalThis.KeyboardEvent) => void>(() => {})
   keys.current = e => {
@@ -289,7 +312,7 @@ function Explorer({ active, model, names, hello, picker, onModel, onCreated, onV
         <span className="crumb" aria-hidden />
         <label className="model"><span className="sr">{t('Model', 'Model')}</span><select value={model.name} onChange={e => onModel(e.target.value)}>{names.map(n => <option key={n}>{n}</option>)}</select></label>
         <span className="crumb" aria-hidden />
-        <span className="current"><span className="sr">{t('Open version', 'Versió oberta')}: </span>{version.name}{draft.changes.length > 0 && <span className="draft">{t('draft', 'esborrany')}</span>}</span>
+        <span className="current"><span className="sr">{t('Open version', 'Versió oberta')}: </span>{version.name}{listed > 0 && <span className="draft">{t('draft', 'esborrany')}</span>}</span>
         <a className="btn" href={`/api/models/${model.name}/versions/${sel}/export?lang=${lang}`} download><Download size={16} aria-hidden /><span>{t('Export', 'Exporta')}<span className="export-name"> {version.name}</span></span></a>
         <AppVersion />
         {picker}
@@ -308,9 +331,9 @@ function Explorer({ active, model, names, hello, picker, onModel, onCreated, onV
               const score = family.score(v.evaluation.val)
               return <li key={v.id}><button aria-current={sel === v.id || undefined} onClick={() => pick(v.id)}>
                 <span className="vname">{v.name}</span>
-                <span className="vmeta">{parent ? t(`${plural(v.changes.length, 'change', 'changes')} on ${parent.name}`, `${plural(v.changes.length, 'canvi', 'canvis')} sobre ${parent.name}`) : t('Never modified', 'No es modifica mai')}</span>
+                <span className="vmeta">{parent ? t(`${plural(size(v), 'change', 'changes')} on ${parent.name}`, `${plural(size(v), 'canvi', 'canvis')} sobre ${parent.name}`) : t('Never modified', 'No es modifica mai')}</span>
                 {score && <span className="vscore">{score}{parent && family.delta(v.evaluation.val, parent.evaluation.val)}</span>}
-                {!!drafts[v.id]?.changes.length && <span className="vdraft">{t('Patch in draft', 'Millora en esborrany')}</span>}
+                {!!drafts[v.id] && items(drafts[v.id]).length > 0 && <span className="vdraft">{t('Patch in draft', 'Millora en esborrany')}</span>}
               </button></li>
             })}
           </ul>
@@ -320,11 +343,11 @@ function Explorer({ active, model, names, hello, picker, onModel, onCreated, onV
 
       <main className="centre">
         <div className="tabs" role="tablist" aria-label={t('View', 'Vista')} onKeyDown={tabKeys}>
-          {TABS.map(id => <button key={id} id={`tab-${id}`} role="tab" aria-selected={tab === id} aria-controls="panel" tabIndex={tab === id ? 0 : -1} onClick={() => setTab(id)}>{id === 'structure' ? t('Structure', 'Estructura') : id === 'matrix' ? t('Matrix', 'Matriu') : t('Proposal', 'Proposta')}{id === 'patch' && mode === 'weights' && draft.changes.length > 0 && <span className="count">{draft.changes.length}</span>}</button>)}
+          {TABS.map(id => <button key={id} id={`tab-${id}`} role="tab" aria-selected={tab === id} aria-controls="panel" tabIndex={tab === id ? 0 : -1} onClick={() => setTab(id)}>{id === 'structure' ? t('Structure', 'Estructura') : id === 'matrix' ? t('Matrix', 'Matriu') : t('Proposal', 'Proposta')}{id === 'patch' && mode === 'weights' && listed > 0 && <span className="count">{listed}</span>}</button>)}
         </div>
         <div id="panel" className="panel" role="tabpanel" aria-labelledby={`tab-${tab}`}>
-          {tab === 'structure' && <Structure model={model} version={sel} draft={draft.changes} changed={changed} against={changed.size ? against!.name : null} layer={layerId} onSelect={l => setLayerId(l.id)} onOpen={openLayer} at={at} onAt={setAt} />}
-          {tab === 'matrix' && <Matrix model={model} version={sel} layer={layer} draft={draft.changes} focusRow={row} onEdit={(c, v) => { setRow(null); setNotice(null); update(sel, d => editByHand(d, c, v)) }} />}
+          {tab === 'structure' && <Structure model={model} version={sel} draft={draft} changed={changed} against={changed.count.size ? against!.name : null} onAdd={addByHand} layer={layerId} onSelect={l => setLayerId(l.id)} onOpen={openLayer} at={at} onAt={setAt} />}
+          {tab === 'matrix' && <Matrix model={model} version={sel} layer={layer} draft={draft} onAdd={addByHand} focusRow={row} onEdit={(c, v) => { setRow(null); setNotice(null); update(sel, d => editByHand(d, c, v)) }} />}
           <div hidden={tab !== 'patch'}>
             <Patch mode={mode} names={names} arch={arch} onMode={m => { setMode(m); setError(''); setNotice(null) }}
               onRecoverArch={r => { arch.update(sel, d => recoverArch(d, r)); setError(''); setNotice({ text: r.trained ? t('Round restored.', 'Ronda recuperada.') : t('Round restored. Train it again to save it.', 'Ronda recuperada. Torna-la a entrenar per desar-la.') }) }}
@@ -332,13 +355,14 @@ function Explorer({ active, model, names, hello, picker, onModel, onCreated, onV
               model={model} base={sel} baseName={version.name} draft={draft} fresh={!!ev && !stale && on > 0} run={auto}
               onRun={r => void follow(r)} onError={setError}
               onRecover={r => { update(sel, d => recover(d, r)); setError(''); setNotice({ text: r.evaluation ? t('Round restored.', 'Ronda recuperada.') : t('Round restored. Evaluate it again to save it.', 'Ronda recuperada. Torna-la a avaluar per desar-la.') }) }}
-              onProposal={(b, p) => { update(b, d => mergeProposal(d, p)); setNotice({ text: t(`${plural(p.changes.length, 'change proposed', 'changes proposed')}. Review them and evaluate the patch.`, `${plural(p.changes.length, 'canvi proposat', 'canvis proposats')}. Revisa'ls i avalua la millora.`) }) }}
-              onToggle={(ks, v) => { setNotice(null); update(sel, d => ({ ...d, changes: d.changes.map(c => ks.includes(key(c)) ? { ...c, on: v } : c) })) }}
-              onRemove={k => { setNotice(null); update(sel, d => ({ ...d, changes: d.changes.filter(c => key(c) !== k) })) }} />
+              onProposal={(b, p) => { update(b, d => mergeProposal(d, p)); setNotice({ text: t(`${plural(size(p), 'change proposed', 'changes proposed')}. Review them and evaluate the patch.`, `${plural(size(p), 'canvi proposat', 'canvis proposats')}. Revisa'ls i avalua la millora.`) }) }}
+              onToggle={(ks, v) => { setNotice(null); update(sel, d => ({ ...d, changes: d.changes.map(c => ks.includes(key(c)) ? { ...c, on: v } : c), ops: d.ops.map((o, i) => ks.includes(`op#${i}`) ? { ...o, on: v } : o) })) }}
+              onRemove={k => { setNotice(null); update(sel, d => ({ ...d, changes: d.changes.filter(c => key(c) !== k), ops: d.ops.filter((_, i) => `op#${i}` !== k) })) }} />
             {model.trainable && model.origin && <OriginPanel name={model.name} o={model.origin} />}
-            {version.changes.length > 0 && <div className="pane history">
+            {size(version) > 0 && <div className="pane history">
               <h3>{t(`How ${version.name} was made`, `Com es va fer ${version.name}`)}</h3>
-              <p className="muted">{t(plural(version.changes.filter(c => c.author === 'llm').length, 'change by the LLM', 'changes by the LLM'), plural(version.changes.filter(c => c.author === 'llm').length, "canvi de l'LLM", "canvis de l'LLM"))} {t('and', 'i')} {t(plural(version.changes.filter(c => c.author === 'manual').length, 'change made by hand', 'changes made by hand'), plural(version.changes.filter(c => c.author === 'manual').length, 'canvi fet a mà', 'canvis fets a mà'))}.</p>
+              <p className="muted">{t(plural(by(version, 'llm'), 'change by the LLM', 'changes by the LLM'), plural(by(version, 'llm'), "canvi de l'LLM", "canvis de l'LLM"))} {t('and', 'i')} {t(plural(by(version, 'manual'), 'change made by hand', 'changes made by hand'), plural(by(version, 'manual'), 'canvi fet a mà', 'canvis fets a mà'))}.</p>
+              {!!version.ops?.length && <ul className="note">{version.ops.map((o, i) => <li key={i}>{opLabel(model, o).text} ({o.author === 'llm' ? 'LLM' : t('by hand', 'a mà')})</li>)}</ul>}
               {version.provenance?.map((p, i) => <Provenance key={i} p={p} />)}
             </div>}
           </div>
@@ -347,7 +371,7 @@ function Explorer({ active, model, names, hello, picker, onModel, onCreated, onV
           {error ? <p className="error" role="alert">{error}</p>
             : <p className="status" role="status">{notice ? <>{notice.text}{notice.undo && <button className="link" onClick={notice.undo}>{t('Undo', 'Desfés')}</button>}</>
               : design ? sketch.trained ? t('Proposal trained, not saved', 'Proposta entrenada, sense desar') : sketch.proposal ? t('Proposal not trained', 'Proposta sense entrenar') : t(`No proposal on ${version.name}`, `Sense cap proposta sobre ${version.name}`)
-              : draft.changes.length ? t(`${on} of ${plural(draft.changes.length, 'change ticked', 'changes ticked')}, on ${version.name}`, `${on} de ${plural(draft.changes.length, 'canvi marcat', 'canvis marcats')}, sobre ${version.name}`) : t(`No changes on ${version.name}`, `Sense canvis sobre ${version.name}`)}</p>}
+              : listed ? t(`${on} of ${plural(listed, 'change ticked', 'changes ticked')}, on ${version.name}`, `${on} de ${plural(listed, 'canvi marcat', 'canvis marcats')}, sobre ${version.name}`) : t(`No changes on ${version.name}`, `Sense canvis sobre ${version.name}`)}</p>}
           {design ? arch.job?.base === sel
               ? <><span className="muted">{arch.job.text}</span><progress value={arch.job.progress} aria-label={arch.job.text} /><button className="btn" disabled={!arch.job.id} onClick={() => void arch.cancel().catch(e => setError(e.message))}><X size={16} aria-hidden />{t('Cancel', 'Cancel·la')}</button></>
               : sketch.proposal && <>
@@ -360,7 +384,7 @@ function Explorer({ active, model, names, hello, picker, onModel, onCreated, onV
               </>
             : job?.base === sel
             ? <><progress value={job.progress} aria-label={t('Evaluation progress', "Progrés de l'avaluació")} /><button className="btn" onClick={() => job.id && void call(`/jobs/${job.id}/cancel`, undefined, 'POST').catch(e => setError(e.message))}><X size={16} aria-hidden />{t('Cancel', 'Cancel·la')}</button></>
-            : draft.changes.length > 0 ? <>
+            : listed > 0 ? <>
               <button className="btn quiet" onClick={discard}><Trash2 size={16} aria-hidden />{t('Discard', 'Descarta')}</button>
               {ev && !stale && on > 0
                 ? <form className="save" onSubmit={e => { e.preventDefault(); void save() }}>
@@ -375,12 +399,18 @@ function Explorer({ active, model, names, hello, picker, onModel, onCreated, onV
       {design && sketch.trained && sketch.reference
         ? <Evaluation model={model} title={t('the proposal', 'la proposta')} now={{ val: sketch.trained.val }} ref_={{ name: t('the reference', 'la referència'), evaluation: { val: sketch.reference.val } }}
             options={[]} choice="auto" auto={null} onChoice={() => {}} stale={false} pending={false} />
-        : <Evaluation model={model} title={ev ? t('the patch', 'la millora') : version.name} now={ev ? { val: ev.val } : version.evaluation} ref_={ref}
+        : <Evaluation model={model} title={ev ? t('the patch', 'la millora') : version.name} now={ev ? { val: ev.val } : version.evaluation} parts={ev?.parts} ref_={ref}
         options={options} choice={choice} auto={model.versions.find(v => v.id === autoId)?.name ?? null}
-        onChoice={setChoice} stale={stale} pending={!ev && draft.changes.length > 0} />}
+        onChoice={setChoice} stale={stale} pending={!ev && listed > 0} />}
     </div>
   )
 }
+
+/** What a request carries of a change or an operation: the backend reads the previous values from the model. */
+const plain = <T extends { on?: boolean; before?: number }>({ on: _, before: __, ...c }: T) => c
+
+const size = (v: { changes: unknown[]; ops?: unknown[] }) => v.changes.length + (v.ops?.length ?? 0)
+const by = (v: Version, author: Author) => [...v.changes, ...v.ops ?? []].filter(c => c.author === author).length
 
 function Sidebar({ children }: { children: React.ReactNode }) {
   const [open, setOpen] = useState(false)

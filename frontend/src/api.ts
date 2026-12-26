@@ -6,18 +6,31 @@ export interface Change {
   author: Author; proposed: number | null; reason: string
 }
 export interface DraftChange extends Change { on: boolean }
+/** A change by blocks: `rows` and `cols` leave out the end, and a bias has no `cols`. */
+export interface Op {
+  param: string; rows: [number, number]; cols: [number, number] | null
+  op: 'set' | 'mul' | 'add'; value: number | number[]; author: Author; reason: string
+}
+export interface DraftOp extends Op { on: boolean }
 export interface Result { split: Split; total: number; correct: number; pred: number[]; grid: number[][]; loss?: number }
 export type Split = 'val' | 'test'
 export interface Proposal {
   id: string; provider: string; model: string; effort?: Effort | null; url: string; goal: string; summary: string; sent: string; created: string
   // Old proposals have nothing of what follows.
   mode?: 'weights' | 'architecture'; base?: string; model_sha256?: string; error?: string | null; results?: unknown[]
+  /** Only rounds in which the LLM could query and try have them. */
+  tools?: Budget; steps?: Step[]
   /** The literal reply. It only comes with saved versions and models. */
   reply?: string
 }
+export interface Budget { queries: number; trials: number; threshold: number }
+export interface Step { n: number; tool: string; args: string; result: string; reply: string; left: { queries: number; trials: number } }
+export type Parts = Record<'explore' | 'confirm', { correct: number; total: number }>
 export interface Version {
   id: string; name: string; parent: string | null; created: string | null; changes: Change[]
   provenance?: Proposal[]; evaluation: Record<Split, Result>
+  /** Only versions made with operations have them. */
+  ops?: Op[]
 }
 export interface Layer {
   id: string; name: string; type: string; inputs: number; outputs: number
@@ -31,6 +44,8 @@ export interface Model {
   name: string; sha256: string
   /** The family decides which fields its view adds: `points` and `bounds` are the 2D MLP's. */
   family: string; trainable: boolean; bounds?: [number, number, number, number]
+  /** Estimated size of the original weights written out. */
+  weight_tokens: number
   structure: { inputs: string[]; layers: Layer[]; tree: Block[]; flow: 'series' | 'unknown'; params: number; note: string }
   points?: Record<Split, { x: [number, number][]; y: number[] }>
   versions: Version[]; metrics: Metric[]; arch_metrics: Metric[]
@@ -42,12 +57,12 @@ export interface Metric {
 export interface Score { id: string; value: number; ok: boolean }
 export interface Provider {
   id: string; label: string; local: boolean; host: string; error: string | null
-  models: { id: string; name: string; price: Price | null; max_tokens: number | null; efforts: Effort[] }[]
+  models: { id: string; name: string; price: Price | null; max_tokens: number | null; context: number | null; efforts: Effort[] }[]
 }
 export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 export interface Price { input: number; output: number }
 export interface AutoRound {
-  n: number; error: string | null; changes: Change[]; evaluation: string | null; val: Result | null; trained: (Trained & { edits: number }) | null; scores: Score[] | null; proposal: Proposal
+  n: number; error: string | null; changes: Change[]; ops: Op[]; evaluation: string | null; val: Result | null; trained: (Trained & { edits: number }) | null; scores: Score[] | null; proposal: Proposal; parts?: Parts
 }
 /** The stop controls. `null` means no limit. */
 export interface Limits {
@@ -59,6 +74,10 @@ export interface Run {
   id: string; base: string; status: 'running' | 'done'; reason: string | null; message: string; warning: string; criteria: (Metric & Score & { target: number })[]
   limits: Limits; model: string; provider: string; chain: string[]
   total: number; best: number | null; tokens: Price; cost: number | null; elapsed: number; rounds: AutoRound[]
+  /** Weights the user discarded before starting. */
+  excluded?: Change[]
+  /** The budget of each round, and what the LLM has asked for in the one in progress. */
+  tools?: Budget | null; steps?: Step[]
 }
 export interface Preview { id: string; local: boolean; url: string; request: unknown }
 export interface Slice { shape: [number, number]; row: number; col: number; window: number; max: number; values: number[][] }
@@ -80,7 +99,7 @@ export interface Origin extends Measured {
   reference: Measured; verdict: Verdict; proposals: Proposal[]; created: string
 }
 
-interface Job<T> { id: string; status: 'running' | 'done' | 'failed' | 'cancelled'; progress: number; result: T; error: string | null }
+interface Job<T> { id: string; status: 'running' | 'done' | 'failed' | 'cancelled'; progress: number; result: T; error: string | null; data?: unknown }
 
 export async function call<T>(path: string, body?: unknown, method = body === undefined ? 'GET' : 'POST'): Promise<T> {
   let r: Response
@@ -100,13 +119,14 @@ export async function call<T>(path: string, body?: unknown, method = body === un
 }
 
 /** Starts a job and waits for it. Returns null if it is cancelled. */
-export async function run<T>(path: string, body: unknown, onStart: (id: string) => void, onProgress?: (p: number) => void): Promise<T | null> {
+export async function run<T>(path: string, body: unknown, onStart: (id: string) => void, onProgress?: (p: number) => void, onData?: (d: unknown) => void): Promise<T | null> {
   let job = await call<Job<T>>(path, body, 'POST')
   onStart(job.id)
   while (job.status === 'running') {
     await new Promise(r => setTimeout(r, 150))
     job = await call<Job<T>>(`/jobs/${job.id}`)
     onProgress?.(job.progress)
+    if (job.data) onData?.(job.data)
   }
   if (job.status === 'failed') throw new Error(job.error ?? t('The job failed.', 'La feina ha fallat.'))
   return job.status === 'done' ? job.result : null

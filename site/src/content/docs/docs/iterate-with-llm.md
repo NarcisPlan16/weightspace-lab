@@ -9,9 +9,20 @@ title: "Iterate with an LLM"
 
 In automatic mode you confirm the first request and the limits. The others can be inspected.
 
+## Query and try
+
+With **Can query and try**, the LLM does not have to propose blindly. During a round it can read pieces of the weights and their figures, find the most influential neurons, look at activations and try changes before proposing. You set the most queries (20) and trials (5) of each round. The box is ticked by default when the weights of the model take more than 50,000 tokens.
+
+- **Two halves.** The LLM only sees one half of the validation points, also in the history. The other half, confirmation, decides the criteria and the best round. The interface shows both figures. With 100 points in each half, the margin of error is still considerable: a difference of a few points may be chance.
+- **Large networks.** If the weights take more tokens than the threshold under **Reply options**, they are not all sent: the LLM gets the structure, figures for each matrix and the 20 most influential neurons, and asks for what it needs.
+- **What you authorise.** You see the first request and the budget, and that authorises the whole round: the answers to its queries are sent without asking again. They appear as they happen, **Stop** ends the iteration keeping the best confirmed round, and every step is saved with the proposal.
+- **Cost.** Each step is one more request that carries the conversation so far. With Claude, prompt caching makes the repeated part cheaper, and the estimate counts it at its price.
+
+The test set is still measured only on saving, and never leaves your computer.
+
 ## No repeats
 
-The history the LLM receives says which changes were tried in each round. A proposal is invalid, and is not evaluated, if it changes no weight or if its set of changes was already tried. The comparison uses 4 decimals, which is what the LLM sees, and counts the changes made by hand.
+The history the LLM receives says which changes were tried in each round. A proposal is invalid, and is not evaluated, if it changes no weight or if the weights it gives were already tried, even if written another way. The comparison uses 4 decimals and counts the changes made by hand.
 
 In automatic mode, a repeated proposal counts as invalid. With the default values, two in a row stop the iteration.
 
@@ -39,11 +50,12 @@ At least rounds, time or cost must be set. If you tolerate more than one API err
 
 ## Request size
 
-Tokens and maximum changes are under **Reply options**.
+Tokens, maximum changes and the model's context are under **Reply options**.
 
 - Max tokens per reply: with Claude, 64,000 by default, or the model's maximum if lower. Reasoning uses them too.
-- Max changes per proposal: 64 by default.
-- Models with more than 4,000 parameters cannot yet be sent for weight editing.
+- Max changes per proposal: 64 statements by default, up to 256. One statement can change a whole matrix.
+- The weights are sent as whole numbers with one scale per matrix, with an error below 0.5 % of the largest value in each.
+- A request is rejected if its estimate, on the high side, does not fit the model's context. Claude's API reports it; for other providers you enter it, 200,000 tokens by default. Large networks cost a lot: a model with 132,609 weights is a few hundred thousand tokens per request.
 - With a high effort, raise the wait per reply too.
 
 ## Cost

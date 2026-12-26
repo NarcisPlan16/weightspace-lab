@@ -8,7 +8,7 @@ from test_rounds import M
 
 from weightspace.llm import DEFAULTS, LLM
 
-REPLY = {"summary": "s", "changes": [{"param": "capa1.weight", "index": [0, 1], "value": 1.5, "reason": "r"}]}
+REPLY = {"summary": "s", "edits": [{"statement": "capa1.weight[0, 1] = 1.5", "reason": "r"}]}
 
 
 def preview(c, provider, **kw):

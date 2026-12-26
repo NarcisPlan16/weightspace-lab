@@ -1,9 +1,10 @@
 import { ArrowRight, ChevronDown, ChevronLeft, ChevronRight, Pencil } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { type Block, type DraftChange, type Layer, type Model } from './api'
+import { type Block, type DraftOp, type Layer, type Model } from './api'
+import ByHand, { layerTargets } from './ByHand'
 import Heatmap from './Heatmap'
 import { grouped, t } from './i18n'
-import { plural } from './model'
+import { plural, type Changed, type Draft } from './model'
 import Network, { range, WeightLegend, whole } from './Network'
 
 const DIRECT = 64  // A matrix up to this size is drawn neuron by neuron.
@@ -37,12 +38,9 @@ export function everyNeuron({ structure: { inputs, layers } }: Model) {
 export const placeOf = (m: Model, layer: string): At => ({ open: trail(m.structure.tree, layer).at(-2)?.id ?? null, sel: layer, zone: null })
 
 /** How many changed weights a block holds. */
-function changedUnder(n: Block, m: Model, changed: Map<string, string>) {
+function changedUnder(n: Block, m: Model, changed: Changed) {
   const ids = new Set(inside(n))
-  const params = new Set(m.structure.layers.filter(l => ids.has(l.id)).flatMap(l => [l.weight, l.bias]))
-  let count = 0
-  for (const p of changed.values()) if (params.has(p)) count++
-  return count
+  return m.structure.layers.filter(l => ids.has(l.id)).reduce((sum, l) => sum + (changed.count.get(l.weight) ?? 0) + (changed.count.get(l.bias) ?? 0), 0)
 }
 
 const changes = (n: number) => t(plural(n, 'weight changed', 'weights changed'), plural(n, 'pes canviat', 'pesos canviats'))
@@ -62,8 +60,9 @@ function pieces(n: number) {
 }
 
 interface Props {
-  model: Model; version: string; draft: DraftChange[]; changed: Map<string, string>; layer: string
+  model: Model; version: string; draft: Draft; changed: Changed; layer: string
   at: At; onAt: (a: At) => void; onSelect: (l: Layer) => void; onOpen: (l: Layer, row?: number) => void
+  onAdd: (ops: DraftOp[]) => void
 }
 
 export default function Blocks(p: Props) {
@@ -191,6 +190,8 @@ export default function Blocks(p: Props) {
       </>}
 
       {layer && zone && <>
+        <ByHand key={`${layer.id} ${zone.param} ${zone.i} ${zone.j}`} name={zone.param === layer.bias ? `${t('Biases', 'Biaixos')}, ${range('row', rows[zone.i], rows[zone.i + 1]).toLowerCase()}` : here}
+          targets={[{ param: zone.param, rows: [rows[zone.i], rows[zone.i + 1]], cols: zone.param === layer.bias ? null : [cols[zone.j], cols[zone.j + 1]] }]} onAdd={p.onAdd} />
         <div className="window">
           <span role="status">{here} {t(`of ${grouped(layer.outputs)} × ${grouped(layer.inputs)}`, `de ${grouped(layer.outputs)} × ${grouped(layer.inputs)}`)}</span>
           {step(t('Previous rows', 'Files anteriors'), -1, 0, !zone.i, <ChevronLeft size={16} className="up" />)}
@@ -209,9 +210,10 @@ export default function Blocks(p: Props) {
 }
 
 /** The data of a block. */
-function Facts({ node, model, changed, onOpen }: Props & { node: Block }) {
+function Facts({ node, model, changed, onOpen, onAdd }: Props & { node: Block }) {
   const l = node.kind === 'layer' ? model.structure.layers.find(x => x.id === node.layer)! : null
   const count = changedUnder(node, model, changed)
+  const under = new Set(inside(node))
   const rows: [string, React.ReactNode][] = [
     [t('Identifier', 'Identificador'), <code>{node.id}</code>],
     ...(l ? [[t('Type', 'Tipus'), l.type], [t('Size', 'Mida'), `${grouped(l.inputs)} → ${grouped(l.outputs)}`], [t('Activation', 'Activació'), l.activation]] as [string, string][]
@@ -224,18 +226,19 @@ function Facts({ node, model, changed, onOpen }: Props & { node: Block }) {
     <h3>{node.name} {residual(node)}</h3>
     <dl>{rows.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
     {l && <button className="link" onClick={() => onOpen(l)}>{t('Open the matrix', 'Obre la matriu')}<span className="sr"> {t('of', 'de')} {l.name}</span></button>}
+    <ByHand key={node.id} name={node.name} targets={model.structure.layers.filter(x => under.has(x.id)).flatMap(layerTargets)} neurons={l?.outputs} onAdd={onAdd} />
   </>
 }
 
 /** The layers in the sidebar: a flat list, or the folded tree when there are many. */
-export function LayerList({ model, changed, current, onPick, onMatrix }: { model: Model; changed: Map<string, string>; current: string; onPick: (l: Layer) => void; onMatrix: (l: Layer) => void }) {
+export function LayerList({ model, changed, current, onPick, onMatrix }: { model: Model; changed: Changed; current: string; onPick: (l: Layer) => void; onMatrix: (l: Layer) => void }) {
   const { layers, tree } = model.structure
   const [open, setOpen] = useState<Record<string, boolean>>({})
   // The groups that hold the current block or layer are opened. They can be closed again.
   useEffect(() => setOpen(o => ({ ...o, ...Object.fromEntries(trail(tree, current).slice(0, -1).map(n => [n.id, true])) })), [current])
   const count = (n: number) => n > 0 && <span className="count"><Pencil size={11} aria-hidden />{n}<span className="sr"> {n === 1 ? t('weight changed', 'pes canviat') : t('weights changed', 'pesos canviats')}</span></span>
   const row = (l: Layer, name: string) => <li key={l.id}>
-    <button aria-current={current === l.id || undefined} onClick={() => onPick(l)}>{name}{count([...changed.values()].filter(p => p === l.weight || p === l.bias).length)}</button>
+    <button aria-current={current === l.id || undefined} onClick={() => onPick(l)}>{name}{count((changed.count.get(l.weight) ?? 0) + (changed.count.get(l.bias) ?? 0))}</button>
     <button className="dims" title={t(`Open the matrix: weights ${l.outputs} × ${l.inputs}, biases ${l.outputs}`, `Obre la matriu: pesos ${l.outputs} × ${l.inputs}, biaixos ${l.outputs}`)} onClick={() => onMatrix(l)}>{l.outputs} × {l.inputs}<span className="sr">, {t(`open the matrix of ${l.name}`, `obre la matriu de ${l.name}`)}</span></button>
   </li>
   const branch = (n: Block): React.ReactNode => n.kind === 'layer' ? row(layers.find(l => l.id === n.layer)!, n.name) : <li key={n.id} className="group">

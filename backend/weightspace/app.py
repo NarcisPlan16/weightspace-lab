@@ -19,16 +19,20 @@ from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
 from . import __version__
-from .adapters import Trainable, train_example
+from .adapters import Inspectable, Trainable, train_example
 from .arch_rounds import ArchRun, accept, arch_brief, arch_measured
 from .architecture import CEILING, Size, check, params, signature
+from .compact import compact, estimate_tokens
+from .edits import MAX_LIST, MAX_STATEMENTS
 from .i18n import Localize, speak, tr
 from .i18n import lang as current
 from .jobs import Job, Jobs
-from .llm import LLM, MAX_CHANGES, MAX_PARAMS, architecture_task, clean, is_local, load_providers
-from .maps import summarise
-from .rounds import Run, brief, check_new, combine, measured
-from .store import ORIGINAL, Problem, Workspace, apply, check_changes, save_model
+from .llm import (CONTEXT, LLM, MAX_CHANGES, MAX_PARAMS, architecture_task, check_fits, clean, is_local, load_providers,
+                  tools_task, weights_task)
+from .maps import differences, summarise
+from .rounds import Run, admit, brief, figures, key_of, manual, measured, read_edits, tools_for
+from .session import converse
+from .store import ORIGINAL, Problem, Workspace, check_changes, check_ops, drain, resolve, save_model
 from .training import Recipe
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -46,10 +50,30 @@ class Change(BaseModel):
     reason: str = Field("", max_length=300)
 
 
-class EvaluateIn(BaseModel):
+class Op(BaseModel):
+    """A change by blocks. `edits.check_op` checks the ranges and the value against the model."""
+    param: str
+    rows: list[int]
+    cols: list[int] | None = None
+    op: Literal["set", "mul", "add"]
+    value: float | list[float] = Field(union_mode="left_to_right")
+    author: Literal["llm", "manual"]
+    reason: str = Field("", max_length=300)
+
+
+class Patch(BaseModel):
     base: str
     changes: list[Change] = Field(max_length=MAX_PARAMS)
+    ops: list[Op] = Field(default_factory=list, max_length=MAX_STATEMENTS)
+    excluded: list[Change] = Field(default_factory=list, max_length=MAX_PARAMS)  # Discarded: no operation touches them.
+
+
+class EvaluateIn(Patch):
     proposal: str | None = None
+
+
+class DiffIn(Patch):
+    against: str
 
 
 class SaveIn(BaseModel):
@@ -124,6 +148,13 @@ class ArchSaveIn(BaseModel):
     proposals: list[str] = Field(default_factory=list, max_length=200)
 
 
+class ToolsIn(BaseModel):
+    """The budget of a round in which the LLM can query and try. Above `threshold` tokens the weights are not all sent."""
+    queries: int = Field(20, ge=0, le=100)
+    trials: int = Field(5, ge=0, le=50)
+    threshold: int = Field(50_000, ge=1, le=100_000_000)
+
+
 class PreviewIn(BaseModel):
     mode: Literal["weights", "architecture"] = "weights"
     arch: ArchIn | None = None
@@ -131,7 +162,9 @@ class PreviewIn(BaseModel):
     model: str = Field(min_length=1, max_length=200)
     effort: Literal["low", "medium", "high", "xhigh", "max"] | None = None
     max_tokens: int | None = Field(None, ge=1, le=10_000_000)
-    max_changes: int = Field(MAX_CHANGES, ge=1, le=MAX_PARAMS)
+    max_changes: int = Field(MAX_CHANGES, ge=1, le=MAX_STATEMENTS)
+    context: int = Field(CONTEXT, ge=1, le=100_000_000)  # The model's, in tokens.
+    tools: ToolsIn | None = None
     base: str
     goal: str = Field("", max_length=2000)
     evaluation: str | None = None
@@ -211,6 +244,7 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
         return {"name": name, "sha256": w.sha, "family": a.family, "trainable": arch is not None, "structure": a.structure(),
                 "layers": arch.layers if arch else [], "origin": a.origin,
                 "arch_metrics": arch.arch_metrics() if arch else [], **a.view(),
+                "weight_tokens": estimate_tokens("\n".join(compact(k, t) for k, t in a.state.items())),
                 "metrics": a.metrics(), "versions": [shown(v) for v in w.versions.values()]}
 
     def shown(v: dict[str, Any]) -> dict[str, Any]:
@@ -249,25 +283,42 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
             w.export(vid, Path(tmp))
         return FileResponse(tmp, filename=f"{name}-{vid}.pt", background=BackgroundTask(os.unlink, tmp))
 
+    def patched(w: Workspace, body: Patch):
+        """The base, the validated operations, changes and discarded weights, and the resulting weights."""
+        base = w.state(body.base)
+        ops = check_ops(base, [o.model_dump() for o in body.ops])
+        changes, excluded = (check_changes(base, [c.model_dump() for c in x]) for x in (body.changes, body.excluded))
+        return base, ops, changes, excluded, resolve(base, ops, changes, excluded)
+
+    @app.post("/api/models/{name}/diff")
+    def diff(name: str, body: DiffIn):
+        w = space(name)
+        state, against = patched(w, body)[-1], w.state(body.against)
+        found = {k: differences(against[k], v) for k, v in state.items() if v.dim() in (1, 2)}
+        return {"params": {k: v for k, v in found.items() if v["count"]}}
+
     @app.post("/api/models/{name}/evaluate")
     def evaluate(name: str, body: EvaluateIn):
         w = space(name)
-        base = w.state(body.base)
-        changes = check_changes(base, [c.model_dump() for c in body.changes])
-        if not changes:
+        _, ops, changes, excluded, state = patched(w, body)
+        halves = isinstance(w.adapter, Inspectable)
+        if not changes and not ops:
             raise Problem("Select at least one change to evaluate it.", "Marca com a mínim un canvi per avaluar-lo.")
 
         def work(job: Job):
-            steps = w.adapter.evaluate(apply(base, changes), "val")
+            steps = w.adapter.evaluate(state, "val")
             while True:
                 try:
                     job.tick(next(steps))
                 except StopIteration as end:
                     result = end.value
                     break
-            add_result(body.proposal, name, measured(changes, w.adapter.brief(result)))
-            eid = evaluations.put({"model": name, "base": body.base, "changes": changes, "val": result})
-            return {"evaluation": eid, "val": result}
+            add_result(body.proposal, name, measured(changes, w.adapter.brief(result), ops))
+            eid = evaluations.put({"model": name, "base": body.base, "changes": changes, "ops": ops, "excluded": excluded,
+                                   "val": result})
+            return {"evaluation": eid, "val": result,
+                    **({"parts": figures({p: drain(w.adapter.evaluate(state, "val", part=p)) for p in ("explore", "confirm")})}
+                       if halves else {})}
 
         return jobs.start(work).view()
 
@@ -277,7 +328,8 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
         if not e or e["model"] != name:
             raise Problem("This evaluation is no longer in memory. Evaluate the patch again to save it.",
                           "Aquesta avaluació ja no és a la memòria. Torna a avaluar la millora per desar-la.", 409)
-        v = space(name).save(e["base"], e["changes"], body.name, e["val"], cited(name, body.proposals))
+        v = space(name).save(e["base"], e["changes"], body.name, e["val"], cited(name, body.proposals),
+                             e.get("ops", []), e.get("excluded", []))
         del evaluations[body.evaluation]
         return v
 
@@ -370,10 +422,6 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
         w, p = space(name), llm.get(body.provider)
         if body.mode == "architecture":
             return preview_architecture(w, p, name, body)
-        most = w.adapter.max_llm_params
-        if w.adapter.structure()["params"] > most:
-            raise Problem(f"The model has too many weights to send them all (maximum {most}).",
-                          f"El model té massa pesos per enviar-los tots (màxim {most}).", 422)
         goal = body.goal.strip()
         if not goal and not body.auto:
             raise Problem("Write what you want the LLM to try.", "Escriu què vols que intenti l'LLM.", 422)
@@ -387,8 +435,10 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
             raise Problem("This evaluation is no longer in memory. Evaluate the patch again and ask for the round.",
                           "Aquesta avaluació ja no és a la memòria. Torna a avaluar la millora i demana la ronda.", 409)
         excluded = check_changes(w.state(body.base), [c.model_dump() for c in body.excluded])
+        tools = body.tools.model_dump() if body.tools else None
         common = {"mode": body.mode, "name": name, "base": body.base, "provider": p, "model": body.model, "effort": body.effort, "goal": goal,
-                  "max_tokens": body.max_tokens, "max_changes": body.max_changes}
+                  "max_tokens": body.max_tokens, "max_changes": body.max_changes,
+                  "context": body.context, "tools": tools}
         view = {"local": is_local(p["base_url"]), "url": p["base_url"]}
         history = [e for h in body.history if (e := evaluation(h))]
         if body.auto:
@@ -403,10 +453,15 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
 
             run = Run(w, llm, spec, keep, record)
             return {**view, "id": previews.put({"run": run}), "request": run.first[1]}
-        text = brief(w, body.base, goal, start, None, excluded, history)
-        request = llm.body(p, body.model, text, body.max_tokens, body.effort, body.max_changes)
-        pre = {**common, "body": request, "text": text, "start": start, "excluded": excluded,
-               "tried": [e["changes"] for e in ([start] if start else []) + history]}
+        text = brief(w, body.base, goal, start, None, excluded, history, tools=tools)
+        task = (tools_task(body.max_changes, tools_for(w, body.base, start, excluded).available(), tools["queries"], tools["trials"])
+                if tools else weights_task(body.max_changes))
+        check_fits(task, text, body.context)
+        user = [{"role": "user", "content": text}] if tools else text
+        request = llm.body(p, body.model, user, body.max_tokens, body.effort, task=task)
+        base = w.state(body.base)
+        pre = {**common, "body": request, "task": task, "text": text, "start": start, "excluded": excluded,
+               "tried": [key_of(base, e) for e in ([start] if start else []) + history]}
         return {**view, "id": previews.put(pre), "request": request}
 
     def preview_architecture(w: Workspace, p: dict[str, Any], name: str, body: PreviewIn):
@@ -458,13 +513,14 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
                           "Ja hi ha una iteració automàtica en marxa amb aquest model. Atura-la abans.", 409)
 
     def record(spec: dict[str, Any], text: str, reply: str, summary: str = "", error: str | None = None,
-               results: list[dict[str, Any]] = ()) -> dict[str, Any]:
+               results: list[dict[str, Any]] = (), steps: list[dict[str, Any]] = ()) -> dict[str, Any]:
         """Saves what was sent, to whom, what came back and what was measured. Returns the record without the reply."""
         aim = tr(f"Automatic criteria: {spec.get('aim')}. ", f"Criteris automàtics: {spec.get('aim')}. ") if "aim" in spec else ""
         r = {"app_version": __version__, "model_name": spec["name"], "provider": spec["provider"]["label"], "model": spec["model"],
              "effort": spec["effort"], "url": spec["provider"]["base_url"], "goal": (aim + spec["goal"]).strip(), "summary": summary,
              "sent": text, "created": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "mode": spec["mode"], "base": spec["base"],
-             "model_sha256": space(spec["name"]).sha, "error": error, "results": list(results)}
+             "model_sha256": space(spec["name"]).sha, "error": error, "results": list(results),
+             **({"steps": list(steps), "tools": spec["tools"]} if spec.get("tools") else {})}
         rid = uuid.uuid4().hex
         proposals.mkdir(parents=True, exist_ok=True)
         write(proposals / f"{rid}.json", {**r, "reply": clean(reply, MAX_REPLY)})
@@ -505,25 +561,54 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
         state = space(pre["name"]).state(pre["base"])
 
         def work(job: Job):
-            reply = llm.ask(pre["provider"], pre["body"], check=lambda: job.tick(job.progress))
+            steps: list[dict[str, Any]] = []
+            try:
+                reply = converse_by_hand(job, pre, steps) if pre["tools"] else llm.ask(
+                    pre["provider"], pre["body"], check=lambda: job.tick(job.progress))
+            except BaseException as e:  # Also when cancelled: what was sent and answered is kept.
+                if steps:
+                    record(pre, pre["text"], "", "", e.message if isinstance(e, Problem) else tr("Cancelled.", "Cancel·lat."),
+                           steps=steps)
+                raise
             job.tick(0.9)
             summary = ""
             try:
                 out = reply.proposal(pre["max_changes"])
                 summary = out["summary"]
                 try:
-                    changes = check_changes(state, out["changes"])
-                    fixed = [c for c in (pre["start"] or {}).get("changes", []) if c["author"] == "manual"]
-                    check_new(combine(changes, fixed, pre["excluded"]), pre["tried"])
+                    ops, changes = read_edits(state, out["edits"])
+                    start = pre["start"] or {}
+                    admit(state, ops, changes, manual(start.get("ops", [])), manual(start.get("changes", [])),
+                          pre["excluded"], pre["tried"])
                 except Problem as e:
                     raise Problem(f"Invalid proposal. {e.en} Nothing was added to the patch.",
                                   f"Proposta no vàlida. {e.ca} No s'ha afegit res a la millora.")
             except Problem as e:
-                record(pre, pre["text"], reply.text, summary, e.message)
+                record(pre, pre["text"], reply.text, summary, e.message, steps=steps)
                 raise
-            return {**record(pre, pre["text"], reply.text, summary), "changes": changes}
+            return {**record(pre, pre["text"], reply.text, summary, steps=steps), "changes": changes, "ops": ops}
 
         return jobs.start(work).view()
+
+    def converse_by_hand(job: Job, pre: dict[str, Any], steps: list[dict[str, Any]]):
+        """The round of a request sent by hand, as a conversation."""
+        budget, most = pre["tools"], pre["tools"]["queries"] + pre["tools"]["trials"]
+        ready = [pre["body"]]
+        job.data = {"steps": [], "budget": budget}
+
+        def ask(messages: list[dict[str, str]], _: bool):
+            check_fits(pre["task"], "".join(m["content"] for m in messages), pre["context"])
+            body = ready.pop() if ready else llm.body(pre["provider"], pre["model"], messages, pre["max_tokens"],
+                                                      pre["effort"], task=pre["task"])
+            return llm.ask(pre["provider"], body, check=lambda: job.tick(job.progress))
+
+        def on_step(step: dict[str, Any]) -> None:
+            steps.append(step)
+            job.data = {"steps": list(steps), "budget": budget}
+            job.tick(0.9 * step["n"] / (most + 1))
+
+        w = space(pre["name"])
+        return converse(tools_for(w, pre["base"], pre["start"], pre["excluded"]), pre["text"], budget, ask, on_step)
 
     def propose_architecture(job: Job, pre: dict[str, Any]) -> dict[str, Any]:
         reply = llm.ask(pre["provider"], pre["body"], check=lambda: job.tick(job.progress))

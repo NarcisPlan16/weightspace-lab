@@ -15,11 +15,11 @@ import torch
 
 from . import __version__
 from .adapters import Adapter, State, load_model
+from .edits import MAX_ABS, apply_ops, check_op, covers
 from .i18n import tr
 from .problem import Problem
 
 ORIGINAL = "original"
-MAX_ABS = 100.0
 
 
 def drain(steps) -> dict[str, Any]:
@@ -59,6 +59,19 @@ def apply(state: State, changes: list[dict[str, Any]]) -> State:
     for c in changes:
         new[c["param"]][tuple(c["index"])] = c["after"]
     return new
+
+
+def check_ops(state: State, ops: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [check_op(state, op, n) for n, op in enumerate(ops, 1)]
+
+
+def resolve(base: State, ops: list[dict[str, Any]], changes: list[dict[str, Any]], excluded: list[dict[str, Any]] = ()) -> State:
+    """The weights of a patch, the same way on every path: the operations in order, then the discarded weights
+    back to their value in the base, then the changes weight by weight. The base is not modified."""
+    new = apply_ops(base, ops)
+    for c in excluded:
+        new[c["param"]][tuple(c["index"])] = base[c["param"]][tuple(c["index"])]
+    return apply(new, changes) if changes else new
 
 
 RESERVED = {"con", "prn", "aux", "nul", *(f"{k}{i}" for k in ("com", "lpt") for i in "123456789¹²³")}
@@ -116,16 +129,20 @@ class Workspace:
     def state(self, vid: str) -> State:
         chain, v = [], self.version(vid)
         while v["parent"]:
-            chain.append(v["changes"])
+            chain.append(v)
             v = self.version(v["parent"])
         state = self.adapter.state
-        for changes in reversed(chain):
-            state = apply(state, changes)
+        for v in reversed(chain):
+            state = resolve(state, v.get("ops", []), v["changes"], v.get("excluded", []))
         return state
 
     def save(self, base: str, changes: list[dict[str, Any]], name: str, val: dict[str, Any],
-             provenance: list[dict[str, Any]]) -> dict[str, Any]:
-        state = apply(self.state(base), changes)
+             provenance: list[dict[str, Any]], ops: list[dict[str, Any]] = (),
+             excluded: list[dict[str, Any]] = ()) -> dict[str, Any]:
+        state = resolve(self.state(base), ops, changes, excluded)
+        # Only a discarded weight that an operation touches is needed to rebuild the weights.
+        held = [{"param": c["param"], "index": c["index"]} for c in excluded
+                if any(covers(op, c["param"], c["index"]) for op in ops)]
         test = drain(self.adapter.evaluate(state, "test"))
         with self.lock:
             n = max((int(k[1:]) for k in self.versions if k != ORIGINAL), default=0) + 1
@@ -133,6 +150,8 @@ class Workspace:
                  "changes": changes, "created": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                  "model_sha256": self.sha, "app_version": __version__, "provenance": provenance,
                  "evaluation": {"val": val, "test": test}}
+            if ops:  # Without them the file is as it always was, and older applications read it right.
+                v.update(ops=list(ops), excluded=held, format=2)
             tmp = self.dir / f"v{n}.tmp"
             tmp.write_text(json.dumps(v, ensure_ascii=False), "utf-8")
             os.replace(tmp, self.dir / f"v{n}.json")

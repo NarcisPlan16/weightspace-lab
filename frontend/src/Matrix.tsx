@@ -1,12 +1,14 @@
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { call, type DraftChange, type Layer, type Model, type Slice } from './api'
+import { call, type DraftOp, type Layer, type Model, type Slice } from './api'
+import ByHand, { layerTargets } from './ByHand'
 import { decimal, t } from './i18n'
-import { fmt, inputName, key, parseNumber } from './model'
+import { fmt, inputName, key, parseNumber, valueAt, type Draft } from './model'
 import { range } from './Network'
 
 interface Props {
-  model: Model; version: string; layer: Layer; draft: DraftChange[]; focusRow: number | null
+  model: Model; version: string; layer: Layer; draft: Draft; focusRow: number | null
+  onAdd: (ops: DraftOp[]) => void
   onEdit: (c: { param: string; index: number[]; before: number }, after: number) => void
 }
 
@@ -20,6 +22,7 @@ export default function Matrix(p: Props) {
           <p className="muted">{layer.type}, {layer.inputs} → {layer.outputs}, {t('activation', 'activació')} {layer.activation}. {t('Double-click or press Enter to edit a weight.', 'Fes doble clic o prem Retorn per editar un pes.')}</p>
         </div>
       </div>
+      <ByHand key={layer.id} name={layer.name} targets={layerTargets(layer)} neurons={layer.outputs} onAdd={p.onAdd} />
       <div className="matrices">
         <Grid key={model.name + p.version + layer.weight} {...p} param={layer.weight} title={t('Weights', 'Pesos')} cols={j => inputName(model, layer, j)} />
         <Grid key={model.name + p.version + layer.bias} {...p} param={layer.bias} title={t('Biases', 'Biaixos')} cols={() => t('bias', 'biaix')} />
@@ -61,20 +64,24 @@ function Grid({ model, version, layer, draft, focusRow, onEdit, param, title, co
   if (error) return <p className="error" role="alert">{error}</p>
   if (!s) return <div className="skeleton grid" aria-hidden />
   const [R, C] = s.shape, nr = s.values.length, nc = s.values[0].length
-  const byKey = new Map(draft.map(c => [key(c), c]))
+  const byKey = new Map(draft.changes.map(c => [key(c), c]))
+  /** The value a cell has with the patch: its own change or what the operations make of it. */
+  const patched = (i: number, j: number) => {
+    const c = byKey.get(key({ param, index: index(i, j) }))
+    return c ? (c.on ? c.after : s.values[i][j]) : valueAt(draft.ops, param, index(i, j), s.values[i][j])
+  }
   const index = (i: number, j: number) => bias ? [s.row + i] : [s.row + i, s.col + j]
   const move = (i: number, j: number) => { refocus.current = true; setCur([Math.max(0, Math.min(nr - 1, i)), Math.max(0, Math.min(nc - 1, j))]) }
   const begin = (i: number, j: number, text?: string) => {
-    const c = byKey.get(key({ param, index: index(i, j) }))
     setCur([i, j]); setBad(false); setWhole(text === undefined)
-    setEdit(text ?? decimal(String(Number((c?.after ?? s.values[i][j]).toFixed(5)))))
+    setEdit(text ?? decimal(String(Number((byKey.get(key({ param, index: index(i, j) }))?.after ?? patched(i, j)).toFixed(5)))))
   }
   const commit = (viaKey: boolean) => {
     if (edit === null) return
     const n = parseNumber(edit)
     if (n === null) { if (viaKey) setBad(true); else { setEdit(null); setBad(false) } return }
     const [i, j] = cur, c = byKey.get(key({ param, index: index(i, j) }))
-    const shown = c?.after ?? s.values[i][j]
+    const shown = c?.after ?? patched(i, j)
     if (n !== Number(shown.toFixed(5))) onEdit({ param, index: index(i, j), before: s.values[i][j] }, n)
     setEdit(null); setBad(false); refocus.current = viaKey
   }
@@ -100,11 +107,11 @@ function Grid({ model, version, layer, draft, focusRow, onEdit, param, title, co
                 <th scope="row">{s.row + i + 1}</th>
                 {row.map((v0, j) => {
                   const c = byKey.get(key({ param, index: index(i, j) }))
-                  const v = c?.on ? c.after : v0, here = cur[0] === i && cur[1] === j, editing = here && edit !== null
+                  const v = patched(i, j), byOp = !c && v !== v0, here = cur[0] === i && cur[1] === j, editing = here && edit !== null
                   const tint = Math.round(34 * Math.abs(v0) / (s.max || 1))
                   return (
-                    <td key={j} tabIndex={here && !editing ? 0 : -1} data-state={c ? (c.on ? 'on' : 'off') : undefined}
-                      style={c?.on ? undefined : { background: `color-mix(in oklab, var(${v0 < 0 ? '--c0' : '--c1'}) ${tint}%, var(--surface))` }}
+                    <td key={j} tabIndex={here && !editing ? 0 : -1} data-state={c ? (c.on ? 'on' : 'off') : byOp ? 'on' : undefined}
+                      style={c?.on || byOp ? undefined : { background: `color-mix(in oklab, var(${v0 < 0 ? '--c0' : '--c1'}) ${tint}%, var(--surface))` }}
                       onFocus={() => { if (!editing && !here) setCur([i, j]) }} onDoubleClick={() => begin(i, j)}
                       onKeyDown={e => {
                         if (editing || e.ctrlKey || e.metaKey) return  // Ctrl+Enter evaluates, it does not edit.
@@ -123,7 +130,7 @@ function Grid({ model, version, layer, draft, focusRow, onEdit, param, title, co
                               if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); commit(true) }
                               if (e.key === 'Escape') { e.stopPropagation(); refocus.current = true; setEdit(null); setBad(false) }
                             }} />
-                        : <>{fmt(v)}{c && <small>{c.on ? <><span className="sr">{t('before', 'abans')} </span><s>{fmt(v0)}</s></> : `${t('out', 'fora')}: ${fmt(c.after)}`}</small>}</>}
+                        : <>{fmt(v)}{byOp && <small><span className="sr">{t('before', 'abans')} </span><s>{fmt(v0)}</s></small>}{c && <small>{c.on ? <><span className="sr">{t('before', 'abans')} </span><s>{fmt(v0)}</s></> : `${t('out', 'fora')}: ${fmt(c.after)}`}</small>}</>}
                     </td>
                   )
                 })}

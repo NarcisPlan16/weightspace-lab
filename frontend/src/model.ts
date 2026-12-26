@@ -1,43 +1,72 @@
-import type { AutoRound, Change, DraftChange, Layer, Metric, Model, Proposal, Result, Run, Version } from './api'
+import type { AutoRound, Change, DraftChange, DraftOp, Layer, Metric, Model, Op, Parts, Proposal, Result, Run, Version } from './api'
 import { decimal, t } from './i18n'
 
 export interface Draft {
   changes: DraftChange[]
+  /** Applied in order, before the changes. */
+  ops: DraftOp[]
   /** Proposals that led to the current patch, in order. Their content is in `library`. */
   chain: string[]
   library: Record<string, Proposal>
   rounds: Round[]
   evaluation?: Evaluated
 }
-export interface Evaluated { id: string; sig: string; val: Result }
+export interface Evaluated { id: string; sig: string; val: Result; parts?: Parts }
 /** How a round did against its starting version. Each family fills in what it can compare. */
-export interface Figures { correct?: number; total?: number; fixed?: number; broken?: number }
+export interface Figures { correct?: number; total?: number; fixed?: number; broken?: number; parts?: Parts }
 /** An evaluated patch with at least one LLM proposal behind it. */
 export interface Round extends Figures {
-  sig: string; chain: string[]; changes: DraftChange[]; auto: boolean
+  sig: string; chain: string[]; changes: DraftChange[]; ops: DraftOp[]; auto: boolean
   evaluation?: Evaluated
   /** The criteria of the automatic iteration, already written out. */
   criteria?: { text: string; ok: boolean }[]
 }
-export const EMPTY: Draft = { changes: [], chain: [], library: {}, rounds: [] }
+export const EMPTY: Draft = { changes: [], ops: [], chain: [], library: {}, rounds: [] }
 
-/** Reads the stored drafts. Those from before rounds have no `chain`. */
+/** Reads the stored drafts. Those from before rounds have no `chain`, and those from before operations no `ops`. */
 export function readDrafts(text: string | null): Record<string, Draft> {
   try {
     const all = JSON.parse(text ?? '{}') as Record<string, Partial<Draft> & { proposals?: Proposal[] }>
     return Object.fromEntries(Object.entries(all).map(([k, { proposals, ...d }]) => {
       const old = (proposals ?? []).filter(p => p.id)
-      return [k, { ...EMPTY, chain: old.map(p => p.id), library: Object.fromEntries(old.map(p => [p.id, p])), ...d }]
+      const draft: Draft = { ...EMPTY, chain: old.map(p => p.id), library: Object.fromEntries(old.map(p => [p.id, p])), ...d }
+      return [k, { ...draft, rounds: draft.rounds.map(r => ({ ...r, ops: r.ops ?? [] })) }]
     }))
   } catch { return {} }
 }
 /** Evaluations live in the backend's memory, so they are not stored. */
 export const writeDrafts = (ds: Record<string, Draft>) => JSON.stringify(Object.fromEntries(Object.entries(ds)
-  .filter(([, d]) => d.changes.length || d.rounds.length)
+  .filter(([, d]) => items(d).length || d.rounds.length)
   .map(([k, d]) => [k, { ...d, evaluation: undefined, rounds: d.rounds.map(r => ({ ...r, evaluation: undefined })) }])))
 
 export const key = (c: { param: string; index: number[] }) => `${c.param}[${c.index.join(',')}]`
-export const signature = (d: { changes: DraftChange[] }) => d.changes.filter(c => c.on).map(c => `${key(c)}=${c.after}`).sort().join(';')
+/** Everything a patch lists, each with its box. */
+export const items = (d: { changes: DraftChange[]; ops: DraftOp[] }) => [...d.ops, ...d.changes]
+export const opKey = (o: Op) => JSON.stringify([o.param, o.rows, o.cols, o.op, o.value])
+
+export function covers(o: Op, param: string, [i, j]: number[]) {
+  const inside = ([a, b]: number[], x: number) => x >= a && x < b
+  return o.param === param && inside(o.rows, i) && (o.cols === null || inside(o.cols, j))
+}
+export const opSize = (o: Op) => (o.rows[1] - o.rows[0]) * (o.cols ? o.cols[1] - o.cols[0] : 1)
+
+/** What the ticked operations make of a weight that had the value `v`. */
+export function valueAt(ops: DraftOp[], param: string, index: number[], v: number) {
+  for (const o of ops) if (o.on && covers(o, param, index)) {
+    // A list runs along the only side of the range with more than one weight.
+    const k = index[0] - o.rows[0] + (o.cols ? index[1] - o.cols[0] : 0)
+    const x = Array.isArray(o.value) ? o.value[k] : o.value
+    v = o.op === 'set' ? x : o.op === 'mul' ? v * x : v + x
+  }
+  return v
+}
+
+/** What tells one evaluated patch from another. A discarded weight counts when an operation would touch it. */
+export function signature(d: { changes: DraftChange[]; ops: DraftOp[] }) {
+  const ops = d.ops.filter(o => o.on)
+  const held = d.changes.filter(c => !c.on && ops.some(o => covers(o, c.param, c.index))).map(c => `-${key(c)}`)
+  return [...d.changes.filter(c => c.on).map(c => `${key(c)}=${c.after}`).sort(), ...ops.map(opKey), ...held.sort()].join(';')
+}
 
 export const fmt = (n: number, d = 3) => decimal(n.toFixed(d).replace('-', '−'))
 export const signed = (n: number, d = 0) => (n > 0 ? '+' : '') + fmt(n, d)
@@ -89,24 +118,77 @@ export function differing(versions: Version[], a: string, b: string, draft: Draf
   return out
 }
 
+/** The changes a view has to mark: how many in each parameter and, when they come from `/diff`, in each zone. */
+export interface Changed {
+  count: Map<string, number>
+  zones: Record<string, number[][]> | null
+  keys: Map<string, string>
+  has: (param: string, index: number[]) => boolean
+}
+
+/** Without operations, the changes are counted here, one by one. */
+export function counted(keys: Map<string, string>): Changed {
+  const count = new Map<string, number>()
+  for (const p of keys.values()) count.set(p, (count.get(p) ?? 0) + 1)
+  return { count, zones: null, keys, has: (param, index) => keys.has(key({ param, index })) }
+}
+
+/** With operations, the backend counts them (`/diff`). Which single weights to mark follows from their ranges. */
+export function fromDiff(diff: Record<string, { count: number; zones: number[][] }>, keys: Map<string, string>, ops: Op[]): Changed {
+  return {
+    count: new Map(Object.entries(diff).map(([p, d]) => [p, d.count])), keys,
+    zones: Object.fromEntries(Object.entries(diff).map(([p, d]) => [p, d.zones])),
+    has: (param, index) => param in diff && (keys.has(key({ param, index })) || ops.some(o => covers(o, param, index))),
+  }
+}
+
+/** The operations of one version's chain that the other's does not share. */
+export function chainOps(versions: Version[], a: string, b: string) {
+  const byId = new Map(versions.map(v => [v.id, v]))
+  const chain = (id: string) => { const out: Version[] = []; for (let v = byId.get(id); v?.parent; v = byId.get(v.parent)) out.push(v); return out }
+  const A = chain(a), B = chain(b)
+  return [...A.filter(v => !B.includes(v)), ...B.filter(v => !A.includes(v))].flatMap(v => v.ops ?? [])
+}
+
+/** A change by hand to a block: it goes after the rest, and the changes it covers follow it. */
+export function addOp(d: Draft, op: DraftOp): Draft {
+  const changes = d.changes.flatMap(c => {
+    if (!covers(op, c.param, c.index)) return [c]
+    // The newest decision wins: a discarded change stops mattering, and a set value needs no other.
+    if (!c.on || op.op === 'set') return []
+    const after = valueAt([op], c.param, c.index, c.after)
+    return [{ ...c, after, author: 'manual' as const, proposed: c.author === 'llm' ? c.after : c.proposed }]
+  })
+  return { ...d, changes, ops: [...d.ops, op] }
+}
+
 /** A new proposal replaces the LLM's previous one but keeps hand-made and unticked changes. */
-export function mergeProposal(d: Draft, p: Proposal & { changes: Change[] }): Draft {
-  const { changes, ...proposal } = p
+export function mergeProposal(d: Draft, p: Proposal & { changes: Change[]; ops: Op[] }): Draft {
+  const { changes, ops, ...proposal } = p
   const manual = new Map(d.changes.filter(c => c.author === 'manual').map(c => [key(c), c]))
   const off = new Set(d.changes.filter(c => !c.on).map(key))
-  const fresh = changes.filter(c => !manual.has(key(c))).map(c => ({ ...c, author: 'llm' as const, proposed: null, on: !off.has(key(c)) }))
+  const offOps = new Set(d.ops.filter(o => !o.on).map(opKey))
+  const byHand = d.ops.filter(o => o.author === 'manual')
+  const fresh = changes.filter(c => !manual.has(key(c)) && !byHand.some(o => o.on && covers(o, c.param, c.index)))
+    .map(c => ({ ...c, author: 'llm' as const, proposed: null, on: !off.has(key(c)) }))
+  const newOps = ops.map(o => ({ ...o, author: 'llm' as const, on: !offOps.has(opKey(o)) }))
   const kept = [...manual.values()].map(c => {
     const hit = changes.find(x => key(x) === key(c))
     return hit ? { ...c, proposed: hit.after, reason: hit.reason } : c
   })
-  return { ...d, changes: [...fresh, ...kept], chain: [...d.chain, proposal.id], library: { ...d.library, [proposal.id]: proposal } }
+  // A discarded weight stays listed while a new operation would touch it.
+  const proposed = new Set(changes.map(key))
+  const held = d.changes.filter(c => !c.on && c.author === 'llm' && !proposed.has(key(c)) && newOps.some(o => o.on && covers(o, c.param, c.index)))
+  return { ...d, changes: [...fresh, ...held, ...kept], ops: [...newOps, ...byHand], chain: [...d.chain, proposal.id], library: { ...d.library, [proposal.id]: proposal } }
 }
 
 export function editByHand(d: Draft, c: { param: string; index: number[]; before: number }, after: number): Draft {
   const old = d.changes.find(x => key(x) === key(c))
-  if (old ? old.after === after : c.before === after) return d
+  // What the weight would be without a change of its own.
+  const without = valueAt(d.ops, c.param, c.index, c.before)
+  if (old ? old.after === after : without === after) return d
   const rest = d.changes.filter(x => key(x) !== key(c))
-  if (after === c.before) return { ...d, changes: rest }
+  if (after === without) return { ...d, changes: rest }
   const next: DraftChange = {
     ...c, after, on: true, author: 'manual', reason: old?.reason ?? '',
     proposed: old ? (old.author === 'llm' ? old.after : old.proposed) : null,
@@ -120,9 +202,9 @@ export function addRound(d: Draft, r: Round): Draft {
   const i = d.rounds.findIndex(x => x.sig === r.sig)
   return { ...d, rounds: i < 0 ? [...d.rounds, r] : d.rounds.map((x, j) => j === i ? { ...x, evaluation: r.evaluation } : x) }
 }
-export function makeRound(changes: DraftChange[], chain: string[], id: string, val: Result, figures: Figures, auto: boolean): Round {
-  const sig = signature({ changes })
-  return { sig, chain, changes, auto, ...figures, evaluation: { id, sig, val } }
+export function makeRound(changes: DraftChange[], ops: DraftOp[], chain: string[], id: string, val: Result, figures: Figures, auto: boolean): Round {
+  const sig = signature({ changes, ops })
+  return { sig, chain, changes, ops, auto, ...figures, evaluation: { id, sig, val, parts: figures.parts } }
 }
 
 /** Takes in the new rounds of an automatic iteration without touching the patch on screen. */
@@ -132,13 +214,42 @@ export function addRun(d: Draft, run: Run, news: AutoRound[], figures: (val: Res
     chain = [...chain, r.proposal.id]
     out = { ...out, library: { ...out.library, [r.proposal.id]: r.proposal } }
     if (r.val && r.evaluation) out = addRound(out, {
-      ...makeRound(r.changes.map(c => ({ ...c, on: true })), chain, r.evaluation, r.val, figures(r.val), true),
+      // With operations, the discarded weights travel with the round: without them it would not be the same patch.
+      ...makeRound([...r.changes.map(c => ({ ...c, on: true })), ...(r.ops.length ? (run.excluded ?? []).map(c => ({ ...c, on: false })) : [])],
+        r.ops.map(o => ({ ...o, on: true })), chain, r.evaluation, r.val, { ...figures(r.val), parts: r.parts }, true),
       criteria: run.criteria.map((c, i) => ({ text: `${c.label}: ${amount(c, r.scores![i].value)}`, ok: r.scores![i].ok })),
     })
   }
   return out
 }
-export const recover = (d: Draft, r: Round): Draft => ({ ...d, changes: r.changes, chain: r.chain, evaluation: r.evaluation })
+export const recover = (d: Draft, r: Round): Draft => ({ ...d, changes: r.changes, ops: r.ops, chain: r.chain, evaluation: r.evaluation })
+
+const number = (x: number) => decimal(String(Number(x.toFixed(5))).replace('-', '−'))
+
+/** The operation written as a statement, as the LLM writes it. */
+export function statement(m: Model, o: Op) {
+  const l = layerOf(m, o.param)
+  const span = ([a, b]: number[], n: number) => a === 0 && b === n && n > 1 ? ':' : b - a === 1 ? `${a}` : `${a}:${b}`
+  const index = [span(o.rows, l.outputs), ...(o.cols ? [span(o.cols, l.inputs)] : [])].join(', ')
+  const value = Array.isArray(o.value) ? `[${o.value.join(', ')}]` : String(o.value)
+  return `${o.param}[${index}] ${{ set: '=', mul: '*=', add: '+=' }[o.op]} ${value}`
+}
+
+/** The same in words: where it applies and what it does. */
+export function opLabel(m: Model, o: Op) {
+  const l = layerOf(m, o.param)
+  const span = ([a, b]: number[]) => b - a === 1 ? `${a + 1}` : `${a + 1}–${b}`
+  const whole = o.rows[0] === 0 && o.rows[1] === l.outputs
+  let where = l.name
+  if (l.outputs > 1) where += `, ${whole ? t('all neurons', 'totes les neurones')
+    : o.rows[1] - o.rows[0] === 1 ? `${t('neuron', 'neurona')} ${span(o.rows)}` : `${t('neurons', 'neurones')} ${span(o.rows)}`}`
+  if (o.param === l.bias) where += t(', bias', ', biaix')
+  else if (o.cols && (o.cols[0] !== 0 || o.cols[1] !== l.inputs)) where += `, ${o.cols[1] - o.cols[0] === 1 ? t('input', 'entrada') : t('inputs', 'entrades')} ${span(o.cols)}`
+  const what = Array.isArray(o.value) ? `[${o.value.map(number).join(t(', ', '; '))}]` : number(o.value)
+  const action = o.op === 'set' ? `= ${what}` : o.op === 'mul' ? `× ${what}`
+    : !Array.isArray(o.value) && o.value < 0 ? `− ${number(-o.value)}` : `+ ${what}`
+  return { where, action, text: `${where}: ${action}` }
+}
 
 /** A value with the unit and decimals its metric needs. */
 export const amount = (m: Metric, v: number) => `${m.integer ? v : fmt(v, m.unit === '%' ? 1 : 4)} ${v === 1 && (m.unit === 'punts' || m.unit === 'points') ? m.unit.slice(0, -1) : m.unit}`.trim()
