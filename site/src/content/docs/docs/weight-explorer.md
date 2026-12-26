@@ -46,7 +46,7 @@ A version with operations is saved in a new format. **App versions before 0.2.0 
 
 ## Ask the LLM for a patch
 
-In **Proposal**, choose the model and the effort and write the goal. The proposal fills the same patch as hand editing. When there are changes, they appear at the top, before the form, and you can untick or remove them before evaluating. The LLM answers with statements like those above. Tokens, the maximum number of statements and, if the provider does not say it, the model's context are under **Reply options**.
+In **Proposal**, choose the model and the effort and write the goal. The proposal fills the same patch as hand editing. When there are changes, they appear at the top, before the form, and you can untick or remove them before evaluating. With the default [protocol](/weightspace-lab/docs/protocols/), the LLM answers with statements like those above; another protocol can ask for something else, such as whole matrices. Tokens, the maximum number of statements and, if the provider does not say it, the model's context are under **Reply options**.
 
 ## Evaluate and save
 

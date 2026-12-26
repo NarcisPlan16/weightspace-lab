@@ -46,7 +46,7 @@ Una versió amb operacions es desa amb un format nou. **Les aplicacions anterior
 
 ## Demanar una millora a l'LLM
 
-A **Proposta**, tria el model i l'effort i escriu l'objectiu. La proposta omple la mateixa millora que l'edició a mà. Quan hi ha canvis, surten a dalt, abans del formulari, i els pots desmarcar o treure abans d'avaluar. L'LLM respon amb sentències com les de dalt. Els tokens, el màxim de sentències i, si el proveïdor no el diu, el context del model són a **Opcions de la resposta**.
+A **Proposta**, tria el model i l'effort i escriu l'objectiu. La proposta omple la mateixa millora que l'edició a mà. Quan hi ha canvis, surten a dalt, abans del formulari, i els pots desmarcar o treure abans d'avaluar. Amb el [protocol](/weightspace-lab/ca/docs/protocols/) per defecte, l'LLM respon amb sentències com les de dalt; un altre protocol pot demanar una altra cosa, com ara matrius senceres. Els tokens, el màxim de sentències i, si el proveïdor no el diu, el context del model són a **Opcions de la resposta**.
 
 ## Avaluar i desar
 
