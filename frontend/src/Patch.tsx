@@ -8,6 +8,7 @@ import { grouped, t } from './i18n'
 import { de, fmt, items, key, label, opLabel, opSize, signature, signed, statement, type Draft, type Round } from './model'
 import { Provenance } from './Provenance'
 import RunPanel from './RunPanel'
+import { marginNote, partsText } from './Steps'
 import type { Arch } from './useArch'
 
 export type Mode = 'weights' | 'architecture'
@@ -60,7 +61,7 @@ function Rounds({ draft, onRecover }: Props) {
             <tr key={r.sig}>
               <th scope="row">{i + 1}{r.auto && <small>{t('Automatic', 'Automàtica')}</small>}{r.criteria?.map(c => <small key={c.text}>{c.text} ({c.ok ? t('met', 'es compleix') : t('not met', 'no es compleix')})</small>)}</th>
               {scored && (r.correct === undefined ? <td className="num" colSpan={3}>…</td> : <>
-                <td className="num">{r.correct}/{r.total}{r.correct === top && <small>{t('Most correct', 'Més encerts')}</small>}</td>
+                <td className="num">{r.correct}/{r.total}{r.correct === top && <small>{t('Most correct', 'Més encerts')}</small>}{r.parts && <small>{partsText(r.parts)}</small>}</td>
                 <td className="num good">{signed(r.fixed!)}</td><td className="num bad">{r.broken ? `−${r.broken}` : '0'}</td>
               </>)}
               <td className="num">{items(r).filter(c => c.on).length}</td>
@@ -69,6 +70,7 @@ function Rounds({ draft, onRecover }: Props) {
           ))}</tbody>
         </table>
       </div>
+      {rounds.some(r => r.parts) && <p className="muted small">{marginNote()}</p>}
     </section>
   )
 }

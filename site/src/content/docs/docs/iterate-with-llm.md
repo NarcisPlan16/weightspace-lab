@@ -9,6 +9,17 @@ title: "Iterate with an LLM"
 
 In automatic mode you confirm the first request and the limits. The others can be inspected.
 
+## Query and try
+
+With **Can query and try**, the LLM does not have to propose blindly. During a round it can read pieces of the weights and their figures, find the most influential neurons, look at activations and try changes before proposing. You set the most queries (20) and trials (5) of each round. The box is ticked by default when the weights of the model take more than 50,000 tokens.
+
+- **Two halves.** The LLM only sees one half of the validation points, also in the history. The other half, confirmation, decides the criteria and the best round. The interface shows both figures. With 100 points in each half, the margin of error is still considerable: a difference of a few points may be chance.
+- **Large networks.** If the weights take more tokens than the threshold under **Reply options**, they are not all sent: the LLM gets the structure, figures for each matrix and the 20 most influential neurons, and asks for what it needs.
+- **What you authorise.** You see the first request and the budget, and that authorises the whole round: the answers to its queries are sent without asking again. They appear as they happen, **Stop** ends the iteration keeping the best confirmed round, and every step is saved with the proposal.
+- **Cost.** Each step is one more request that carries the conversation so far. With Claude, prompt caching makes the repeated part cheaper, and the estimate counts it at its price.
+
+The test set is still measured only on saving, and never leaves your computer.
+
 ## No repeats
 
 The history the LLM receives says which changes were tried in each round. A proposal is invalid, and is not evaluated, if it changes no weight or if the weights it gives were already tried, even if written another way. The comparison uses 4 decimals and counts the changes made by hand.

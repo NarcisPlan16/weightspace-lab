@@ -1,6 +1,6 @@
 import { Minimize2, Plus, RefreshCw, Send, Sparkles, TriangleAlert, X } from 'lucide-react'
 import { Fragment, useEffect, useRef, useState } from 'react'
-import { call, run, type ArchProposal, type Change, type Op, type Effort, type Limits, type Model, type Preview, type Proposal, type Provider, type Run, type Trained } from './api'
+import { call, run, type ArchProposal, type Budget, type Change, type Step, type Op, type Effort, type Limits, type Model, type Preview, type Proposal, type Provider, type Run, type Trained } from './api'
 import ArchFields from './ArchFields'
 import { familyOf } from './families'
 import { decimal, grouped, lang, quoted, t } from './i18n'
@@ -8,6 +8,7 @@ import { emptyArch, HAND, parseSettings, propose, recipeKey, sigOf, type ArchDra
 import { items, plural, sign, signature } from './model'
 import type { Props } from './Patch'
 import { effortName } from './Provenance'
+import { Steps } from './Steps'
 
 /** What is needed to send an architecture request and to keep its reply. */
 type Meta = Parameters<typeof propose>[2]
@@ -18,6 +19,8 @@ const pref = (): Pref => { try { return JSON.parse(localStorage.getItem(PREF) ??
 
 
 const TOKENS = 64000
+/** Above these many tokens of weights, querying and trying is proposed. */
+const LARGE = 50000
 const CONTEXT = 200000  // Used when the provider does not say what the model's context is.
 const STATEMENTS = 256  // The most one proposal can have.
 /** The stop controls. All can be left empty, and then they stop nothing. */
@@ -45,6 +48,9 @@ export default function Ask({ model, base, draft, fresh, mode, names, arch, onMo
   const [goal, setGoal] = useState('')
   const [f, setF] = useState({ ...START, input: '', output: '', tokens: '', context: String(CONTEXT), edits: String(Math.min(64, model.structure.params)) })
   const [crit, setCrit] = useState([{ metric: model.metrics[0].id, target: '' }])
+  /** `on` is null until the user chooses: then it depends on the size of the model. */
+  const [tools, setTools] = useState({ on: null as boolean | null, queries: '20', trials: '5', threshold: String(LARGE) })
+  const [live, setLive] = useState<{ steps: Step[]; budget: Budget } | null>(null)
   const [preview, setPreview] = useState<Preview | null>(null)
   const [meta, setMeta] = useState<Meta | null>(null)
   const [busy, setBusy] = useState<'' | 'prep' | 'send'>('')
@@ -70,7 +76,7 @@ export default function Ask({ model, base, draft, fresh, mode, names, arch, onMo
   // Provider errors come from the backend, so they are asked again in the new language.
   useEffect(load, [lang])
   useEffect(() => setError(''), [lang])
-  useEffect(() => setPreview(null), [base, goal, mid, effort, auto, f, crit, sig, fresh, mode, arch.settings, sketch.trained, lang])
+  useEffect(() => setPreview(null), [base, goal, mid, effort, auto, f, crit, sig, fresh, mode, arch.settings, sketch.trained, tools, lang])
   useEffect(() => setCrit(cs => { const ok = cs.filter(c => metrics.some(m => m.id === c.metric)); return ok.length === cs.length ? cs : ok.length ? ok : [{ metric: metrics[0].id, target: '' }] }), [mode])
   const onScreen = useRef(base)
   onScreen.current = base
@@ -83,6 +89,7 @@ export default function Ask({ model, base, draft, fresh, mode, names, arch, onMo
   // A level the chosen model does not accept is not sent.
   const level = effort && efforts.includes(effort) ? effort : ''
   const on = items(draft).filter(c => c.on).length
+  const useTools = !design && (tools.on ?? model.weight_tokens > (dec(tools.threshold) ?? LARGE))
   const known = provider?.models.find(m => m.id === mid)?.context
   /** The proposal on screen answers the same request as the form, so the next round can start from it. */
   const { objective, source } = arch.settings
@@ -98,11 +105,12 @@ export default function Ask({ model, base, draft, fresh, mode, names, arch, onMo
         const r = await run<ArchProposal>(`/previews/${pre.id}/send`, undefined, setJob)
         if (r) onArchProposal(base, r, about)
       } else {
-        const r = await run<Proposal & { changes: Change[]; ops: Op[] }>(`/previews/${pre.id}/send`, undefined, setJob)
+        const r = await run<Proposal & { changes: Change[]; ops: Op[] }>(`/previews/${pre.id}/send`, undefined, setJob, undefined,
+          d => setLive(d as { steps: Step[]; budget: Budget }))
         if (r) onProposal(base, r)
       }
     } catch (e) { fail(e) }
-    setBusy(''); setJob('')
+    setBusy(''); setJob(''); setLive(null)
   }
   /** Reads the automatic form. Returns the error message if something does not add up. */
   const readAuto = () => {
@@ -168,6 +176,10 @@ export default function Ask({ model, base, draft, fresh, mode, names, arch, onMo
     if (!design && (edits === null || !Number.isInteger(edits) || edits < 1 || edits > Math.min(STATEMENTS, model.structure.params))) { setMore(m => ({ ...m, reply: true })); setError(t(`“Max changes per proposal”: enter an integer between 1 and ${Math.min(STATEMENTS, model.structure.params)}.`, `«Canvis màxims per proposta»: escriu un enter entre 1 i ${Math.min(STATEMENTS, model.structure.params)}.`)); return }
     const context = known ?? dec(f.context)
     if (!design && (context === null || !Number.isInteger(context) || context < 1)) { setMore(m => ({ ...m, reply: true })); setError(t('“Model context”: enter an integer greater than 0.', '«Context del model»: escriu un enter més gran que 0.')); return }
+    const budget = { queries: dec(tools.queries), trials: dec(tools.trials), threshold: dec(tools.threshold) }
+    const whole = (v: number | null, min: number, max: number) => v !== null && Number.isInteger(v) && v >= min && v <= max
+    if (useTools && !(whole(budget.queries, 0, 100) && whole(budget.trials, 0, 50))) { setError(t('Enter between 0 and 100 queries and between 0 and 50 trials.', 'Escriu entre 0 i 100 consultes i entre 0 i 50 proves.')); return }
+    if (useTools && !whole(budget.threshold, 1, 1e8)) { setMore(m => ({ ...m, reply: true })); setError(t('“Send all the weights up to”: enter an integer greater than 0.', '«Envia tots els pesos fins a»: escriu un enter més gran que 0.')); return }
     const spec = auto ? readAuto() : null
     if (typeof spec === 'string') {
       if (STOPS.slice(3).some(x => spec.startsWith(quoted(x.text())))) setMore(m => ({ ...m, stops: true }))
@@ -180,7 +192,7 @@ export default function Ask({ model, base, draft, fresh, mode, names, arch, onMo
       const ready = design ? await prepareArch() : null
       if (design && !ready) { setBusy(''); return }
       const pre = await call<Preview>(`/models/${model.name}/preview`, ready ? { ...common, arch: ready.arch } : {
-        ...common, max_changes: edits, context,
+        ...common, max_changes: edits, context, tools: useTools ? budget : null,
         evaluation: fresh ? draft.evaluation!.id : null,
         excluded: draft.changes.filter(c => !c.on).map(({ on: _, before: __, ...c }) => c),
         // The round on screen already goes in `evaluation`, if it does.
@@ -280,12 +292,22 @@ export default function Ask({ model, base, draft, fresh, mode, names, arch, onMo
           </select>
         </label>
       </div>
+      {!design && <div className="tools">
+        <label className="check"><input type="checkbox" checked={useTools} disabled={busy !== ''} onChange={e => { setTools({ ...tools, on: e.target.checked }); setError('') }} />{t('Can query and try', 'Pot consultar i provar')}</label>
+        {useTools && <div className="ask-row fields">
+          {([['queries', t('Max queries per round', 'Consultes màximes per ronda'), t('queries', 'consultes')], ['trials', t('Max trials per round', 'Proves màximes per ronda'), t('trials', 'proves')]] as const).map(([k, text, unit]) =>
+            <label key={k}>{text}<span className="unit"><input inputMode="numeric" value={tools[k]} onChange={e => { setTools({ ...tools, [k]: e.target.value }); setError('') }} />{unit}</span></label>)}
+          <p className="muted small">{t('Before proposing, the LLM can read weights and activations and try changes. It only sees one half of validation; the other half decides.',
+            "Abans de proposar, l'LLM pot llegir pesos i activacions i provar canvis. Només veu una meitat de la validació; l'altra meitat decideix.")}</p>
+        </div>}
+      </div>}
       <details className="settings" open={more.reply} onToggle={e => { const reply = e.currentTarget.open; setMore(m => ({ ...m, reply })) }}>
         <summary>{t('Reply options', 'Opcions de la resposta')} <span className="muted small">{f.tokens.trim() || t('unlimited', 'sense límit de')} tokens{!design && `, ${f.edits} ${t('changes', 'canvis')}`}</span></summary>
         <div className="ask-row fields">
           {field('tokens', t('Max tokens per reply', 'Tokens màxims per resposta'), 'tokens', t('No limit', 'Sense límit'))}
           {!design && field('edits', t('Max changes per proposal', 'Canvis màxims per proposta'), t('changes', 'canvis'))}
           {!design && !known && field('context', t('Model context', 'Context del model'), 'tokens')}
+          {useTools && <label>{t('Send all the weights up to', 'Envia tots els pesos fins a')}<span className="unit"><input inputMode="numeric" value={tools.threshold} onChange={e => { setTools({ ...tools, threshold: e.target.value }); setError('') }} />tokens</span></label>}
           <p className="muted small">{t('Reasoning uses tokens too. If replies come out cut off, raise them or lower the effort.', "El raonament també gasta tokens. Si les respostes surten tallades, apuja'ls o baixa l'effort.")}</p>
         </div>
       </details>
@@ -295,6 +317,7 @@ export default function Ask({ model, base, draft, fresh, mode, names, arch, onMo
         : t('The patch is not evaluated. If you want the LLM to know its effect, evaluate it first.', "La millora no està avaluada. Si vols que l'LLM en sàpiga l'efecte, avalua-la abans.")}</p>}
       {busy === 'prep' && arch.job && <p className="working training" role="status">{arch.job.text}… <progress value={arch.job.progress} aria-label={arch.job.text} /><button type="button" className="btn" disabled={!arch.job.id} onClick={() => void arch.cancel().catch(e => setError(e.message))}><X size={16} aria-hidden />{t('Cancel', 'Cancel·la')}</button></p>}
       {busy === 'send' && <p className="working" role="status">{auto ? t('Starting…', 'Engegant…') : t(`${provider?.label} is preparing a proposal…`, `${provider?.label} està preparant una proposta…`)}</p>}
+      {busy === 'send' && live && <Steps steps={live.steps} budget={live.budget} />}
       {dead && <p className="note">{dead} <button type="button" className="link" onClick={load}><RefreshCw size={14} aria-hidden />{t('Check again', 'Torna-ho a comprovar')}</button></p>}
       <p id="ask-error" className="error" aria-live="polite">{error}</p>
       <div className="actions">
@@ -307,9 +330,11 @@ export default function Ask({ model, base, draft, fresh, mode, names, arch, onMo
         <div className="preview">
           <h3>{t('This will leave your computer for', 'Això sortirà del teu ordinador cap a')} {host}</h3>
           {design ? <p>{arch.settings.objective === 'new' && !arch.settings.source ? t("The reference's result, without saying which architecture it is", "El resultat de la referència, sense dir quina arquitectura és") : t('The architecture and its results', "L'arquitectura i els seus resultats")}{t(', the validation points fixed, broken or misclassified, and your instruction. There are no weights, training points or test points.', ", els punts de validació arreglats, espatllats o mal classificats i la teva indicació. No hi ha pesos, ni punts d'entrenament, ni de prova.")}</p>
-            : <p>{familyOf(model).sent(fresh)}</p>}
-          {auto && <p className="warn"><TriangleAlert size={16} aria-hidden />{t(`You authorize every request needed up to the first limit: ${bounds}. This is the first one. The next ones will be sent without asking you and will add ${design ? 'the architectures tried, their results and the validation points they fixed or broke' : familyOf(model).later()}. If you close the page, the iteration goes on.`,
-            `Autoritzes totes les peticions que calguin fins al primer límit: ${bounds}. Aquesta és la primera. Les següents s'enviaran sense preguntar-te res i hi afegiran ${design ? 'les arquitectures provades, els seus resultats i els punts de validació que han arreglat o espatllat' : familyOf(model).later()}. Si tanques la pàgina, la iteració continua.`)}</p>}
+            : <p>{familyOf(model).sent(fresh, useTools)}</p>}
+          {useTools && <p className="warn"><TriangleAlert size={16} aria-hidden />{t(`You authorize the whole round: after this first request, up to ${tools.queries} queries and ${tools.trials} trials are answered and sent without asking you again. You can stop it at any time, and everything sent is saved.`,
+            `Autoritzes la ronda sencera: després d'aquesta primera petició, es responen i s'envien fins a ${tools.queries} consultes i ${tools.trials} proves sense tornar-te a preguntar. La pots aturar quan vulguis, i tot el que s'envia queda desat.`)}</p>}
+          {auto && <p className="warn"><TriangleAlert size={16} aria-hidden />{t(`You authorize every request needed up to the first limit: ${bounds}. This is the first one. The next ones will be sent without asking you and will add ${design ? 'the architectures tried, their results and the validation points they fixed or broke' : familyOf(model).later(useTools)}. If you close the page, the iteration goes on.`,
+            `Autoritzes totes les peticions que calguin fins al primer límit: ${bounds}. Aquesta és la primera. Les següents s'enviaran sense preguntar-te res i hi afegiran ${design ? 'les arquitectures provades, els seus resultats i els punts de validació que han arreglat o espatllat' : familyOf(model).later(useTools)}. Si tanques la pàgina, la iteració continua.`)}</p>}
           <pre tabIndex={0} aria-label={t('Full content of the request', 'Contingut complet de la petició')}>{JSON.stringify(preview.request, null, 2).replaceAll('\\n', '\n')}</pre>
           <div className="actions">
             <button type="button" className="btn primary" onClick={() => void send(preview, meta)}><Send size={16} aria-hidden />{auto ? t(`Authorize and start with ${host}`, `Autoritza i engega amb ${host}`) : t(`Send to ${host}`, `Envia a ${host}`)}</button>

@@ -1,4 +1,4 @@
-import type { AutoRound, Change, DraftChange, DraftOp, Layer, Metric, Model, Op, Proposal, Result, Run, Version } from './api'
+import type { AutoRound, Change, DraftChange, DraftOp, Layer, Metric, Model, Op, Parts, Proposal, Result, Run, Version } from './api'
 import { decimal, t } from './i18n'
 
 export interface Draft {
@@ -11,9 +11,9 @@ export interface Draft {
   rounds: Round[]
   evaluation?: Evaluated
 }
-export interface Evaluated { id: string; sig: string; val: Result }
+export interface Evaluated { id: string; sig: string; val: Result; parts?: Parts }
 /** How a round did against its starting version. Each family fills in what it can compare. */
-export interface Figures { correct?: number; total?: number; fixed?: number; broken?: number }
+export interface Figures { correct?: number; total?: number; fixed?: number; broken?: number; parts?: Parts }
 /** An evaluated patch with at least one LLM proposal behind it. */
 export interface Round extends Figures {
   sig: string; chain: string[]; changes: DraftChange[]; ops: DraftOp[]; auto: boolean
@@ -204,7 +204,7 @@ export function addRound(d: Draft, r: Round): Draft {
 }
 export function makeRound(changes: DraftChange[], ops: DraftOp[], chain: string[], id: string, val: Result, figures: Figures, auto: boolean): Round {
   const sig = signature({ changes, ops })
-  return { sig, chain, changes, ops, auto, ...figures, evaluation: { id, sig, val } }
+  return { sig, chain, changes, ops, auto, ...figures, evaluation: { id, sig, val, parts: figures.parts } }
 }
 
 /** Takes in the new rounds of an automatic iteration without touching the patch on screen. */
@@ -216,7 +216,7 @@ export function addRun(d: Draft, run: Run, news: AutoRound[], figures: (val: Res
     if (r.val && r.evaluation) out = addRound(out, {
       // With operations, the discarded weights travel with the round: without them it would not be the same patch.
       ...makeRound([...r.changes.map(c => ({ ...c, on: true })), ...(r.ops.length ? (run.excluded ?? []).map(c => ({ ...c, on: false })) : [])],
-        r.ops.map(o => ({ ...o, on: true })), chain, r.evaluation, r.val, figures(r.val), true),
+        r.ops.map(o => ({ ...o, on: true })), chain, r.evaluation, r.val, { ...figures(r.val), parts: r.parts }, true),
       criteria: run.criteria.map((c, i) => ({ text: `${c.label}: ${amount(c, r.scores![i].value)}`, ok: r.scores![i].ok })),
     })
   }

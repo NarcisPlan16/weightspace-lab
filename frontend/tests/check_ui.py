@@ -109,7 +109,7 @@ def checks(base):
             flow(page, expect, width)
             assert not errors, errors
             page.close()
-            for review in (focus_while_loading, ranges, contrast, unknown_flow, sidebar_reveals, edit_evaluate_save, blocks_by_hand):
+            for review in (focus_while_loading, ranges, contrast, unknown_flow, sidebar_reveals, edit_evaluate_save, blocks_by_hand, query_and_try):
                 page = browser.new_page(viewport={"width": width, "height": height}, locale="en-US")
                 errors = []
                 page.on("pageerror", lambda e: errors.append(str(e)))
@@ -588,6 +588,108 @@ def blocks_by_hand(page, expect):
     expect(cell).to_have_attribute("data-state", "on")
     expect(cell).to_contain_text("0.000")
     shot("by-hand-matrix")
+
+
+def query_and_try(page, expect):
+    """A round with queries and trials, and an automatic one. Every answer of the LLM API is made up here."""
+    width = page.viewport_size["width"]
+    budget = {"queries": 20, "trials": 5, "threshold": 50000}
+    steps = [{"n": 1, "tool": "stats", "args": '{"target": "capa1.weight"}', "result": "mean 0.1", "reply": "{}",
+              "left": {"queries": 19, "trials": 5}},
+             {"n": 2, "tool": "try", "args": '{"statements": ["capa3.bias[0] = 1"]}', "result": "Weights changed: 1", "reply": "{}",
+              "left": {"queries": 19, "trials": 4}}]
+    halves = {"explore": {"correct": 91, "total": 100}, "confirm": {"correct": 87, "total": 100}}
+    proposal = {"id": "a" * 32, "provider": "Claude", "model": "m", "url": "https://api.anthropic.com/v1/messages", "goal": "Try",
+                "summary": "s", "sent": "data", "created": "2026-12-26T00:00:00", "mode": "weights", "base": "original",
+                "tools": budget, "steps": steps}
+    change = {"param": "capa3.bias", "index": [0], "before": 0, "after": 1, "author": "llm", "proposed": 1, "reason": "r"}
+
+    def shot(name):
+        page.wait_for_timeout(350)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), f"{name}: the page scrolls sideways"
+        page.screenshot(path=str(SHOTS / f"{name}-{width}.png"), full_page=True)
+
+    def post(path, body):
+        return json.load(urlopen(Request(BASE + path, json.dumps(body).encode(), {"Content-Type": "application/json"})))
+
+    job = post("/api/models/mlp-2d/evaluate", {"base": "original", "changes": [{k: change[k] for k in ("param", "index", "after", "author")}]})
+    while job["status"] == "running":
+        page.wait_for_timeout(100)
+        job = json.load(urlopen(f"{BASE}/api/jobs/{job['id']}"))
+    metric = json.load(urlopen(BASE + "/api/models/mlp-2d"))["metrics"][0]
+    sent, polls = [], []
+    provider = {"id": "claude", "label": "Claude", "local": False, "host": "api.anthropic.com", "error": None,
+                "models": [{"id": "m", "name": "M", "price": None, "max_tokens": None, "context": None, "efforts": []}]}
+
+    def preview(route):
+        sent.append(route.request.post_data_json)
+        route.fulfill(json={"id": "p", "local": False, "url": proposal["url"], "request": {"messages": []}})
+
+    def poll(route):
+        polls.append(1)
+        done = len(polls) > 12
+        route.fulfill(json={"id": "j", "status": "done" if done else "running", "progress": 0.5, "error": None,
+                            "data": {"steps": steps, "budget": budget},
+                            "result": {**proposal, "changes": [change], "ops": []} if done else None})
+
+    entry = {"n": 1, "error": None, "changes": [change], "ops": [], "evaluation": job["result"]["evaluation"], "val": job["result"]["val"],
+             "trained": None, "scores": [{"id": metric["id"], "value": 87, "ok": False}], "parts": halves,
+             "proposal": {**proposal, "id": "b" * 32}}
+
+    def view(status, rounds):
+        return {"id": "r", "mode": "weights", "base": "original", "status": status, "reason": None, "message": "Round limit reached.",
+                "warning": "", "criteria": [{**metric, "value": 87, "ok": False, "target": metric["max"]}],
+                "limits": {"rounds": 1, "seconds": None, "usd": None, "stalled": None, "invalid": 2, "errors": 1, "wait": 300},
+                "model": "m", "provider": "Claude", "chain": [], "total": len(rounds), "best": 1 if rounds else None,
+                "tokens": {"input": 10, "output": 5}, "cost": None, "elapsed": 1, "rounds": rounds, "tools": budget,
+                "steps": [] if rounds else steps}
+
+    finish = []
+    page.route("**/api/llm", lambda r: r.fulfill(json=[provider]))
+    page.route("**/preview", preview)
+    page.route("**/api/previews/p/send", lambda r: r.fulfill(json={"id": "j", "status": "running", "progress": 0, "result": None, "error": None}))
+    page.route("**/api/jobs/j", poll)
+    page.route("**/api/previews/p/start", lambda r: r.fulfill(json=view("running", [])))
+    page.route("**/api/runs/r*", lambda r: r.fulfill(json=view("done", [entry]) if finish else view("running", [])))
+
+    start(page, expect, "wide")
+    page.get_by_role("tab", name="Proposal").click()
+    box = page.get_by_label("Can query and try")
+    expect(box).to_be_checked()  # A large model.
+    page.locator(".model select").select_option("mlp-2d")
+    expect(page.locator(".model select")).to_have_value("mlp-2d")
+    page.get_by_role("tab", name="Proposal").click()
+    expect(box).not_to_be_checked()
+    box.check()
+    page.get_by_label("Goal for the LLM").fill("Try")
+    page.get_by_role("button", name="Review the request").click()
+    expect(page.locator(".preview")).to_contain_text("You authorize the whole round")
+    expect(page.locator(".preview")).to_contain_text("confirmation half and the test points are not included")
+    assert sent[-1]["tools"] == budget, sent[-1]
+    shot("tools-preview")
+    page.get_by_role("button", name="Send to api.anthropic.com").click()
+    ask = page.locator(".ask")
+    expect(ask.locator(".steps li")).to_have_count(2)
+    expect(ask.locator(".steps")).to_contain_text("1 of 20 queries and 1 of 5 trials used.")
+    shot("tools-steps")
+    expect(page.locator(".changes tbody tr")).not_to_have_count(0)
+    page.locator("footer.bar").get_by_role("button", name=re.compile("^Evaluate 1 change")).click()
+    expect(page.locator(".evaluation .parts")).to_contain_text("margin of error")
+    expect(page.locator(".changes.rounds")).to_contain_text("Confirmation")
+    shot("tools-evaluated")
+
+    page.get_by_role("button", name="Automatic", exact=True).click()
+    page.locator(".criterion input").first.fill(str(metric["max"]))
+    page.get_by_role("button", name="Review and start").click()
+    expect(page.locator(".preview")).to_contain_text("queries and trials of each round")
+    page.get_by_role("button", name=re.compile("^Authorize and start")).click()
+    run = page.locator("section.run")
+    expect(run.locator(".steps li")).to_have_count(2)
+    shot("tools-run")
+    finish.append(1)
+    expect(run).to_contain_text("Round 1: Exploration 91/100 · Confirmation 87/100")
+    expect(run).to_contain_text("measured on the confirmation half")
+    shot("tools-run-done")
 
 
 def edit_evaluate_save(page, expect):

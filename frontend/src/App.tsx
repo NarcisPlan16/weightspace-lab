@@ -1,7 +1,7 @@
 import { ChevronDown, Download, Play, Save, Trash2, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { LANGUAGES, lang, setLang, t, type Lang } from './i18n'
-import { call, run, type Author, type DraftOp, type Layer, type Model, type AutoRound, type Result, type Run, type Version } from './api'
+import { call, run, type Author, type DraftOp, type Layer, type Model, type AutoRound, type Parts, type Result, type Run, type Version } from './api'
 import Evaluation from './Evaluation'
 import { familyOf } from './families'
 import Matrix from './Matrix'
@@ -218,13 +218,15 @@ function Explorer({ active, model, names, hello, picker, onModel, onCreated, onV
     setJob({ base, id: '', progress: 0 })
     try {
       const ops = draft.ops
-      const r = await run<{ evaluation: string; val: Result }>(`/models/${model.name}/evaluate`,
+      const r = await run<{ evaluation: string; val: Result; parts?: Parts }>(`/models/${model.name}/evaluate`,
         { base, ops: ops.filter(o => o.on).map(plain), changes: changes.filter(c => c.on).map(plain), excluded: changes.filter(c => !c.on).map(plain), proposal: chain.at(-1) ?? null },
         id => setJob({ base, id, progress: 0 }), progress => setJob(j => j && { ...j, progress }))
+      // The halves only matter for a patch from an LLM that saw one of them.
+      const parts = draft.library[chain.at(-1) ?? '']?.tools ? r?.parts : undefined
       if (r) { update(base, d => addRound(
         // If an already evaluated round was restored meanwhile, its result is not overwritten.
-        d.evaluation && signature(d) !== sig && d.evaluation.sig === signature(d) ? d : { ...d, evaluation: { id: r.evaluation, sig, val: r.val } },
-        makeRound(changes, ops, chain, r.evaluation, r.val, family.round?.(r.val, version.evaluation.val, model) ?? {}, false))); setNotice({ text: family.evaluated(r.val) }) }
+        d.evaluation && signature(d) !== sig && d.evaluation.sig === signature(d) ? d : { ...d, evaluation: { id: r.evaluation, sig, val: r.val, parts } },
+        makeRound(changes, ops, chain, r.evaluation, r.val, { ...family.round?.(r.val, version.evaluation.val, model), parts }, false))); setNotice({ text: family.evaluated(r.val) }) }
       else setNotice({ text: t('Evaluation cancelled. The patch is kept.', 'Avaluació cancel·lada. La millora es conserva.') })
     } catch (e) { setError((e as Error).message) }
     setJob(null)
@@ -397,7 +399,7 @@ function Explorer({ active, model, names, hello, picker, onModel, onCreated, onV
       {design && sketch.trained && sketch.reference
         ? <Evaluation model={model} title={t('the proposal', 'la proposta')} now={{ val: sketch.trained.val }} ref_={{ name: t('the reference', 'la referència'), evaluation: { val: sketch.reference.val } }}
             options={[]} choice="auto" auto={null} onChoice={() => {}} stale={false} pending={false} />
-        : <Evaluation model={model} title={ev ? t('the patch', 'la millora') : version.name} now={ev ? { val: ev.val } : version.evaluation} ref_={ref}
+        : <Evaluation model={model} title={ev ? t('the patch', 'la millora') : version.name} now={ev ? { val: ev.val } : version.evaluation} parts={ev?.parts} ref_={ref}
         options={options} choice={choice} auto={model.versions.find(v => v.id === autoId)?.name ?? null}
         onChoice={setChoice} stale={stale} pending={!ev && listed > 0} />}
     </div>

@@ -9,6 +9,17 @@ title: "Iterar amb un LLM"
 
 En automàtic confirmes la primera petició i els límits. Les altres es poden consultar.
 
+## Consultar i provar
+
+Amb **Pot consultar i provar**, l'LLM no ha de proposar a cegues. Durant una ronda pot llegir trossos dels pesos i les seves xifres, buscar les neurones més influents, mirar activacions i provar canvis abans de proposar. Tu poses les consultes (20) i les proves (5) màximes de cada ronda. La casella surt marcada quan els pesos del model ocupen més de 50.000 tokens.
+
+- **Dues meitats.** L'LLM només veu una meitat dels punts de validació, també a l'historial. L'altra, la de confirmació, decideix els criteris i la millor ronda. La interfície ensenya les dues xifres. Amb 100 punts per meitat el marge d'error encara és considerable: una diferència de pocs punts pot ser atzar.
+- **Xarxes grans.** Si els pesos ocupen més tokens que el llindar d'**Opcions de la resposta**, no s'envien tots: l'LLM rep l'estructura, les xifres de cada matriu i les 20 neurones més influents, i demana el que necessita.
+- **Què autoritzes.** Veus la primera petició i el pressupost, i això autoritza la ronda sencera: les respostes a les consultes s'envien sense tornar-te a preguntar. Surten a mesura que passen, **Atura** acaba la iteració conservant la millor ronda confirmada, i cada pas queda desat amb la proposta.
+- **Cost.** Cada pas és una petició més que porta la conversa fins llavors. Amb Claude, la memòria cau abarateix la part repetida, i l'estimació la compta al seu preu.
+
+El conjunt de prova continua mesurant-se només en desar, i no surt mai del teu ordinador.
+
 ## Sense repetir
 
 L'historial que rep l'LLM diu quins canvis s'han provat a cada ronda. Una proposta no és vàlida, i no s'avalua, si no canvia cap pes o si els pesos que en surten ja s'han provat, encara que s'escriguin d'una altra manera. Es compara amb 4 decimals i comptant els canvis fets a mà.

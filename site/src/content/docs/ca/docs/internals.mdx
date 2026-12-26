@@ -19,6 +19,8 @@ Frontend en React i TypeScript (Vite). Backend en Python amb FastAPI i PyTorch. 
 | `llm.py` | Connexió amb els LLM, instruccions i format de resposta. |
 | `rounds.py` | Rondes i iteració automàtica de pesos, i control de propostes repetides. |
 | `arch_rounds.py` | El mateix per a arquitectures. |
+| `session.py` | Una ronda com a conversa: executa el que demana l'LLM i ho descompta del pressupost fins que proposa. |
+| `tools.py` | Les consultes i les proves: llegir, xifres, neurones influents, activacions i provar. |
 | `architecture.py` | Validació i mida de les capes. |
 | `maps.py` | Resum d'una matriu gran per zones, i zones on dues matrius difereixen. |
 | `edits.py` | Les sentències que canvien blocs de pesos: llegir-les, comprovar-les i aplicar-les. |
@@ -52,6 +54,7 @@ Cada resposta de l'LLM, vàlida o no, és un JSON a `data/proposals`:
 | `app_version` | Versió de l'aplicació que l'ha demanada. |
 | `error` | Per què no és vàlida, o `null`. |
 | `results` | Cada mesura a validació: els canvis o les capes que s'han avaluat i el resultat. |
+| `tools`, `steps` | Només a les rondes amb consultes i proves: el pressupost, i cada pas amb el que s'ha demanat, la resposta i el text literal de l'LLM. |
 
 No s'hi guarda mai res de la prova. Les propostes antigues, sense aquests camps, es continuen llegint. L'API no retorna `reply` durant les rondes: només surt a les versions i als models desats.
 
@@ -69,6 +72,8 @@ El nucli (`app.py`, `store.py`, `rounds.py`) només coneix els protocols d'`adap
 | `brief(result)` | Les xifres que es desen al registre de propostes i a l'origen. L'MLP 2D desa `total`, `correct` i `loss`. |
 | `llm_task`, `llm_examples`, `llm_effect`, `llm_line` | El que llegeix l'LLM, en anglès. Els pesos els afegeix el nucli. |
 | `export(state, note, origin)` | El fitxer exportat. La família decideix si hi van les dades. |
+
+Una família amb què l'LLM pugui consultar i provar implementa `Inspectable`: `part_ids` (les dues meitats de la validació), `exploration`, `activations`, `influence` i `evaluate(state, split, part)`. El que llegeix l'LLM només pot sortir de la meitat d'exploració.
 
 Una família que també admet propostes d'arquitectura implementa `Trainable`: `layers`, `with_network`, `train`, `arch_metrics`, `arch_context`, `arch_line`, `arch_effect`, `test_of`, `verdict` i `tied`. Sense això, el model es descriu amb `trainable: false`, la interfície no ofereix arquitectures i aquestes peticions reben un 422.
 

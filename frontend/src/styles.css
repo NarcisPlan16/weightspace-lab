@@ -103,6 +103,9 @@ progress { width: 140px; height: 6px; }
 
 .ask { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; max-width: 760px; } .ask-modes { display: flex; flex-wrap: wrap; gap: 8px; } .ask > label, .ask-row label { font-weight: 550; } .ask textarea { width: 100%; resize: vertical; }
 .ask-row { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; } .ask-row label { display: grid; gap: 4px; flex: 1 1 170px; min-width: 0; font-size: 13px; } .ask-row label:first-child:not(:only-child) { flex-basis: 220px; } .ask-row select { width: 100%; font-weight: 400; font-size: 14px; }
+.tools { display: grid; gap: 8px; } .tools .check { white-space: normal; }
+.steps { display: grid; gap: 6px; min-width: 0; } .steps ol { display: grid; gap: 4px; padding-left: 22px; max-height: 320px; overflow: auto; } .steps li { min-width: 0; } .steps summary { font-weight: 400; overflow-wrap: anywhere; } .steps pre { max-height: 200px; overflow: auto; }
+.parts p:first-child { font-weight: 550; font-variant-numeric: tabular-nums; }
 .working { color: var(--ink-2); } .note .link { margin-left: 6px; }
 .preview { display: grid; gap: 10px; padding: 14px; border: 1px solid var(--line-strong); border-radius: 8px; } .actions { display: flex; flex-wrap: wrap; gap: 8px; }
 pre { max-height: 260px; overflow: auto; padding: 10px 12px; border-radius: var(--r); background: var(--bg); white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }

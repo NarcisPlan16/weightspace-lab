@@ -19,6 +19,8 @@ Frontend in React and TypeScript (Vite). Backend in Python with FastAPI and PyTo
 | `llm.py` | Connection to the LLMs, instructions and reply format. |
 | `rounds.py` | Weight rounds and automatic iteration, and the check for repeated proposals. |
 | `arch_rounds.py` | The same for architectures. |
+| `session.py` | A round as a conversation: runs what the LLM asks and charges it to the budget until it proposes. |
+| `tools.py` | The queries and trials: read, stats, top neurons, activations and try. |
 | `architecture.py` | Validation and size of the layers. |
 | `maps.py` | Summary of a large matrix by zones, and the zones where two matrices differ. |
 | `edits.py` | The statements that change blocks of weights: parsing, checking and applying them. |
@@ -52,6 +54,7 @@ Every LLM reply, valid or not, is a JSON file in `data/proposals`:
 | `app_version` | Version of the app that asked. |
 | `error` | Why it is invalid, or `null`. |
 | `results` | Every measurement on validation: the changes or layers evaluated and the result. |
+| `tools`, `steps` | Only in rounds with queries and trials: the budget, and each step with what was asked, the answer and the literal reply. |
 
 Nothing from the test set is ever stored there. Old proposals, without these fields, can still be read. The API does not return `reply` during rounds: it only appears in saved versions and models.
 
@@ -69,6 +72,8 @@ The core (`app.py`, `store.py`, `rounds.py`) only knows the protocols in `adapte
 | `brief(result)` | The figures kept in the proposal log and in the origin. The 2D MLP keeps `total`, `correct` and `loss`. |
 | `llm_task`, `llm_examples`, `llm_effect`, `llm_line` | What the LLM reads, in English. The core adds the weights. |
 | `export(state, note, origin)` | The exported file. The family decides whether the data goes in. |
+
+A family whose LLM can query and try implements `Inspectable`: `part_ids` (the two halves of validation), `exploration`, `activations`, `influence` and `evaluate(state, split, part)`. What the LLM reads must only come from the exploration half.
 
 A family that also takes architecture proposals implements `Trainable`: `layers`, `with_network`, `train`, `arch_metrics`, `arch_context`, `arch_line`, `arch_effect`, `test_of`, `verdict` and `tied`. Without it, the model is described with `trainable: false`, the interface does not offer architectures and those requests get a 422.
 
