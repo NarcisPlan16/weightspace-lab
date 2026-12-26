@@ -32,6 +32,17 @@ npm run dev
 
 Vite forwards `/api` to the backend.
 
+## Trial with a real LLM
+
+`backend/scripts/llm_trial.py` trains a 2-256-256-256-1 MLP, breaks three copies of it in known ways and asks Claude to repair them, once with every weight in the request and once with queries and trials. It spends API credit, so it asks for a cap:
+
+```powershell
+.venv\Scripts\python backend\scripts\llm_trial.py --estimate     # request sizes; nothing is sent
+.venv\Scripts\python backend\scripts\llm_trial.py --max-usd 20
+```
+
+It reads the key from `.secrets`, writes to `data/trial/` and can be run again without repeating what is done.
+
 ## Versions and releases
 
 Versions are `0.x.y`. `x` goes up with new features or changes that break the format of exported models, of `data/` or of `llm.json`; `y` with fixes. `1.0.0` waits until those formats are stable.
