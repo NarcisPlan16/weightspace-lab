@@ -6,6 +6,12 @@ export interface Change {
   author: Author; proposed: number | null; reason: string
 }
 export interface DraftChange extends Change { on: boolean }
+/** A change by blocks: `rows` and `cols` leave out the end, and a bias has no `cols`. */
+export interface Op {
+  param: string; rows: [number, number]; cols: [number, number] | null
+  op: 'set' | 'mul' | 'add'; value: number | number[]; author: Author; reason: string
+}
+export interface DraftOp extends Op { on: boolean }
 export interface Result { split: Split; total: number; correct: number; pred: number[]; grid: number[][]; loss?: number }
 export type Split = 'val' | 'test'
 export interface Proposal {
@@ -18,6 +24,8 @@ export interface Proposal {
 export interface Version {
   id: string; name: string; parent: string | null; created: string | null; changes: Change[]
   provenance?: Proposal[]; evaluation: Record<Split, Result>
+  /** Only versions made with operations have them. */
+  ops?: Op[]
 }
 export interface Layer {
   id: string; name: string; type: string; inputs: number; outputs: number
@@ -42,12 +50,12 @@ export interface Metric {
 export interface Score { id: string; value: number; ok: boolean }
 export interface Provider {
   id: string; label: string; local: boolean; host: string; error: string | null
-  models: { id: string; name: string; price: Price | null; max_tokens: number | null; efforts: Effort[] }[]
+  models: { id: string; name: string; price: Price | null; max_tokens: number | null; context: number | null; efforts: Effort[] }[]
 }
 export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 export interface Price { input: number; output: number }
 export interface AutoRound {
-  n: number; error: string | null; changes: Change[]; evaluation: string | null; val: Result | null; trained: (Trained & { edits: number }) | null; scores: Score[] | null; proposal: Proposal
+  n: number; error: string | null; changes: Change[]; ops: Op[]; evaluation: string | null; val: Result | null; trained: (Trained & { edits: number }) | null; scores: Score[] | null; proposal: Proposal
 }
 /** The stop controls. `null` means no limit. */
 export interface Limits {
@@ -59,6 +67,8 @@ export interface Run {
   id: string; base: string; status: 'running' | 'done'; reason: string | null; message: string; warning: string; criteria: (Metric & Score & { target: number })[]
   limits: Limits; model: string; provider: string; chain: string[]
   total: number; best: number | null; tokens: Price; cost: number | null; elapsed: number; rounds: AutoRound[]
+  /** Weights the user discarded before starting. */
+  excluded?: Change[]
 }
 export interface Preview { id: string; local: boolean; url: string; request: unknown }
 export interface Slice { shape: [number, number]; row: number; col: number; window: number; max: number; values: number[][] }

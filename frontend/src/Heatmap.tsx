@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
-import { call, type DraftChange } from './api'
+import { call } from './api'
 import { grouped, t } from './i18n'
-import { fmt, plural } from './model'
+import { fmt, plural, type Changed, type Draft } from './model'
 import { range } from './Network'
 
 const STRONGEST = 80  // Percent of the data colour. Up to here the dark ink keeps a 4.5:1 contrast on it.
@@ -9,7 +9,7 @@ const STRONGEST = 80  // Percent of the data colour. Up to here the dark ink kee
 interface MapData { shape: [number, number]; rows: number[]; cols: number[]; mean: number[][]; peak: number[][]; max: number }
 
 interface Props {
-  model: string; version: string; param: string; bias?: boolean; title: string; changed: Map<string, string>; draft: DraftChange[]
+  model: string; version: string; param: string; bias?: boolean; title: string; changed: Changed; draft: Draft
   /** The cell to come back to, as `data-cell`. */
   back: string | null
   onOpen: (row: number, col: number) => void
@@ -34,7 +34,9 @@ export default function Heatmap({ model, version, param, bias, title, changed, d
   const m = got.m, nr = m.rows.length - 1, nc = m.cols.length - 1
   const zone = (lim: number[], i: number) => lim.findIndex(x => x > i) - 1
   const marks = new Map<string, number>()
-  for (const [k, p] of changed) if (p === param) {
+  // With operations the zones come counted; they are the same ones as the map's.
+  if (changed.zones) changed.zones[param]?.forEach((row, i) => row.forEach((n, j) => { if (n) marks.set(`${i},${j}`, n) }))
+  else for (const [k, p] of changed.keys) if (p === param) {
     const [i, j = 0] = k.slice(p.length + 1, -1).split(',').map(Number)
     const id = `${zone(m.rows, i)},${zone(m.cols, j)}`
     marks.set(id, (marks.get(id) ?? 0) + 1)
@@ -80,7 +82,7 @@ export default function Heatmap({ model, version, param, bias, title, changed, d
         </div>
       </div>
       <p className="muted small">{t(`Strongest colour: a mean of ±${fmt(strongest)}.`, `Color més intens: una mitjana de ±${fmt(strongest)}.`)}
-        {draft.some(c => c.on && c.param === param) && ` ${t('The colours do not include the changes in draft.', "Els colors no inclouen els canvis de l'esborrany.")}`}</p>
+        {[...draft.changes, ...draft.ops].some(c => c.on && c.param === param) && ` ${t('The colours do not include the changes in draft.', "Els colors no inclouen els canvis de l'esborrany.")}`}</p>
     </section>
   )
 }

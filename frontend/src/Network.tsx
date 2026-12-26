@@ -1,7 +1,7 @@
 import { useEffect, useState, type FocusEvent } from 'react'
-import { call, type DraftChange, type Layer, type Model, type Slice } from './api'
+import { call, type Layer, type Model, type Slice } from './api'
 import { grouped, t } from './i18n'
-import { fmt, inputName, key } from './model'
+import { fmt, inputName, key, valueAt, type Changed, type Draft } from './model'
 
 /** A layer, or the piece of it between `rows` (its neurons) and `cols` (its inputs). */
 export interface Part { l: Layer; rows: [number, number]; cols: [number, number] }
@@ -33,7 +33,7 @@ export function range(side: 'row' | 'col', from: number, to: number) {
 }
 
 interface Props {
-  model: Model; version: string; draft: DraftChange[]; changed: Map<string, string>; layer: string
+  model: Model; version: string; draft: Draft; changed: Changed; layer: string
   onOpen: (l: Layer, row?: number) => void
   /** Consecutive layers. */
   parts: Part[]
@@ -62,11 +62,12 @@ export default function Network({ model, version, draft, changed, layer, onOpen,
   const W = zoom ? 420 : 1000, gap = Math.max(28, Math.min(46, 420 / Math.max(...sizes))), H = gap * Math.max(...sizes) + 20
   const x = (c: number) => (c + 0.5) * W / sizes.length
   const y = (c: number, i: number) => H / 2 + (i - (sizes[c] - 1) / 2) * gap
-  const drafted = new Map(draft.filter(c => c.on).map(c => [key(c), c.after]))
+  const drafted = new Map(draft.changes.map(c => [key(c), c]))
   const max = Math.max(...got.w.map(p => p.max), 0.001)
   const edges = parts.flatMap(({ l, rows, cols }, k) => got.w[k].values.flatMap((r, i) => r.map((v0, j) => {
-    const id = key({ param: l.weight, index: [rows[0] + i, cols[0] + j] })
-    return { id, k, i, j, v: drafted.get(id) ?? v0, mod: changed.has(id), l }
+    const index = [rows[0] + i, cols[0] + j], id = key({ param: l.weight, index }), c = drafted.get(id)
+    // A discarded weight keeps its value: no operation touches it.
+    return { id, k, i, j, v: c ? (c.on ? c.after : v0) : valueAt(draft.ops, l.weight, index, v0), mod: changed.has(l.weight, index), l }
   })))
   edges.sort((a, b) => Number(a.mod) - Number(b.mod))
   return (
@@ -86,7 +87,7 @@ export default function Network({ model, version, draft, changed, layer, onOpen,
         const name = !l && parts[0].l.id === layers[0].id ? inputs[at] ?? at + 1 : at + 1
         const text = <text x={x(c)} y={y(c, i) + 4.5} textAnchor="middle" data-long={String(name).length > 3 || undefined}>{name}</text>
         if (!l) return <g key={id} {...over} className="node in"><circle cx={x(c)} cy={y(c, i)} r="13" />{text}</g>
-        const mod = changed.has(key({ param: l.bias, index: [at] }))
+        const mod = changed.has(l.bias, [at])
         return (
           <g key={id} {...over} className="node" data-first={(c === 1 && i === 0) || undefined} data-mod={mod} data-selected={!zoom && l.id === layer} role="button" tabIndex={0}
             aria-label={t(`${l.name}, neuron ${at + 1}${mod ? ', bias changed' : ''}. Open the matrix.`, `${l.name}, neurona ${at + 1}${mod ? ', biaix canviat' : ''}. Obre la matriu.`)}

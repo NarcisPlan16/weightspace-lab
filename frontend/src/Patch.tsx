@@ -1,11 +1,11 @@
 import { X } from 'lucide-react'
 import { Fragment } from 'react'
-import type { ArchProposal, Change, DraftChange, Model, Proposal, Run } from './api'
+import type { ArchProposal, Change, DraftChange, Model, Op, Proposal, Run } from './api'
 import { emptyArch, type propose, type ArchRound } from './arch'
 import Architecture from './Architecture'
 import Ask from './Ask'
-import { t } from './i18n'
-import { de, fmt, key, label, signature, signed, type Draft, type Round } from './model'
+import { grouped, t } from './i18n'
+import { de, fmt, items, key, label, opLabel, opSize, signature, signed, statement, type Draft, type Round } from './model'
 import { Provenance } from './Provenance'
 import RunPanel from './RunPanel'
 import type { Arch } from './useArch'
@@ -18,7 +18,7 @@ export interface Props {
   fresh: boolean
   mode: Mode; names: string[]; arch: Arch; onMode: (m: Mode) => void; onRecoverArch: (r: ArchRound) => void
   onArchProposal: (base: string, p: ArchProposal, about: Parameters<typeof propose>[2]) => void
-  onProposal: (base: string, p: Proposal & { changes: Change[] }) => void
+  onProposal: (base: string, p: Proposal & { changes: Change[]; ops: Op[] }) => void
   onRun: (r: Run) => void; onError: (message: string) => void; onRecover: (r: Round) => void
   onToggle: (keys: string[], on: boolean) => void; onRemove: (k: string) => void
 }
@@ -26,7 +26,7 @@ export default function Patch(p: Props) {
   const active = p.run?.status === 'running'
   const design = p.mode === 'architecture', library = design ? (p.arch.drafts[p.base] ?? emptyArch(p.model)) : p.draft
   // When there is something to review, it goes before the form. The keys avoid remounting.
-  const filled = design ? !!(library as ReturnType<typeof emptyArch>).proposal : p.draft.changes.length > 0
+  const filled = design ? !!(library as ReturnType<typeof emptyArch>).proposal : items(p.draft).length > 0
   const ask = <div key="ask" className="ask-slot" hidden={active}><Ask {...p} /></div>
   const results = <div key="results" className="results-slot">
     {design ? <Architecture model={p.model} draft={library as ReturnType<typeof emptyArch>} version={p.model.versions.find(v => v.id === p.base)!} settings={p.arch.settings} onRecover={p.onRecoverArch} />
@@ -63,7 +63,7 @@ function Rounds({ draft, onRecover }: Props) {
                 <td className="num">{r.correct}/{r.total}{r.correct === top && <small>{t('Most correct', 'Més encerts')}</small>}</td>
                 <td className="num good">{signed(r.fixed!)}</td><td className="num bad">{r.broken ? `−${r.broken}` : '0'}</td>
               </>)}
-              <td className="num">{r.changes.filter(c => c.on).length}</td>
+              <td className="num">{items(r).filter(c => c.on).length}</td>
               <td className="num">{r.sig === sig ? <strong>{t('Current', 'Actual')}</strong> : <button className="link" aria-label={t(`Restore round ${i + 1}`, `Recupera la ronda ${i + 1}`)} onClick={() => onRecover(r)}>{t('Restore', 'Recupera')}</button>}</td>
             </tr>
           ))}</tbody>
@@ -74,29 +74,43 @@ function Rounds({ draft, onRecover }: Props) {
 }
 
 function Changes({ model, draft, onToggle, onRemove }: Props) {
-  const { changes } = draft
-  if (!changes.length) return <div className="empty"><h3>{t('The patch is still empty', 'La millora encara és buida')}</h3><p>{t('When the LLM proposes changes or you edit a weight in the matrix, you will see them here to choose which go in.', "Quan l'LLM proposi canvis o editis un pes a la matriu, els veuràs aquí per triar quins entren.")}</p></div>
-  const on = changes.filter(c => c.on).length
+  const { changes, ops } = draft
+  if (!items(draft).length) return <div className="empty"><h3>{t('The patch is still empty', 'La millora encara és buida')}</h3><p>{t('When the LLM proposes changes or you edit a weight in the matrix, you will see them here to choose which go in.', "Quan l'LLM proposi canvis o editis un pes a la matriu, els veuràs aquí per triar quins entren.")}</p></div>
+  const on = items(draft).filter(c => c.on).length, all = items(draft).length
+  // Operations are told apart by their position.
+  const opKeys = ops.map((_, i) => `op#${i}`)
   const groups = new Map<string, DraftChange[]>()
-  const grouped = changes.length > 12
-  for (const c of changes) { const g = grouped ? label(model, c).where : ''; groups.set(g, [...(groups.get(g) ?? []), c]) }
-  const box = (cs: DraftChange[], name: string) => {
+  const many = changes.length > 12
+  for (const c of changes) { const g = many ? label(model, c).where : ''; groups.set(g, [...(groups.get(g) ?? []), c]) }
+  const box = (cs: { on: boolean }[], keys: string[], name: string) => {
     const n = cs.filter(c => c.on).length
     return <input type="checkbox" aria-label={name} checked={n === cs.length} ref={e => { if (e) e.indeterminate = n > 0 && n < cs.length }}
-      onChange={() => onToggle(cs.map(key), n < cs.length)} />
+      onChange={() => onToggle(keys, n < cs.length)} />
   }
   return (
     <div className="scroll">
       <table className="changes">
         <thead><tr>
-          <th scope="col">{box(changes, t(`All changes, ${on} of ${changes.length} ticked`, `Tots els canvis, ${on} de ${changes.length} marcats`))}</th>
+          <th scope="col">{box(items(draft), [...opKeys, ...changes.map(key)], t(`All changes, ${on} of ${all} ticked`, `Tots els canvis, ${on} de ${all} marcats`))}</th>
           <th scope="col">{t('Weight', 'Pes')}</th><th scope="col" className="num">{t('Before', 'Abans')}</th><th scope="col" className="num">{t('After', 'Després')}</th><th scope="col" className="num">{t('Difference', 'Diferència')}</th>
           <th scope="col">{t('Author', 'Autor')}</th><th scope="col"><span className="sr">{t('Actions', 'Accions')}</span></th>
         </tr></thead>
         <tbody>
+          {ops.map((o, i) => {
+            const words = opLabel(model, o), n = opSize(o)
+            return (
+              <tr key={opKeys[i]} data-off={!o.on} data-op>
+                <td><input type="checkbox" checked={o.on} aria-label={t(`Include ${words.text}`, `Inclou ${words.text}`)} onChange={() => onToggle([opKeys[i]], !o.on)} /></td>
+                <td><span className="weight">{words.text}</span><code>{statement(model, o)}</code>{o.reason && <p className="reason">{o.reason}</p>}</td>
+                <td className="num" colSpan={3}>{t(`${grouped(n)} ${n === 1 ? 'weight' : 'weights'}`, `${grouped(n)} ${n === 1 ? 'pes' : 'pesos'}`)}</td>
+                <td>{o.author === 'llm' ? 'LLM' : t('By hand', 'A mà')}</td>
+                <td><button className="icon" aria-label={t(`Remove ${words.text} from the patch`, `Treu de la millora ${words.text}`)} onClick={() => onRemove(opKeys[i])}><X size={16} /></button></td>
+              </tr>
+            )
+          })}
           {[...groups].map(([g, cs]) => (
             <Fragment key={g}>
-              {g && <tr className="group"><td>{box(cs, g)}</td><th scope="rowgroup" colSpan={6}>{g}</th></tr>}
+              {g && <tr className="group"><td>{box(cs, cs.map(key), g)}</td><th scope="rowgroup" colSpan={6}>{g}</th></tr>}
               {cs.map(c => {
                 const k = key(c), n = label(model, c)
                 return (

@@ -1,25 +1,22 @@
 import { ArrowRight, Pencil } from 'lucide-react'
 import { useState } from 'react'
-import { type DraftChange, type Layer, type Model } from './api'
+import { type DraftOp, type Layer, type Model } from './api'
 import Blocks, { everyNeuron, type At } from './Blocks'
 import { grouped, t } from './i18n'
-import { de, plural } from './model'
+import { de, plural, type Changed, type Draft } from './model'
 import Network, { WeightLegend, whole } from './Network'
 
 
 interface Props {
-  model: Model; version: string; draft: DraftChange[]; changed: Map<string, string>; against: string | null
+  model: Model; version: string; draft: Draft; changed: Changed; against: string | null
+  onAdd: (ops: DraftOp[]) => void
   layer: string; onSelect: (l: Layer) => void; onOpen: (l: Layer, row?: number) => void
   at: At; onAt: (a: At) => void
 }
 
-function changedIn(l: Layer, changed: Map<string, string>) {
-  let n = 0
-  for (const p of changed.values()) if (p === l.weight || p === l.bias) n++
-  return n
-}
+const changedIn = (l: Layer, changed: Changed) => (changed.count.get(l.weight) ?? 0) + (changed.count.get(l.bias) ?? 0)
 
-export default function Structure({ model, version, draft, changed, against, layer, onSelect, onOpen, at, onAt }: Props) {
+export default function Structure({ model, version, draft, changed, against, layer, onSelect, onOpen, at, onAt, onAdd }: Props) {
   const { layers, inputs, params, note } = model.structure
   const small = everyNeuron(model)
   const [open, setOpen] = useState(true)
@@ -57,7 +54,7 @@ export default function Structure({ model, version, draft, changed, against, lay
           })}
         </div>
         {open && <Network {...{ model, version, draft, changed, layer, onOpen }} parts={layers.map(whole)} />}
-      </div> : <Blocks {...{ model, version, draft, changed, layer, at, onAt, onSelect, onOpen }} />}
+      </div> : <Blocks {...{ model, version, draft, changed, layer, at, onAt, onSelect, onOpen, onAdd }} />}
       <ul className="legend">
         {small && open && <WeightLegend />}
         {against && <li><svg width="28" height="8" aria-hidden><line x1="0" x2="28" y1="4" y2="4" className="mod" strokeWidth="4" /></svg>{t(`Changed from ${against}`, `Canviat respecte ${de(against)}`)}</li>}
