@@ -21,6 +21,7 @@ class Job:
         self.id = uuid.uuid4().hex
         self.status, self.progress = "running", 0.0
         self.result: Any = None
+        self.data: Any = None  # What a job in progress wants to show.
         self.error: str | None = None
         self._stop = threading.Event()
 
@@ -31,7 +32,7 @@ class Job:
 
     def view(self) -> dict[str, Any]:
         return {"id": self.id, "status": self.status, "progress": round(self.progress, 3),
-                "result": self.result, "error": self.error}
+                "result": self.result, "data": self.data, "error": self.error}
 
 
 class Jobs:

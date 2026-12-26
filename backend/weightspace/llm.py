@@ -40,6 +40,11 @@ PRICES = {
     "claude-haiku-5-5": (0.1, 0.5),
 }
 
+# What the Anthropic API charges for the prompt cache, as a multiple of the input price (same page as the prices).
+CACHE_WRITE = 1.25
+CACHE_READ = {"claude-fable-5-2": 0.025, "claude-opus-5-6": 0.05, "claude-opus-5-5": 0.05,
+              "claude-sonnet-5-6": 0.05, "claude-sonnet-5-5": 0.05}  # 0.1 for any other.
+
 DEFAULTS = [
     {"id": "claude", "label": "Claude (Anthropic API)", "kind": "claude",
      "base_url": "https://api.anthropic.com/v1", "key_env": "ANTHROPIC_API_KEY"},
@@ -74,6 +79,24 @@ A statement is a parameter name, a range in brackets, one of =, *=, += or -=, an
   on top of the starting weights: whatever is not in it goes back to its starting value.
 - Do not claim that the proposal works: the evaluation will measure that."""
 
+
+TOOL_SCHEMA = {
+    "type": "object", "additionalProperties": False, "required": ["action", "tool", "args", "summary", "edits"],
+    "properties": {"action": {"type": "string", "enum": ["look", "try", "propose"]}, "tool": {"type": "string"},
+                   "args": {"type": "string"}, "summary": {"type": "string"}, "edits": SCHEMA["properties"]["edits"]},
+}
+
+TOOL_REPLY = """Before proposing you can look at the network and try statements. This is a conversation: reply each time with one
+JSON {"action": "look" | "try" | "propose", "tool": text, "args": text, "summary": text, "edits": [{"statement": text, "reason": text}]}.
+- "look": "tool" is the name of a tool and "args" its arguments as a JSON object written in a string. Leave "edits" empty.
+- "try": the statements in "edits" are applied to the starting weights and measured, without keeping them.
+- "propose": your final answer. "edits" is the whole patch and "summary" explains it. It ends the conversation.
+- You only see the exploration half of validation. The other half confirms your proposal and you never see it, so do not
+  fit single points: prefer changes that should work on points you have not seen.
+- You have QUERIES queries and TRIALS trials. A query that fails also counts.
+Tools for "look":
+TOOLS
+"try" reports: DESCRIPTION"""
 
 ARCH_SCHEMA = {
     "type": "object", "additionalProperties": False, "required": ["summary", "layers"],
@@ -111,6 +134,18 @@ class Task:
 def weights_task(max_changes: int) -> Task:
     """The instructions are in English; the user's language only decides how the LLM explains itself."""
     return Task(SYSTEM.replace("MAX_CHANGES", str(max_changes)).replace("LANGUAGE", LANGUAGES[lang()]), SCHEMA, "patch")
+
+
+def tools_task(max_changes: int, tools: list[dict[str, Any]], queries: int, trials: int) -> Task:
+    """The instructions of a round in which the LLM can query and try before proposing."""
+    first, rest = SYSTEM.split("\n", 1)
+    rest = rest.split("\n", 1)[1]  # Without the line that asks for a single JSON.
+    looks = "\n".join(f"- {t['name']}: {t['description']} Arguments: {json.dumps(t['args'])}" for t in tools if t["name"] != "try")
+    trial = next((t["description"] for t in tools if t["name"] == "try"), "")
+    reply = (TOOL_REPLY.replace("QUERIES", str(queries)).replace("TRIALS", str(trials))
+             .replace("TOOLS", looks).replace("DESCRIPTION", trial))
+    system = "\n".join([first, reply, rest]).replace("MAX_CHANGES", str(max_changes)).replace("LANGUAGE", LANGUAGES[lang()])
+    return Task(system, TOOL_SCHEMA, "step")
 
 
 def architecture_task(size: Size, max_edits: int | None) -> Task:
@@ -293,19 +328,22 @@ class LLM:
             out["error"] = e.message
         return out
 
-    def body(self, p: dict[str, Any], model: str, user: str, max_tokens: int | None = None,
+    def body(self, p: dict[str, Any], model: str, user: str | list[dict[str, str]], max_tokens: int | None = None,
              effort: str | None = None, max_changes: int = MAX_CHANGES, task: Task | None = None) -> dict[str, Any]:
         """What is not chosen is not sent. Only Claude requires a token maximum."""
         task = task or weights_task(max_changes)
+        talk = not isinstance(user, str)
+        messages = list(user) if talk else [{"role": "user", "content": user}]
         if p["kind"] == "claude":
+            # In a conversation every step sends the previous ones again, so they are cached.
             return {"model": model, "max_tokens": max_tokens or MAX_TOKENS, "stream": True, "system": task.system,
-                    "messages": [{"role": "user", "content": user}],
+                    **({"cache_control": {"type": "ephemeral"}} if talk else {}), "messages": messages,
                     "output_config": {"format": {"type": "json_schema", "schema": task.schema},
                                       **({"effort": effort} if effort else {})}}
         # OpenAI renamed the field; other compatible servers use the old name.
         cap = "max_completion_tokens" if urlsplit(p["base_url"]).hostname == "api.openai.com" else "max_tokens"
         return {"model": model, **({"reasoning_effort": effort} if effort else {}), **({cap: max_tokens} if max_tokens else {}),
-                "messages": [{"role": "system", "content": task.system}, {"role": "user", "content": user}],
+                "messages": [{"role": "system", "content": task.system}, *messages],
                 "response_format": {"type": "json_schema",
                                     "json_schema": {"name": task.name, "strict": True, "schema": task.schema}}}
 
@@ -328,7 +366,14 @@ class LLM:
                 text = r["choices"][0]["message"]["content"] or ""
             except (KeyError, IndexError, TypeError):
                 text = ""
-        return Reply(text, {"input": tokens[0], "output": tokens[1]} if any(tokens) else None, error)
+        usage = {"input": tokens[0], "output": tokens[1]} if any(tokens) else None
+        if usage and p["kind"] == "claude":
+            written, read = u.get("cache_creation_input_tokens") or 0, u.get("cache_read_input_tokens") or 0
+            if written or read:
+                # Input tokens as they are billed, to estimate the cost.
+                rate = CACHE_READ.get(re.sub(r"-20\d{6}$", "", body["model"]), 0.1)
+                usage["billed"] = (u.get("input_tokens") or 0) + written * CACHE_WRITE + read * rate
+        return Reply(text, usage, error)
 
 
 def late(p: dict[str, Any]) -> Failure:

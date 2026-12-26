@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import threading
 import time
 import uuid
@@ -11,17 +12,20 @@ from typing import Any
 
 import torch
 
-from .adapters import State
-from .compact import compact
+from .adapters import Inspectable, State
+from .compact import compact, estimate_tokens
 from .edits import apply_ops, covers, parse_statement, split, statement
 from .i18n import both, speak, tr
-from .llm import LLM, MAX_TOKENS, Failure, Reply, Task, check_fits, weights_task
+from .llm import CACHE_WRITE, LLM, MAX_TOKENS, Failure, Reply, Task, check_fits, tools_task, weights_task
+from .session import converse
 from .store import Problem, Workspace, check_changes, drain, resolve
+from .tools import Tools
 
 HISTORY = 20
 LISTED = 12  # Changes and statements detailed on each history line.
 PAUSE = 5  # Seconds before retrying a failed request. Doubles with each consecutive error, up to a minute.
 MIN_TOKENS = 4000  # Below this, the reply would almost always be cut off.
+INFLUENTIAL = 20  # Neurons listed when the network is too large to send every weight.
 
 Changes = list[dict[str, Any]]
 
@@ -100,21 +104,81 @@ def measured(changes: Changes, figures: dict[str, Any], ops: Changes = ()) -> di
             **figures}
 
 
+def measure_part(w: Workspace, state: State, part: str) -> dict[str, Any]:
+    """The result on one half of validation. A family that does not split it is measured on all of it."""
+    split = "part" in inspect.signature(w.adapter.evaluate).parameters
+    return drain(w.adapter.evaluate(state, "val", **({"part": part} if split else {})))
+
+
+def parts_of(w: Workspace, state: State) -> dict[str, dict[str, Any]]:
+    return {part: measure_part(w, state, part) for part in ("explore", "confirm")}
+
+
+def with_hand(state: State, ops: Changes, fixed_ops: Changes, fixed: Changes, excluded: Changes) -> State:
+    """What a trial gives: the statements, keeping what was set by hand or discarded, as `admit` would."""
+    ops, changes = split([{**o, "author": "llm"} for o in ops])
+    changes = [{**c, "before": float(state[c["param"]][tuple(c["index"])])} for c in changes]
+    skip = {place(c) for c in [*fixed, *excluded]}
+    kept = [c for c in changes if place(c) not in skip and not any(covers(o, c["param"], c["index"]) for o in fixed_ops)]
+    return resolve(state, [*ops, *fixed_ops], [*kept, *fixed], excluded)
+
+
+def tools_for(w: Workspace, base: str, start: dict[str, Any] | None, excluded: Changes) -> Tools:
+    state = w.state(base)
+    fixed_ops, fixed = manual((start or {}).get("ops", [])), manual((start or {}).get("changes", []))
+    return Tools(w.adapter, state, lambda ops: with_hand(state, ops, fixed_ops, fixed, excluded))
+
+
+def overview(w: Workspace, state: State) -> str:
+    """The network in figures, for when its weights are too many to send."""
+    tools = Tools(w.adapter, state)
+    layers = w.adapter.structure()["layers"]
+    lines = ["The weights are too many to send them all: query what you need.", "Layers, from input to output:",
+             *(f"- {x['id']}: {x['type']} {x['inputs']} -> {x['outputs']}, {x['activation']}" for x in layers),
+             "Each parameter:", *(tools.run("stats", {"target": name}) for name in state)]
+    if isinstance(w.adapter, Inspectable):
+        found = []
+        for x in layers[:-1]:
+            try:
+                values = w.adapter.influence(state, x["id"])
+            except Problem:
+                continue
+            found += [(abs(v), x["id"], i, v) for i, v in enumerate(values.tolist())]
+        top = sorted(found, reverse=True)[:INFLUENTIAL]
+        lines.append("Most influential neurons on the misclassified exploration points (first-order estimate):")
+        lines += [f"- {layer} neuron {i}: {num(v)}" for _, layer, i, v in top]
+    return "\n".join(lines)
+
+
 def brief(w: Workspace, base: str, goal: str, best: dict[str, Any] | None = None, last: dict[str, Any] | None = None,
           excluded: Changes = (), history: list[dict[str, Any]] = (), error: Problem | None = None,
-          judge: Callable[[dict[str, Any]], str] | None = None) -> str:
-    """The text the LLM gets, in English. `best` and `last` are evaluations: {"changes", "val"} and, if any, "ops". `judge` states the criteria."""
+          judge: Callable[[dict[str, Any]], str] | None = None, tools: dict[str, int] | None = None) -> str:
+    """The text the LLM gets, in English. `best` and `last` are evaluations: {"changes", "val"} and, if any, "ops".
+    `judge` states the criteria. With `tools`, the LLM only gets exploration results, and the weights only if they are
+    at most `tools["threshold"]` tokens."""
     with speak("en"):
-        return _brief(w, base, goal, best, last, excluded, history, error, judge)
+        return _brief(w, base, goal, best, last, excluded, history, error, judge, tools)
 
 
-def _brief(w, base, goal, best, last, excluded, history, error, judge) -> str:
-    ref = w.version(base)["evaluation"]["val"]
+def _brief(w, base, goal, best, last, excluded, history, error, judge, tools) -> str:
     state = w.state(base)
-    parts = [w.adapter.llm_task(),
-             "\n".join(["Current weights, as integers with one scale per matrix (value = integer × scale):",
-                        *(compact(name, t) for name, t in state.items())]),
-             w.adapter.llm_examples(ref)]
+    if tools:
+        ref = measure_part(w, state, "explore")
+
+        def seen(e: dict[str, Any]) -> dict[str, Any]:
+            val = e.get("explore") or measure_part(w, resolve(state, e.get("ops", []), e["changes"], e.get("excluded", [])),
+                                                   "explore")
+            return {**e, "val": val, "explore": val}
+
+        best, last = best and seen(best), last and seen(last)
+        history = [seen(e) for e in history[-HISTORY:]]
+    else:
+        ref = w.version(base)["evaluation"]["val"]
+    weights = "\n".join(["Current weights, as integers with one scale per matrix (value = integer × scale):",
+                         *(compact(name, t) for name, t in state.items())])
+    if tools and estimate_tokens(weights) > tools["threshold"]:
+        weights = overview(w, state)
+    parts = [w.adapter.llm_task(), weights, w.adapter.llm_examples(ref)]
 
     def show(title: str, e: dict[str, Any]) -> None:
         by = lambda c: " (made by hand)" if c["author"] == "manual" else ""
@@ -140,6 +204,11 @@ def _brief(w, base, goal, best, last, excluded, history, error, judge) -> str:
         parts.append(f"Your last reply was not valid: {error.message}")
     parts.append(f"User's goal: {goal}")
     return "\n\n".join(parts)
+
+
+def figures(e: dict[str, Any]) -> dict[str, dict[str, int]]:
+    """Correct points on each half of validation, for the interface."""
+    return {p: {k: e[p][k] for k in ("correct", "total") if k in e[p]} for p in ("explore", "confirm")}
 
 
 class Late(Exception):
@@ -184,6 +253,9 @@ class Run:
         self.best_n: int | None = None
         self.best_id: str | None = None
         self.risk = 0.0  # Maximum cost of interrupted replies, which the API does not report.
+        self.billed = 0.0  # Input tokens as billed: cached ones count more or less than one.
+        self.errors = 0
+        self.steps: list[dict[str, Any]] = []  # Queries and trials of the round in progress.
         self.warning = ""
         self.tokens = {"input": 0, "output": 0}
         self.status, self.reason, self.message = "running", None, ""
@@ -220,17 +292,26 @@ class Run:
         state = self.w.state(s["base"])
         self.ref = {"changes": [], "val": drain(self.w.adapter.evaluate(state, "val"))}
         self.best = s["start"] or self.ref
+        if s.get("tools"):
+            self.ref.update(parts_of(self.w, state))
+            if self.best is not self.ref:
+                new = resolve(state, self.best.get("ops", []), self.best["changes"], self.best.get("excluded", []))
+                self.best = {**self.best, **parts_of(self.w, new)}
         self.fixed, self.fixed_ops = manual(self.best["changes"]), manual(self.best.get("ops", []))
         self.tried = [key_of(state, e) for e in (self.best, *s["history"])]
 
     def task(self) -> Task:
-        return weights_task(self.spec["max_changes"])
+        t = self.spec.get("tools")
+        if not t:
+            return weights_task(self.spec["max_changes"])
+        available = Tools(self.w.adapter, self.w.state(self.spec["base"])).available()
+        return tools_task(self.spec["max_changes"], available, t["queries"], t["trials"])
 
     def compose(self, goal: str) -> str:
         s = self.spec
         best = self.best if self.best["changes"] or self.best.get("ops") else None
         return brief(self.w, s["base"], goal, best, self.last,
-                     s["excluded"], [*s["history"], *self.evals], self.error, self.judge)
+                     s["excluded"], [*s["history"], *self.evals], self.error, self.judge, s.get("tools"))
 
     def read(self, reply: Reply) -> dict[str, Any]:
         return reply.proposal(self.spec["max_changes"])
@@ -241,19 +322,25 @@ class Run:
         ops, changes = admit(state, *read_edits(state, out["edits"]), self.fixed_ops, self.fixed, excluded, self.tried)
         e = {"changes": changes, "ops": ops, "excluded": excluded}
         self.tried.append(key_of(state, e))
-        return {**e, "val": drain(self.w.adapter.evaluate(resolve(state, ops, changes, excluded), "val"))}
+        new = resolve(state, ops, changes, excluded)
+        return {**e, "val": drain(self.w.adapter.evaluate(new, "val")),
+                **(parts_of(self.w, new) if self.spec.get("tools") else {})}
 
     def store(self, e: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         """Keeps the result. Returns its identifier and the fields the interface will see."""
         key = self.keep(e, self.best_id)
-        return key, {"changes": e["changes"], "ops": e["ops"], "val": e["val"], "evaluation": key}
+        return key, {"changes": e["changes"], "ops": e["ops"], "val": e["val"], "evaluation": key,
+                     **({"parts": figures(e)} if "confirm" in e else {})}
 
     def result(self, e: dict[str, Any]) -> dict[str, Any]:
         """This round's measurement for the log."""
-        return measured(e["changes"], self.w.adapter.brief(e["val"]), e["ops"])
+        halves = {p: self.w.adapter.brief(e[p]) for p in ("explore", "confirm") if p in e}
+        return measured(e["changes"], {**self.w.adapter.brief(e["val"]), **halves}, e["ops"])
 
-    def measure(self, metric: str, e: dict[str, Any]) -> float:
-        return self.w.adapter.score(metric, self.ref["val"], e["val"])
+    def measure(self, metric: str, e: dict[str, Any], half: str = "confirm") -> float:
+        """With tools, criteria are decided on the half of validation the LLM never sees."""
+        key = half if half in e else "val"
+        return self.w.adapter.score(metric, self.ref[key], e[key])
 
     def choose(self, e: dict[str, Any]) -> dict[str, Any]:
         """The best after a new round: this one, the previous best or an earlier one."""
@@ -269,11 +356,11 @@ class Run:
     def aim(c: dict[str, Any]) -> str:
         return f"{c['label']} {'≥' if c['better'] == 'max' else '≤'} {c['target']:g} {c['unit']}".rstrip()
 
-    def scores(self, e: dict[str, Any]) -> list[dict[str, Any]]:
+    def scores(self, e: dict[str, Any], **half: str) -> list[dict[str, Any]]:
         """The value of each criterion and whether it is met, in the order they were defined."""
         out = []
         for c in self.criteria:
-            v = self.measure(c["id"], e)
+            v = self.measure(c["id"], e, **half)
             out.append({"id": c["id"], "value": v, "ok": v >= c["target"] if c["better"] == "max" else v <= c["target"]})
         return out
 
@@ -286,16 +373,17 @@ class Run:
         return sum(s["ok"] for s in rest), main["value"] if self.criteria[0]["better"] == "max" else -main["value"]
 
     def judge(self, e: dict[str, Any]) -> str:
-        """For the LLM, so it is called while speaking English."""
+        """For the LLM, so it is called while speaking English. With tools it only states exploration figures."""
+        half = {"half": "explore"} if "explore" in e else {}
         return "; ".join(f"{c['label']}: {s['value']:.4g} {c['unit']}".rstrip() + (" (met)" if s["ok"] else " (not met)")
-                         for c, s in zip(self.criteria, self.scores(e)))
+                         for c, s in zip(self.criteria, self.scores(e, **half)))
 
     @property
     def cost(self) -> float | None:
         p = self.spec["price"]
         if not p or (self.rounds and not any(self.tokens.values())):
             return None
-        return (self.tokens["input"] * p["input"] + self.tokens["output"] * p["output"]) / 1e6
+        return (self.billed * p["input"] + self.tokens["output"] * p["output"]) / 1e6
 
     def request(self) -> tuple[str, dict[str, Any]] | None:
         """The next request, or None if the worst possible round would exceed the cost limit."""
@@ -307,20 +395,37 @@ class Run:
             if s["goal"]:
                 goal += f" Hint: {s['goal']}"
             text = self.compose(goal)
+        body = self.fit([{"role": "user", "content": text}] if s.get("tools") else text)
+        return body and (text, body)
+
+    def fit(self, user: str | list[dict[str, str]]) -> dict[str, Any] | None:
+        """The body of a request, or None if the worst possible reply would exceed the cost limit."""
+        s = self.spec
         task = self.context.copy().run(self.task)
         if s.get("context"):
-            check_fits(task, text, s["context"])
+            check_fits(task, user if isinstance(user, str) else "".join(m["content"] for m in user), s["context"])
         cap = s["max_tokens"] or (MAX_TOKENS if s["provider"]["kind"] == "claude" else None)
-        body = self.llm.body(s["provider"], s["model"], text, cap, s["effort"], task=task)
+        body = self.llm.body(s["provider"], s["model"], user, cap, s["effort"], task=task)
         usd, price = s["limits"]["usd"], s["price"]
         if usd is None:
-            return text, body
-        # Counts 2 characters per token, on the high side, because digits use many.
-        left = usd - (self.cost or 0) - self.risk - len(str(body)) / 2 * price["input"] / 1e6
+            return body
+        left = usd - (self.cost or 0) - self.risk - self.input_cost(body)
         room = int(left * 1e6 / price["output"]) if price["output"] else (cap or MAX_TOKENS) if left > 0 else 0
         if room < min(MIN_TOKENS, cap or MIN_TOKENS):
             return None
-        return text, self.llm.body(s["provider"], s["model"], text, min(cap, room) if cap else None, s["effort"], task=task)
+        return self.llm.body(s["provider"], s["model"], user, min(cap, room) if cap else None, s["effort"], task=task)
+
+    def again(self, body: dict[str, Any], user: str) -> Callable[[], dict[str, Any] | None]:
+        """For a request already built: a repetition is built again, as a failed one may have cost something."""
+        ready = [body]
+        if self.spec.get("tools"):
+            return lambda: ready.pop() if ready else self.fit([{"role": "user", "content": user}])
+        return lambda: ready.pop() if ready else self.fit(user)
+
+    def input_cost(self, body: dict[str, Any]) -> float:
+        """On the high side: 2 characters per token, because digits use many, and everything written to the cache."""
+        write = CACHE_WRITE if "cache_control" in body else 1
+        return len(str(body)) / 2 * self.spec["price"]["input"] * write / 1e6
 
     def finish(self, reason: str, en: str, ca: str) -> None:
         with self.lock:
@@ -352,7 +457,7 @@ class Run:
 
     def loop(self) -> None:
         s, limits = self.spec, self.spec["limits"]
-        stalled = invalid = errors = 0
+        stalled = invalid = 0
         nxt = self.first
         while self.status == "running":
             left = self.remaining()
@@ -374,29 +479,10 @@ class Run:
                 return self.finish("cost", "Another round could exceed the cost limit.",
                                    "Una altra ronda podria superar el límit de cost.")
             (text, body), nxt = nxt, None
-            waits = [x for x in (limits["wait"], left) if x is not None]
-            try:
-                reply = self.llm.ask(s["provider"], body, min(waits, default=None), self.check)
-            except Failure as x:
-                if left is not None and time.monotonic() - self.start >= limits["seconds"]:
-                    return self.finish("time", "Time ran out while the LLM was replying.", "S'ha acabat el temps mentre l'LLM responia.")
-                errors += 1
-                if not x.retry or (limits["errors"] is not None and errors >= limits["errors"]):
-                    raise
-                cap = body.get("max_tokens") or body.get("max_completion_tokens")
-                if x.charged and s["price"] and cap:
-                    self.risk += (len(str(body)) / 2 * s["price"]["input"] + cap * s["price"]["output"]) / 1e6
-                pause = min(60, PAUSE * 2 ** min(errors - 1, 10))
-                said = x.message.rstrip(".")
-                self.warning = tr(f"{said}. Errors in a row: {errors}. Retrying in {pause:g} s.",
-                                  f"{said}. Errors seguits: {errors}. Es torna a provar d'aquí a {pause:g} s.")
-                self.halt.wait(pause if left is None else max(0, min(pause, limits["seconds"] - (time.monotonic() - self.start))))
-                continue
-            if self.status != "running":
+            self.steps = []
+            reply = self.converse(text, body) if s.get("tools") else self.send(self.again(body, text))
+            if reply is None:
                 return
-            errors, self.warning = 0, ""
-            for k, v in (reply.usage or {}).items():
-                self.tokens[k] += v
             entry = {"n": len(self.rounds) + 1, "error": None, "changes": [], "ops": [], "evaluation": None, "val": None, "trained": None, "scores": None}
             summary, e = "", None
             try:
@@ -404,13 +490,14 @@ class Run:
                 summary = out["summary"]
                 e = self.attempt(out)
             except Late:
-                self.record(s, text, reply.text, summary, tr("Time ran out.", "S'ha acabat el temps."))
+                self.record(s, text, reply.text, summary, tr("Time ran out.", "S'ha acabat el temps."), steps=self.steps)
                 return self.finish("time", "Time ran out while the last proposal was being measured.",
                                    "S'ha acabat el temps mentre es mesurava l'última proposta.")
             except Problem as x:
                 entry["error"], self.error = x.message, x
                 invalid, stalled = invalid + 1, stalled + 1
-            entry["proposal"] = self.record(s, text, reply.text, summary, entry["error"], [self.result(e)] if e else [])
+            entry["proposal"] = self.record(s, text, reply.text, summary, entry["error"], [self.result(e)] if e else [],
+                                            steps=self.steps)
             if e:
                 key, shown = self.store(e)
                 entry.update(shown, scores=self.scores(e))
@@ -427,6 +514,70 @@ class Run:
                 return self.finish("target", f"Round {entry['n']} meets every criterion on validation.",
                                    f"La ronda {entry['n']} compleix tots els criteris a validació.")
 
+    def converse(self, text: str, first: dict[str, Any]) -> Reply | None:
+        """A round as a conversation. None if the run ended in the middle of it."""
+        s = self.spec
+        ready = [first]
+        best = self.best if self.best["changes"] or self.best.get("ops") else None
+        tools = tools_for(self.w, s["base"], best, s["excluded"])
+
+        class Ended(Exception):
+            pass
+
+        def ask(messages: list[dict[str, str]], _: bool) -> Reply:
+            reply = self.send(self.again(ready.pop(), text) if ready else lambda: self.fit(messages))
+            if reply is None:
+                raise Ended
+            return reply
+
+        try:
+            return converse(tools, text, s["tools"], ask, self.steps.append)
+        except Ended:
+            return None
+
+    def send(self, make: Callable[[], dict[str, Any] | None]) -> Reply | None:
+        """Sends one request, repeating it after errors that are worth it, and counts its tokens.
+        None if a limit ended the run first."""
+        s, limits = self.spec, self.spec["limits"]
+        while self.status == "running":
+            left = self.remaining()
+            if left is not None and left <= 0:
+                self.finish("time", "Time ran out.", "S'ha acabat el temps.")
+                return None
+            body = make()
+            if not body:
+                self.finish("cost", "Another request could exceed the cost limit.",
+                            "Una altra petició podria superar el límit de cost.")
+                return None
+            waits = [x for x in (limits["wait"], left) if x is not None]
+            try:
+                reply = self.llm.ask(s["provider"], body, min(waits, default=None), self.check)
+            except Failure as x:
+                if left is not None and time.monotonic() - self.start >= limits["seconds"]:
+                    self.finish("time", "Time ran out while the LLM was replying.", "S'ha acabat el temps mentre l'LLM responia.")
+                    return None
+                self.errors += 1
+                if not x.retry or (limits["errors"] is not None and self.errors >= limits["errors"]):
+                    raise
+                cap = body.get("max_tokens") or body.get("max_completion_tokens")
+                if x.charged and s["price"] and cap:
+                    self.risk += self.input_cost(body) + cap * s["price"]["output"] / 1e6
+                pause = min(60, PAUSE * 2 ** min(self.errors - 1, 10))
+                said = x.message.rstrip(".")
+                self.warning = tr(f"{said}. Errors in a row: {self.errors}. Retrying in {pause:g} s.",
+                                  f"{said}. Errors seguits: {self.errors}. Es torna a provar d'aquí a {pause:g} s.")
+                self.halt.wait(pause if left is None else max(0, min(pause, limits["seconds"] - (time.monotonic() - self.start))))
+                continue
+            if self.status != "running":
+                return None
+            self.errors, self.warning = 0, ""
+            usage = reply.usage or {}
+            for k in self.tokens:
+                self.tokens[k] += usage.get(k, 0)
+            self.billed += usage.get("billed", usage.get("input", 0))
+            return reply
+        return None
+
     def view(self, since: int = 0) -> dict[str, Any]:
         s = self.spec
         end = time.monotonic() if self.status == "running" else self.end
@@ -434,4 +585,5 @@ class Run:
                 "warning": self.warning, "criteria": [{**c, **v} for c, v in zip(self.criteria, self.scores(self.best))], "limits": s["limits"], "model": s["model"],
                 "provider": s["provider"]["label"], "chain": s["chain"], "total": len(self.rounds), "best": self.best_n,
                 "tokens": dict(self.tokens), "cost": self.cost, "excluded": s.get("excluded", []),
-                "elapsed": round(end - self.start, 1), "rounds": self.rounds[since:]}
+                "elapsed": round(end - self.start, 1), "rounds": self.rounds[since:],
+                "tools": s.get("tools"), "steps": list(self.steps) if self.status == "running" else []}
