@@ -11,7 +11,7 @@ En automàtic confirmes la primera petició i els límits. Les altres es poden c
 
 ## Sense repetir
 
-L'historial que rep l'LLM diu quins canvis s'han provat a cada ronda. Una proposta no és vàlida, i no s'avalua, si no canvia cap pes o si el conjunt de canvis ja s'ha provat. Es compara amb 4 decimals, que són els que veu l'LLM, i comptant els canvis fets a mà.
+L'historial que rep l'LLM diu quins canvis s'han provat a cada ronda. Una proposta no és vàlida, i no s'avalua, si no canvia cap pes o si els pesos que en surten ja s'han provat, encara que s'escriguin d'una altra manera. Es compara amb 4 decimals i comptant els canvis fets a mà.
 
 En automàtic, una proposta repetida compta com a no vàlida. Amb els valors per defecte, dues de seguides aturen la iteració.
 
@@ -39,11 +39,12 @@ Cal posar com a mínim rondes, temps o cost. Si toleres més d'un error de l'API
 
 ## Mida de la petició
 
-Els tokens i els canvis màxims són a **Opcions de la resposta**.
+Els tokens, els canvis màxims i el context del model són a **Opcions de la resposta**.
 
 - Tokens màxims per resposta: amb Claude, 64.000 per defecte o el màxim del model si és més baix. El raonament també en gasta.
-- Canvis màxims per proposta: 64 per defecte.
-- Els models de més de 4.000 paràmetres encara no es poden enviar per editar-ne els pesos.
+- Canvis màxims per proposta: 64 sentències per defecte, fins a 256. Una sentència pot canviar una matriu sencera.
+- Els pesos s'envien com a enters amb una escala per matriu, amb un error inferior al 0,5 % del valor més gran de cada una.
+- Es rebutja la petició si l'estimació, a l'alça, no cap al context del model. L'API de Claude el diu; amb altres proveïdors l'escrius tu, 200.000 tokens per defecte. Les xarxes grans surten cares: un model de 132.609 pesos són uns quants centenars de milers de tokens per petició.
 - Amb un effort alt, apuja també l'espera per resposta.
 
 ## Cost

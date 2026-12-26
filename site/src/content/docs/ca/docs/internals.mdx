@@ -20,7 +20,9 @@ Frontend en React i TypeScript (Vite). Backend en Python amb FastAPI i PyTorch. 
 | `rounds.py` | Rondes i iteració automàtica de pesos, i control de propostes repetides. |
 | `arch_rounds.py` | El mateix per a arquitectures. |
 | `architecture.py` | Validació i mida de les capes. |
-| `maps.py` | Resum d'una matriu gran per zones. |
+| `maps.py` | Resum d'una matriu gran per zones, i zones on dues matrius difereixen. |
+| `edits.py` | Les sentències que canvien blocs de pesos: llegir-les, comprovar-les i aplicar-les. |
+| `compact.py` | Pesos com a enters amb escala, i estimació de tokens. |
 | `activations.py` | Activacions per nom o per fórmula. |
 | `training.py` | Entrenament, parada i veredicte. |
 | `jobs.py` | Feines llargues amb progrés i cancel·lació. |
@@ -35,7 +37,7 @@ Cada text porta les dues versions al mateix lloc: `tr(en, ca)` al backend i `t(e
 
 Un model és un `.pt` amb un `format` que diu quina família l'obre. L'MLP 2D fa servir `weightspace-mlp-2d-1` o `weightspace-mlp-2d-2` (una activació per capa i l'origen), amb pesos i dades. Tots els fitxers es carreguen amb `weights_only=True`.
 
-Una versió només guarda els canvis i el seu pare. Els pesos es reconstrueixen aplicant la cadena sobre l'original. Cada versió anota el SHA-256 del model: si el fitxer canvia, no es carrega. També anota l'aplicació que l'ha desat, a `app_version`; els fitxers antics no el tenen.
+Una versió només guarda els canvis i el seu pare. Els pesos es reconstrueixen aplicant la cadena sobre l'original. Una versió amb operacions desa també `ops`, els pesos descartats i `"format": 2`; a cada baula l'ordre és operacions, pesos descartats al valor del pare i canvis solts. Les sentències es llegeixen amb `ast.parse` i una llista tancada de nodes: no s'executa res. Cada versió anota el SHA-256 del model: si el fitxer canvia, no es carrega. També anota l'aplicació que l'ha desat, a `app_version`; els fitxers antics no el tenen.
 
 Cada família decideix què porta un fitxer exportat. L'MLP 2D exporta en el format 2, amb les dades. Tota exportació hi afegeix `exported`: model, SHA-256, versió i data d'on surt, i `app_version`. Una exportació sense dades només es pot tornar a obrir si el carregador de la família l'accepta. L'origen d'una arquitectura (`origin`) només es conserva en exportar l'original, perquè els seus resultats no valen per a uns altres pesos.
 
@@ -60,13 +62,12 @@ El nucli (`app.py`, `store.py`, `rounds.py`) només coneix els protocols d'`adap
 | Membre d'`Adapter` | Què és |
 |---|---|
 | `family`, `state`, `origin` | Nom de la família, els pesos i d'on ve el model (o `None`). |
-| `max_llm_params` | Per sobre d'això, els pesos no s'envien a cap LLM. L'MLP 2D en permet 4.000. |
 | `structure()` | `family`, `inputs`, `layers`, `tree`, `flow`, `params` i `note`. `tree` posa les capes en blocs i `flow` és `series` o `unknown`: amb `unknown` no es dibuixen fletxes. |
 | `view()` | Dades fixes del panell d'avaluació. L'MLP 2D dona `points` i `bounds`. |
 | `evaluate(state, split)` | Va informant del progrés i torna el resultat de `val` o `test`. |
 | `metrics()`, `score(...)` | Què pot ser un criteri de la iteració automàtica, i quant val. |
 | `brief(result)` | Les xifres que es desen al registre de propostes i a l'origen. L'MLP 2D desa `total`, `correct` i `loss`. |
-| `llm_context`, `llm_effect`, `llm_line` | El que llegeix l'LLM, en anglès. |
+| `llm_task`, `llm_examples`, `llm_effect`, `llm_line` | El que llegeix l'LLM, en anglès. Els pesos els afegeix el nucli. |
 | `export(state, note, origin)` | El fitxer exportat. La família decideix si hi van les dades. |
 
 Una família que també admet propostes d'arquitectura implementa `Trainable`: `layers`, `with_network`, `train`, `arch_metrics`, `arch_context`, `arch_line`, `arch_effect`, `test_of`, `verdict` i `tied`. Sense això, el model es descriu amb `trainable: false`, la interfície no ofereix arquitectures i aquestes peticions reben un 422.
@@ -90,6 +91,7 @@ Per afegir una família:
 | `GET /api/models/{name}/versions/{vid}/params/{param}/map` | Mitjana i màxim absolut d'una matriu per zones. `rows` i `cols`, d'1 a 64, diuen quantes. |
 | `GET /api/models/{name}/versions/{vid}/export` | Baixa la versió com un model complet. `?lang=en` o `ca` tria l'idioma. |
 | `POST /api/models/{name}/evaluate` | Avalua una millora. |
+| `POST /api/models/{name}/diff` | Quins pesos canvia una millora o una versió, per paràmetre i zona. |
 | `POST /api/models/{name}/versions` | Desa una versió. |
 | `POST /api/models/{name}/train` | Entrena una arquitectura. |
 | `POST /api/models/{name}/architectures` | Desa una arquitectura com a model. |
