@@ -54,7 +54,7 @@ Change as few matrices as you can. Write summary and reason in {{language}}.
 {{goal}}
 ```
 
-The heading, between the two `---` lines, holds the options. `# System` is the system prompt and `# User` is the first message. `# User` is required. `# System` is optional and goes first: written after `# User`, it is sent as part of the message. No text can come before them.
+The heading, between the two `---` lines, holds the options. `# System` is the system prompt and `# User` is the first message. `# User` is required. `# System` is optional and goes first: written after `# User`, it is an error. No text can come before them.
 
 Each section is cut into blocks at the blank lines. A block that ends up empty is not sent: with no earlier rounds, `{{history}}` leaves no gap. A block with other text is sent even if its field is empty, so write no titles of your own above a field that may be empty.
 

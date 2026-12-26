@@ -54,7 +54,7 @@ Change as few matrices as you can. Write summary and reason in {{language}}.
 {{goal}}
 ```
 
-La capçalera, entre les dues línies `---`, té les opcions. `# System` són les instruccions de sistema i `# User` és el primer missatge. `# User` és obligatori. `# System` és opcional i va primer: si l'escrius després de `# User`, s'envia com a part del missatge. No hi pot haver text abans.
+La capçalera, entre les dues línies `---`, té les opcions. `# System` són les instruccions de sistema i `# User` és el primer missatge. `# User` és obligatori. `# System` és opcional i va primer: si l'escrius després de `# User`, és un error. No hi pot haver text abans.
 
 Cada secció es parteix en blocs per les línies en blanc. Un bloc que queda buit no s'envia: si no hi ha rondes anteriors, `{{history}}` no deixa cap forat. Un bloc amb més text s'envia encara que el camp sigui buit; per tant, no posis títols propis damunt d'un camp que pugui quedar buit.
 

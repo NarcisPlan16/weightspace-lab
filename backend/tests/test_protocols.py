@@ -55,7 +55,7 @@ def zipped(files):
     ("# User\n{{wieghts}}", 2, "«weights»"), ("# User\n\n{{weights size=3}}", 3, "digits"), ("# User\n{{weights digits=x}}", 2, "enter"),
     ("---\nnam: x\n---\n# User\nhi", 2, "«name»"), ("---\nreply: poem\n---\n# User\nhi", 2, "matrices"), ("hi\n# User\nhi", 1, "abans"),
     ("---\nname: x\n# User\nhi", 1, "---"), ("# System\nhi", 2, "User"), ("# User\n{{ a b }}", 2, "{{nom}}"),
-    ("---\nmax_list: 0\n---\n# User\nhi", 2, "none"),
+    ("# User\nhi\n# System\nx", 3, "abans"), ("---\nmax_list: 0\n---\n# User\nhi", 2, "none"),
 ])
 def test_an_error_says_the_line(text, line, said):
     with pytest.raises(Problem) as e:

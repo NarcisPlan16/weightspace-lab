@@ -40,7 +40,7 @@ Fes doble clic o prem Retorn sobre una cel·la i escriu el valor nou, entre −1
 
 A **Proposta**, cada operació és una fila, amb els pesos que toca, l'autor i una casella per deixar-la fora. A sota hi ha la sentència: `capa2.weight[6, :] = 0`. Les files i columnes d'una sentència comencen a 0, i un rang no inclou el final.
 
-Les operacions s'apliquen en ordre sobre els pesos de partida. En un pes que hagis descartat o posat a mà mana la teva decisió. Cada resultat ha de quedar entre −100 i 100.
+Les operacions s'apliquen en ordre sobre els pesos de partida. En un pes que hagis descartat o posat a mà mana la teva decisió. El número que escrius va de −100 a 100; el resultat en pot passar, però ha de ser finit.
 
 Una versió amb operacions es desa amb un format nou. **Les aplicacions anteriors a la 0.2.0 ignoren les operacions i mostren pesos incorrectes**: no hi obris aquestes versions.
 

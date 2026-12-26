@@ -129,7 +129,9 @@ class Template(Protocol):
         at: dict[str, int] = {}
         for n in range(start, len(lines)):
             title = lines[n].strip().lower()
-            if title in ("# system", "# user") and title not in at and (title == "# user" or "# user" not in at):
+            if title == "# system" and "# user" in at:
+                raise wrong(n + 1, "“# System” goes before “# User”.", "«# System» va abans de «# User».")
+            if title in ("# system", "# user") and title not in at:
                 at[title] = n
         if "# user" not in at:
             raise wrong(len(lines), "the “# User” section is missing.", "falta la secció «# User».")

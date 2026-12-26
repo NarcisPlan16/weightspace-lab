@@ -77,7 +77,7 @@ Amb un proveïdor extern, l'aplicació ensenya la petició completa i no l'envia
 
 Cal posar com a mínim rondes, temps o cost. Si toleres més d'un error de l'API, es torna a provar amb una pausa que creix fins a un minut. Una clau o una petició rebutjada atura sempre.
 
-**Mida de la resposta.** En tots dos modes pots triar els tokens màxims per resposta (amb Claude, 64.000 per defecte o el màxim del model si és més baix) i els canvis màxims per proposta (64 per defecte). El raonament també gasta tokens. Amb un effort alt, apuja també l'espera per resposta. Els models de més de 4.000 paràmetres encara no es poden enviar a l'LLM.
+**Mida de la resposta.** En tots dos modes pots triar els tokens màxims per resposta (amb Claude, 64.000 per defecte o el màxim del model si és més baix) i els canvis màxims per proposta (64 per defecte). El raonament també gasta tokens. Amb un effort alt, apuja també l'espera per resposta. Una petició que no cap al context de l'LLM es rebutja abans d'enviar-la.
 
 El cost és una estimació a partir dels tokens que informa l'API i dels preus del formulari. Amb Claude, l'aplicació retalla la resposta màxima perquè una ronda no superi el que queda, i compta pel màxim les respostes que es tallen a mitges. Amb altres proveïdors només ho pot comprovar entre rondes i l'última pot passar-se. Una petició interrompuda es pot cobrar sense sortir al cost que es mostra. Per tenir un topall segur, posa també un límit de despesa al compte del proveïdor.
 
