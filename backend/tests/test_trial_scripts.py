@@ -154,3 +154,11 @@ def test_a_fault_too_small_to_hurt_grows(made):
     state = load_model(made / "healthy.pt").state
     sizes = [z["rows"][1] - z["rows"][0] for _, z, _ in broken_models.candidates("scale", state, 4, random.Random(1))]
     assert sizes == sorted(sizes) and set(sizes) == {4, 8, 12, 16}
+
+
+def test_haiku_is_capped_at_its_price_for_long_prompts(made, fake):
+    """Above 100,000 tokens it costs five times more, and the app's table only has the low price."""
+    low = llm_trial.estimate(made, client(fake), model="claude-haiku-5-5")[0]
+    assert low["input_usd"] == pytest.approx(low["chars"] / 2 * 0.5 / 1e6)
+    assert llm_trial.price("claude-haiku-5-5") == {"input": 0.5, "output": 2.5}
+    assert llm_trial.price("claude-sonnet-5-6") == {"input": 2, "output": 10}

@@ -36,6 +36,15 @@ TOOLS = {"queries": 20, "trials": 5, "threshold": 50_000}
 SPLITS = {"test": ("test", None), "confirm": ("val", "confirm")}
 
 
+# Claude Haiku 5.5 has a higher price for prompts over 100,000 tokens (checked on 2026-12-26). The requests with every
+# weight are over it, so the cap counts the higher one for all: what is reported is then at most what is billed.
+LONG_PRICES = {"claude-haiku-5-5": {"input": 0.5, "output": 2.5}}
+
+
+def price(model: str) -> dict[str, float] | None:
+    return LONG_PRICES.get(model) or price_of(model)
+
+
 # ---- measures
 
 def zone_mask(state: dict, zone: dict) -> torch.Tensor:
@@ -99,7 +108,7 @@ def make_run(out: Path, results: Path, llm: LLM, name: str, arm: str, model: str
             "effort": effort, "goal": "", "max_tokens": None, "max_changes": MAX_CHANGES, "context": context,
             "tools": TOOLS if arm == "tools" else None, "criteria": [{"metric": "accuracy", "target": 100}],
             "limits": {"rounds": 1, "seconds": None, "usd": usd, "stalled": None, "invalid": None, "errors": 2, "wait": 1800},
-            "price": price_of(model), "chain": [], "start": None, "excluded": [], "history": []}
+            "price": price(model), "chain": [], "start": None, "excluded": [], "history": []}
     return w, Run(w, llm, spec, lambda e, best: uuid.uuid4().hex, record)
 
 
@@ -186,7 +195,7 @@ def run(out: Path, results: Path, llm: LLM, model: str, attempts: int, max_usd: 
     if status["error"]:
         raise SystemExit(status["error"])
     context = next((m["context"] for m in status["models"] if m["id"] == model and m["context"]), CONTEXT)
-    if not price_of(model):
+    if not price(model):
         raise SystemExit(f"The price of {model} is not known, so the cost cannot be capped.")
     done = {(r["name"], r["arm"], r["attempt"]) for r in load(results) if not r["aborted"]}
     for attempt in range(1, attempts + 1):  # One whole pass before the next, so that a low cap still compares.
@@ -228,7 +237,7 @@ def count(out: Path, llm: LLM, model: str) -> list[dict]:
     for name, arm, r in requests(out, llm, model):
         body = {k: r.first[1][k] for k in ("model", "system", "messages")}
         n = llm._call(provider_of(llm), "POST", "/messages/count_tokens", 120, json=body)["input_tokens"]
-        found.append({"name": name, "arm": arm, "tokens": n, "input_usd": n * price_of(model)["input"] / 1e6})
+        found.append({"name": name, "arm": arm, "tokens": n, "input_usd": n * price(model)["input"] / 1e6})
     return found
 
 
