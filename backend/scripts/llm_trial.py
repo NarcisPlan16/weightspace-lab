@@ -150,12 +150,10 @@ def one(out: Path, results: Path, llm: LLM, name: str, arm: str, attempt: int, m
 
     try:
         run.loop()
-    except Problem as e:
-        error = e.en
-        if isinstance(e, Failure) and e.charged:
-            risk = worst()
-        if not run.tokens["input"] and not (isinstance(e, Failure) and e.charged):
-            raise  # Nothing was paid for: a wrong key or model, or no connection. Stop here.
+    except Failure as e:  # The API, not the LLM: the round is not a result and will be run again.
+        aborted, error, risk = True, e.en, worst() if e.charged else 0.0
+        save(results, row())
+        raise SystemExit(f"{e.en} Run the script again to go on; finished rounds are kept.") from None
     except BaseException:  # Stopped by hand: what may have been paid for still counts.
         aborted, risk = True, worst()
         save(results, row())

@@ -10,6 +10,7 @@ import torch
 
 from test_rounds import FakeLLM
 
+from weightspace import rounds
 from weightspace.adapters import load_model
 from weightspace.llm import DEFAULTS, LLM
 from weightspace.store import drain
@@ -122,8 +123,24 @@ def test_the_total_cost_is_capped(made, fake, tmp_path):
 
 def test_what_an_interrupted_reply_may_have_cost_counts(made, fake, tmp_path):
     fake.replies = ["tallada"]
-    llm_trial.run(made, tmp_path, client(fake), model="claude-sonnet-5-6", attempts=1, max_usd=50, only=["broken-1"])
-    assert llm_trial.spent(tmp_path) > 0.5  # 64,000 output tokens at 10 dollars per million, per arm.
+    with pytest.raises(SystemExit):
+        llm_trial.run(made, tmp_path, client(fake), model="claude-sonnet-5-6", attempts=1, max_usd=50, only=["broken-1"])
+    assert llm_trial.spent(tmp_path) > 0.5  # 64,000 output tokens at 10 dollars per million.
+
+
+def test_a_round_that_the_api_cut_short_is_run_again(made, fake, tmp_path, monkeypatch):
+    monkeypatch.setattr(rounds, "PAUSE", 0)
+    propose = fake.replies[0]
+    look = {"action": "look", "tool": "stats", "args": '{"target": "capa1.weight"}', "summary": "", "edits": []}
+    fake.replies = [propose, look, 429, 429, propose]
+    go = lambda: llm_trial.run(made, tmp_path, client(fake), model="claude-sonnet-5-6", attempts=1, max_usd=50,
+                               only=["broken-1"])
+    with pytest.raises(SystemExit):
+        go()
+    paid = llm_trial.spent(tmp_path)
+    rows = go()
+    assert [(r["arm"], r["error"]) for r in rows] == [("full", None), ("tools", None)]
+    assert llm_trial.spent(tmp_path) > paid > rows[0]["cost"], "what the cut round cost still counts"
 
 
 def test_the_estimate_sends_nothing(made, fake, tmp_path):
