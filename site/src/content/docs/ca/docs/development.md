@@ -32,6 +32,17 @@ npm run dev
 
 Vite redirigeix `/api` al backend.
 
+## Prova amb un LLM real
+
+`backend/scripts/llm_trial.py` entrena un MLP 2-256-256-256-1, n'espatlla tres còpies de manera coneguda i demana a Claude que les repari, un cop amb tots els pesos a la petició i un altre amb consultes i proves. Gasta crèdit de l'API, i per això demana un límit:
+
+```powershell
+.venv\Scripts\python backend\scripts\llm_trial.py --estimate     # mida de les peticions; no s'envia res
+.venv\Scripts\python backend\scripts\llm_trial.py --max-usd 20
+```
+
+Llegeix la clau de `.secrets`, escriu a `data/trial/` i es pot tornar a executar sense repetir el que ja està fet.
+
 ## Versions i releases
 
 Les versions són `0.x.y`. La `x` puja amb funcions noves o canvis que trenquen el format dels models exportats, de `data/` o de `llm.json`; la `y`, amb correccions. La `1.0.0` espera que aquests formats siguin estables.
