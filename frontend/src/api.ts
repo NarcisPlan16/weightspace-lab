@@ -7,11 +7,11 @@ export interface Change {
 }
 export interface DraftChange extends Change { on: boolean }
 /** A change by blocks: `rows` and `cols` leave out the end, and a bias has no `cols`. */
-export interface Op {
-  param: string; rows: [number, number]; cols: [number, number] | null
-  op: 'set' | 'mul' | 'add'; value: number | number[]; author: Author; reason: string
-}
-export interface DraftOp extends Op { on: boolean }
+export type Op = { param: string; rows: [number, number]; cols: [number, number] | null; author: Author; reason: string } & (
+  | { op: 'set' | 'mul' | 'add'; value: number | number[] }
+  /** The whole parameter replaced by a stored matrix. `count`: the weights that change; `top`: the biggest change. */
+  | { op: 'matrix'; value: null; ref: string; count?: number; top?: { index: number[]; before: number; after: number } })
+export type DraftOp = Op & { on: boolean }
 export interface Result { split: Split; total: number; correct: number; pred: number[]; grid: number[][]; loss?: number }
 export type Split = 'val' | 'test'
 export interface Proposal {
@@ -22,6 +22,9 @@ export interface Proposal {
   tools?: Budget; steps?: Step[]
   /** The literal reply. It only comes with saved versions and models. */
   reply?: string
+  /** The protocol as it was when it was used. */
+  protocol?: { id: string; name: string; sha256: string; files?: Record<string, string> }
+  system?: string
 }
 export interface Budget { queries: number; trials: number; threshold: number }
 export interface Step { n: number; tool: string; args: string; result: string; reply: string; left: { queries: number; trials: number } }
@@ -79,6 +82,11 @@ export interface Run {
   /** The budget of each round, and what the LLM has asked for in the one in progress. */
   tools?: Budget | null; steps?: Step[]
 }
+/** How the LLM receives the weights and what it returns. */
+export interface Protocol {
+  id: string; name: string; description: string; reply: 'statements' | 'matrices' | 'python'; tools: 'no' | 'optional' | 'always'
+  code: boolean; builtin: boolean; path: string | null; ext: '.md' | '.zip'; max_statements: number | null; error: string | null
+}
 export interface Preview { id: string; local: boolean; url: string; request: unknown }
 export interface Slice { shape: [number, number]; row: number; col: number; window: number; max: number; values: number[][] }
 
@@ -97,6 +105,17 @@ export interface Measured extends Trial { val: Pick<Result, 'total' | 'correct' 
 export interface Origin extends Measured {
   model: string; version: string; version_name: string; objective: Objective; base: BaseArch | null; recipe: Recipe
   reference: Measured; verdict: Verdict; proposals: Proposal[]; created: string
+}
+
+/** The values of stored matrices, as they are asked for. A ref names its content, so they never go stale. */
+const stored = new Map<string, number[][]>()
+export const matrixValue = (ref: string, i: number, j = 0): number | undefined => stored.get(ref)?.[i]?.[j]
+export async function matrixSlice(model: string, ref: string, row: number, col: number) {
+  const s = await call<Slice>(`/models/${model}/matrices/${ref}?row=${row}&col=${col}`)
+  if (!stored.has(ref)) stored.set(ref, [])
+  const m = stored.get(ref)!
+  s.values.forEach((r, i) => r.forEach((v, j) => { (m[s.row + i] ??= [])[s.col + j] = v }))
+  return s
 }
 
 interface Job<T> { id: string; status: 'running' | 'done' | 'failed' | 'cancelled'; progress: number; result: T; error: string | null; data?: unknown }
