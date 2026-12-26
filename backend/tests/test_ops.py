@@ -89,7 +89,7 @@ def test_an_old_version_still_opens(api, make, tmp_path):
 
 def test_operations_alone_can_be_evaluated_and_are_checked(api):
     assert run(api, [op("capa1.bias", [0, 8], None, "set", 0.0)])["status"] == "done"
-    for bad in (op("capa1.bias", [0, 9], None, "set", 0.0), op("capa1.bias", [0, 8], None, "add", 500.0)):
+    for bad in (op("capa1.bias", [0, 9], None, "set", 0.0), op("capa1.bias", [0, 8], None, "add", 1e39)):
         r = api.post(f"{M}/evaluate", json={"base": "original", "ops": [bad], "changes": []})
         assert r.status_code == 422, r.text
     assert api.post(f"{M}/evaluate", json={"base": "original", "changes": []}).status_code == 400

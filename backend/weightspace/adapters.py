@@ -422,6 +422,12 @@ class MLP2D:
                           f"Misclassified points, as (x, y, true class): {self._points(wrong, 80)}",
                           f"Sample of correctly classified points: {self._points(right[:40], 40)}"])
 
+    def llm_data(self, result: dict[str, Any]) -> list[dict[str, Any]]:
+        """The points of a result as data, for a protocol in Python."""
+        x, y = self.data["val"]
+        return [{"x": [round(v, 4) for v in x[i].tolist()], "class": int(y[i]), "predicted": p}
+                for i, p in zip(self.part_ids(result.get("part")), result["pred"])]
+
 
 FAMILIES: dict[str, type] = {FORMAT: MLP2D, FORMAT_2: MLP2D}  # The `format` of a file says which class opens it.
 

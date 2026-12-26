@@ -4,19 +4,39 @@ from __future__ import annotations
 import ast
 import math
 import re
+from dataclasses import dataclass
 from typing import Any
 
 import torch
 
+from . import matrices
 from .problem import Problem
 
 State = dict[str, torch.Tensor]
-Op = dict[str, Any]  # {"param", "rows": [a, b], "cols": [a, b] | None, "op": "set" | "mul" | "add", "value": float | list}
+# {"param", "rows": [a, b], "cols": [a, b] | None, "op": "set" | "mul" | "add", "value": float | list}. With "op": "matrix",
+# the whole parameter is replaced: "value" is None and "ref" says which file has the values.
+Op = dict[str, Any]
 
-MAX_ABS = 100.0  # Same limit as a change made weight by weight.
+MAX_ABS = 100.0
 MAX_CHARS = 300
 MAX_LIST = 64
 MAX_STATEMENTS = 256
+
+
+@dataclass(frozen=True)
+class Limits:
+    """What a protocol accepts from its statements. None is no limit. The core only requires finite values."""
+    statements: int | None = MAX_STATEMENTS
+    values: int | None = MAX_LIST  # In a list.
+    most: float | None = MAX_ABS  # Absolute value of a resulting weight.
+
+    @property
+    def chars(self) -> int | None:
+        return MAX_CHARS if self.values == MAX_LIST else self.values and MAX_CHARS + 24 * self.values
+
+
+LIMITS = Limits()
+FREE = Limits(None, None, None)
 
 _SIGNS = {"set": "=", "mul": "*=", "add": "+="}
 
@@ -100,11 +120,11 @@ def _shape(state: State, name: str, n: int, text: str) -> torch.Size:
     return shape
 
 
-def _fit_list(op: Op, n: int, text: str) -> None:
+def _fit_list(op: Op, n: int, text: str, limits: Limits) -> None:
     if not isinstance(op["value"], list):
         return
-    if len(op["value"]) > MAX_LIST:
-        raise _bad(n, text, f"a list has at most {MAX_LIST} values.", f"una llista té com a màxim {MAX_LIST} valors.")
+    if limits.values is not None and len(op["value"]) > limits.values:
+        raise _bad(n, text, f"a list has at most {limits.values} values.", f"una llista té com a màxim {limits.values} valors.")
     rows, cols = _length(op)
     if rows > 1 and cols > 1:
         raise _bad(n, text, "a list only fits part of one row, one column or a bias.",
@@ -114,11 +134,11 @@ def _fit_list(op: Op, n: int, text: str) -> None:
                    f"el rang té {rows * cols} pesos i la llista té {len(op['value'])} valors.")
 
 
-def parse_statement(text: str, state: State, n: int = 1) -> Op:
+def parse_statement(text: str, state: State, n: int = 1, limits: Limits = LIMITS) -> Op:
     """Reads one statement. `n` is its position, for the error message."""
-    if not isinstance(text, str) or len(text) > MAX_CHARS:
-        raise _bad(n, str(text), f"it must be a text of at most {MAX_CHARS} characters.",
-                   f"ha de ser un text de {MAX_CHARS} caràcters com a màxim.")
+    if not isinstance(text, str) or (limits.chars is not None and len(text) > limits.chars):
+        raise _bad(n, str(text), f"it must be a text of at most {limits.chars or MAX_CHARS} characters.",
+                   f"ha de ser un text de {limits.chars or MAX_CHARS} caràcters com a màxim.")
     form = ("expected name[range] followed by =, *=, += or -= and a number or a list of numbers.",
             "s'esperava nom[rang] seguit de =, *=, += o -= i un número o una llista de números.")
     # Parameter names have dots, so they are split off and checked against the model; only the rest is parsed.
@@ -150,7 +170,7 @@ def parse_statement(text: str, state: State, n: int = 1) -> Op:
         number = [-x for x in number] if isinstance(number, list) else -number
     op = {"param": name, "rows": spans[0], "cols": spans[1] if len(spans) == 2 else None,
           "op": {"=": "set", "*=": "mul", "+=": "add", "-=": "add"}[sign], "value": number}
-    _fit_list(op, n, text)
+    _fit_list(op, n, text, limits)
     return op
 
 
@@ -165,6 +185,12 @@ def check_op(state: State, op: Op, n: int = 1) -> Op:
         return isinstance(v, list) and len(v) == 2 and all(type(i) is int for i in v) and 0 <= v[0] < v[1] <= length
 
     ok = span(op.get("rows"), shape[0]) and (op.get("cols") is None if len(shape) == 1 else span(op.get("cols"), shape[1]))
+    if op.get("op") == "matrix":
+        ok = ok and op["rows"] == [0, shape[0]] and op.get("cols") == ([0, shape[1]] if len(shape) == 2 else None)
+        if not ok or tuple(matrices.load(op.get("ref")).shape) != tuple(shape):
+            raise _bad(n, text, f"the matrix must have the shape of {name}, {list(shape)}.",
+                       f"la matriu ha de tenir la forma de {name}, {list(shape)}.")
+        return whole(state, name, op["ref"], {k: v for k, v in op.items() if k in ("author", "reason")})
     value = op.get("value")
     values = value if isinstance(value, list) else [value]
     ok = ok and op.get("op") in _SIGNS and bool(values) and all(type(x) in (int, float) and math.isfinite(x) for x in values)
@@ -172,12 +198,25 @@ def check_op(state: State, op: Op, n: int = 1) -> Op:
         raise _bad(n, text, f"it is not a valid operation on {name}, of shape {list(shape)}.",
                    f"no és una operació vàlida sobre {name}, de forma {list(shape)}.")
     out = {**op, "value": [float(x) for x in value] if isinstance(value, list) else float(value)}
-    _fit_list(out, n, text)
+    _fit_list(out, n, text, FREE)
     return out
+
+
+def whole(state: State, name: str, ref: str, extra: dict[str, Any]) -> Op:
+    """The operation that replaces a parameter, with how many weights change and the biggest change."""
+    old, new = state[name], matrices.load(ref)
+    jump = (new.double() - old.double()).abs()
+    index = torch.unravel_index(jump.argmax(), jump.shape)
+    return {"param": name, "rows": [0, old.shape[0]], "cols": [0, old.shape[1]] if old.dim() == 2 else None, "op": "matrix",
+            "value": None, "ref": ref, "count": int((new != old).sum()),
+            "top": {"index": [int(i) for i in index], "before": float(old[index]), "after": float(new[index])}, **extra}
 
 
 def statement(op: Op, state: State) -> str:
     """The operation written as a statement, always the same way."""
+    if op["op"] == "matrix":
+        return f"{op['param']} = a new matrix ({size(op)} weights)"
+
     def span(v: list[int], length: int) -> str:
         if v == [0, length] and length > 1:
             return ":"
@@ -197,21 +236,24 @@ def _short(x: float) -> str:
     return text[:-2] if text.endswith(".0") else text
 
 
-def apply_ops(state: State, ops: list[Op]) -> State:
+def apply_ops(state: State, ops: list[Op], limits: Limits = FREE) -> State:
     """The weights after the operations, in order. The input is not modified."""
-    if len(ops) > MAX_STATEMENTS:
-        raise Problem(f"There are {len(ops)} statements and the maximum is {MAX_STATEMENTS}.",
-                      f"Hi ha {len(ops)} sentències i el màxim és {MAX_STATEMENTS}.", 422)
+    if limits.statements is not None and len(ops) > limits.statements:
+        raise Problem(f"There are {len(ops)} statements and the maximum is {limits.statements}.",
+                      f"Hi ha {len(ops)} sentències i el màxim és {limits.statements}.", 422)
     new = {k: v.clone() for k, v in state.items()}
     for n, op in enumerate(ops, 1):
         t = new[op["param"]]
         where = (slice(*op["rows"]),) if op["cols"] is None else (slice(*op["rows"]), slice(*op["cols"]))
-        value = op["value"]
+        value = matrices.load(op["ref"]) if op["op"] == "matrix" else op["value"]
         if isinstance(value, list):
             value = torch.tensor(value, dtype=t.dtype).reshape(t[where].shape)
-        result = value if op["op"] == "set" else t[where] * value if op["op"] == "mul" else t[where] + value
+        result = value if op["op"] in ("set", "matrix") else t[where] * value if op["op"] == "mul" else t[where] + value
         t[where] = result
-        if not bool((torch.isfinite(t[where]) & (t[where].abs() <= MAX_ABS)).all()):
-            raise _bad(n, statement(op, state), "some value ends up outside −100 to 100.",
-                       "algun valor queda fora de −100 a 100.")
+        if not bool(torch.isfinite(t[where]).all()):
+            raise _bad(n, statement(op, state), "some value is not finite.", "algun valor no és finit.")
+        if limits.most is not None and not bool((t[where].abs() <= limits.most).all()):
+            most = f"{limits.most:g}"
+            raise _bad(n, statement(op, state), f"some value ends up outside −{most} to {most}.",
+                       f"algun valor queda fora de −{most} a {most}.")
     return new

@@ -13,13 +13,14 @@ from typing import Any
 
 import torch
 
-from . import __version__
+from . import __version__, matrices
 from .adapters import Adapter, State, load_model
-from .edits import MAX_ABS, apply_ops, check_op, covers
+from .edits import apply_ops, check_op, covers
 from .i18n import tr
 from .problem import Problem
 
 ORIGINAL = "original"
+FORMAT = 3  # Of a saved version: 2 has operations and 3, whole matrices.
 
 
 def drain(steps) -> dict[str, Any]:
@@ -43,9 +44,9 @@ def check_changes(state: State, changes: list[dict[str, Any]]) -> list[dict[str,
         if not ok:
             raise Problem(f"Change {n}: position {index} is outside {name}, of shape {list(shape)}.",
                           f"Canvi {n}: la posició {index} no és dins de {name}, de forma {list(shape)}.", 422)
-        if type(value) not in (int, float) or not math.isfinite(value) or abs(value) > MAX_ABS:
-            raise Problem(f"Change {n}: the value must be a number between −100 and 100.",
-                          f"Canvi {n}: el valor ha de ser un número entre −100 i 100.", 422)
+        # Finite once stored: a large number may not fit in the type of the weights.
+        if type(value) not in (int, float) or not math.isfinite(torch.tensor(float(value), dtype=state[name].dtype)):
+            raise Problem(f"Change {n}: the value must be a finite number.", f"Canvi {n}: el valor ha de ser un número finit.", 422)
         key = (name, *index)
         if key in seen:
             raise Problem(f"Change {n}: {name}{index} appears more than once.", f"Canvi {n}: {name}{index} surt més d'una vegada.", 422)
@@ -104,6 +105,8 @@ class Workspace:
         self.adapter: Adapter = load_model(model_path)
         self.dir = root / self.name
         self.dir.mkdir(parents=True, exist_ok=True)
+        self.matrices = self.dir / "matrices"
+        matrices.register(self.matrices)
         self.lock = threading.Lock()
         self.versions: dict[str, dict[str, Any]] = {ORIGINAL: {
             "id": ORIGINAL, "name": "Original", "parent": None, "changes": [], "created": None,
@@ -116,6 +119,9 @@ class Workspace:
                               "Restore it or move the versions to another folder.",
                               f"La versió {v['id']} es va fer amb un altre fitxer de «{self.name}». "
                               "Recupera'l o mou les versions a una altra carpeta.", 409)
+            if v.get("format", 1) > FORMAT:
+                raise Problem(f"Version {v['id']} was saved by a newer WeightSpace Lab. Update the application to open it.",
+                              f"La versió {v['id']} es va desar amb un WeightSpace Lab més nou. Actualitza l'aplicació per obrir-la.", 409)
             self.versions[v["id"]] = v
 
     def _both(self, state: State) -> dict[str, Any]:
@@ -151,7 +157,7 @@ class Workspace:
                  "model_sha256": self.sha, "app_version": __version__, "provenance": provenance,
                  "evaluation": {"val": val, "test": test}}
             if ops:  # Without them the file is as it always was, and older applications read it right.
-                v.update(ops=list(ops), excluded=held, format=2)
+                v.update(ops=list(ops), excluded=held, format=3 if any(o["op"] == "matrix" for o in ops) else 2)
             tmp = self.dir / f"v{n}.tmp"
             tmp.write_text(json.dumps(v, ensure_ascii=False), "utf-8")
             os.replace(tmp, self.dir / f"v{n}.json")

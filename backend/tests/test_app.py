@@ -127,7 +127,7 @@ def test_an_evaluation_is_saved_only_once(api):
     assert api.post("/api/models/mlp-2d/versions", json={"evaluation": eid}).status_code == 409
 
 
-@pytest.mark.parametrize("bad", [{"param": "res"}, {"index": [0]}, {"index": [-1, 0]}, {"index": [8, 0]}, {"after": 101}])
+@pytest.mark.parametrize("bad", [{"param": "res"}, {"index": [0]}, {"index": [-1, 0]}, {"index": [8, 0]}, {"after": 1e39}])
 def test_invalid_changes(api, bad):
     r = api.post("/api/models/mlp-2d/evaluate", json={"base": "original", "changes": [{**CHANGE, **bad}]})
     assert r.status_code == 422 and r.json()["error"]

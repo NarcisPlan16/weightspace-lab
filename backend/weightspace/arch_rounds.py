@@ -100,9 +100,13 @@ class ArchRun(Run):
         return architecture_task(self.spec["size"], self.spec["max_edits"] if self.improve else None)
 
     def compose(self, goal: str) -> str:
-        return arch_brief(self.w, self.spec["objective"], self.ref, goal, base_known=self.spec["known"],
+        self.opening = arch_brief(self.w, self.spec["objective"], self.ref, goal, base_known=self.spec["known"],
                           best=None if self.best is self.ref else self.best, last=self.last,
                           history=[*self.evals_before, *self.evals], error=self.error, judge=self.judge)
+        return self.opening
+
+    def converse(self, first: dict[str, Any]) -> Reply | None:
+        return self.send(self.again(first))
 
     def read(self, reply: Reply) -> dict[str, Any]:
         return reply.architecture()
