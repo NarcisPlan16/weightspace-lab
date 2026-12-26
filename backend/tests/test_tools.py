@@ -244,3 +244,20 @@ def test_a_family_that_cannot_be_inspected_has_no_neuron_tools():
     out = tools.run("try", {"statements": ["dec.bias[1] = 0.3"]})
     assert "Weights changed: 1" in out and "error" in out and not out.startswith("Error")
     assert parse_statement("dec.bias[1] = 0.3", ae.state)  # The same language for every family.
+
+
+def test_examples_of_a_half_only_list_its_own_points(tmp_path):
+    from weightspace.adapters import MLP2D, train_example
+    train_example(tmp_path / "m.pt")
+    a = MLP2D.load(tmp_path / "m.pt")
+    x, y = a.data["val"]
+    confirm = a.part_ids("confirm")
+    x[confirm] = 7.777  # Recognisable: none of these may reach the LLM.
+    steps = a.evaluate(a.state, "val", part="explore")
+    while True:
+        try:
+            next(steps)
+        except StopIteration as end:
+            text = a.llm_examples(end.value)
+            break
+    assert "7.777" not in text and "Validation: " in text

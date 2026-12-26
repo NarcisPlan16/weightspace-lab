@@ -417,7 +417,7 @@ class MLP2D:
 
     def llm_examples(self, result: dict[str, Any]) -> str:
         wrong = self._diff(result, result)[2]
-        right = [i for i in range(len(result["pred"])) if i not in set(wrong)]
+        right = [i for i in self.part_ids(result.get("part")) if i not in set(wrong)]
         return "\n".join([f"Validation: {result['correct']} correct out of {result['total']}.",
                           f"Misclassified points, as (x, y, true class): {self._points(wrong, 80)}",
                           f"Sample of correctly classified points: {self._points(right[:40], 40)}"])
