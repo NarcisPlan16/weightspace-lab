@@ -132,3 +132,16 @@ def test_cached_input_is_billed_at_its_price(api, fake):
         view = api.get(f"/api/runs/{view['id']}").json()
     assert view["tokens"]["input"] == 4000
     assert view["cost"] == pytest.approx(2 * (1000 * 1.25 + 1000 * 0.1) / 1000)  # "m" has the usual read rate.
+
+
+def test_evaluated_patches_reach_the_llm_as_exploration_only(api, fake):
+    """By hand: the current patch and the history were evaluated on all of validation."""
+    done = []
+    for value in (1, 2):
+        job = wait(api, api.post(f"{M}/evaluate", json={"base": "original", "changes": [
+            {"param": "capa3.bias", "index": [0], "after": value, "author": "manual"}]}).json())
+        done.append(job["result"]["evaluation"])
+    r = ask(api, tools=TOOLS, evaluation=done[1], history=done[:1])
+    assert r.status_code == 200, r.text
+    text = r.json()["request"]["messages"][0]["content"]
+    assert "out of 100" in text and "out of 200" not in text and "/200" not in text
