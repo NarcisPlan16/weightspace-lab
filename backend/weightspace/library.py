@@ -5,11 +5,14 @@ import base64
 import binascii
 import hashlib
 import io
+import lzma
 import os
 import re
+import threading
 import unicodedata
 import uuid
 import zipfile
+import zlib
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -62,6 +65,7 @@ def renamed(text: str, name: str, description: str | None = None) -> str:
 class Library:
     def __init__(self, root: Path):
         self.root = root
+        self.lock = threading.RLock()  # So that nobody reads one file of a protocol and the other of the next.
 
     def ids(self) -> list[str]:
         if not self.root.is_dir():
@@ -77,14 +81,15 @@ class Library:
 
     def files(self, id: str) -> dict[str, str]:
         folder, out = self.folder(id), {}
-        for name in FILES:
-            try:
-                with open(folder / name, "rb") as f:
-                    out[name] = text_of(name, f.read(MAX_BYTES + 1))
-            except FileNotFoundError:
-                continue
-            except OSError:
-                raise Problem(f"{name} could not be read.", f"No s'ha pogut llegir {name}.", 422) from None
+        with self.lock:
+            for name in FILES:
+                try:
+                    with open(folder / name, "rb") as f:
+                        out[name] = text_of(name, f.read(MAX_BYTES + 1))
+                except FileNotFoundError:
+                    continue
+                except OSError:
+                    raise Problem(f"{name} could not be read.", f"No s'ha pogut llegir {name}.", 422) from None
         return out
 
     def load(self, id: str) -> template.Template:
@@ -113,19 +118,47 @@ class Library:
     def free_name(self, name: str) -> str:
         taken = {(p["name"].lower()) for p in self.list()}
         stem = re.sub(r" \d+$", "", name)[:70]
-        return next(x for n in range(2, 10_000) if (x := f"{stem} {n}").lower() not in taken and not (self.root / slug(x)).exists())
+        return next(x for n in range(2, 10_000) if (x := f"{stem} {n}").lower() not in taken)
+
+    def free_id(self, name: str) -> str:
+        """A folder that does not exist, not even with other capitals: some disks do not tell them apart."""
+        taken = {p.name.casefold() for p in self.root.iterdir()} if self.root.is_dir() else set()
+        stem = slug(name)
+        return next(x for n in range(1, 10_000) if (x := stem if n == 1 else f"{stem}-{n}") not in taken)
 
     def write(self, id: str, files: dict[str, str]) -> dict[str, Any]:
-        folder = self.root / id
-        folder.mkdir(parents=True, exist_ok=True)
-        for name in FILES:
-            if name in files:
-                tmp = folder / f".{uuid.uuid4().hex}.tmp"
-                tmp.write_text(files[name], "utf-8", newline="\n")
-                os.replace(tmp, folder / name)
-            else:
-                (folder / name).unlink(missing_ok=True)
-        return self.show(id)
+        """Both files or none: if one cannot be replaced, the other goes back to what it was."""
+        folder, mark = self.root / id, uuid.uuid4().hex
+        aside = {name: (folder / f".{mark}-{name}.new", folder / f".{mark}-{name}.old") for name in FILES}
+        done: list[str] = []
+        with self.lock:
+            try:
+                folder.mkdir(parents=True, exist_ok=True)
+                for name, text in files.items():
+                    aside[name][0].write_text(text, "utf-8", newline="\n")
+                for name in FILES:
+                    new, old = aside[name]
+                    if (folder / name).exists():
+                        os.replace(folder / name, old)
+                    done.append(name)
+                    if name in files:
+                        os.replace(new, folder / name)
+            except OSError:
+                for name in done:
+                    if aside[name][1].exists():
+                        os.replace(aside[name][1], folder / name)
+                    else:
+                        (folder / name).unlink(missing_ok=True)
+                raise Problem("The protocol could not be saved. Close its files if they are open in another program and try again.",
+                              "No s'ha pogut desar el protocol. Tanca'n els fitxers si els tens oberts en un altre programa i torna-ho a provar.",
+                              409) from None
+            finally:
+                for path in (p for pair in aside.values() for p in pair):
+                    try:
+                        path.unlink(missing_ok=True)
+                    except OSError:
+                        pass  # A hidden leftover does no harm.
+            return self.show(id)
 
     def duplicate(self, id: str) -> dict[str, Any]:
         files, now = self.files(id), self.show(id)
@@ -133,7 +166,7 @@ class Library:
         # One with errors is copied as it is: its heading may be what is wrong.
         if not now["error"]:
             files[template.FILE] = renamed(files[template.FILE], name, now["description"] if id == DEFAULT else None)
-        return self.write(slug(name), files)
+        return self.write(self.free_id(name), files)
 
     def download(self, id: str) -> tuple[str, bytes]:
         files = self.files(id)
@@ -180,33 +213,42 @@ class Library:
                                       f"El .zip porta un fitxer que no és d'un protocol: {info.filename[:80]}.", 422)
                     with z.open(info) as f:
                         files[path.name] = text_of(path.name, f.read(MAX_BYTES + 1))
-        except (zipfile.BadZipFile, RuntimeError, NotImplementedError, OSError, EOFError):
+        except (zipfile.BadZipFile, zlib.error, lzma.LZMAError, RuntimeError, NotImplementedError, OSError, EOFError):
             raise Problem("The .zip could not be read.", "No s'ha pogut llegir el .zip.", 422) from None
         return files
 
-    def same(self, name: str) -> str | None:
-        """The user's protocol that an upload with this name would replace."""
-        return next((p["id"] for p in self.list() if not p["builtin"] and (p["name"].lower() == name.lower() or p["id"] == slug(name))), None)
+    def same(self, name: str) -> dict[str, Any] | None:
+        """The user's protocol with this name: the one an upload would replace. Its folder may be called otherwise."""
+        found = [p for p in self.list() if not p["builtin"] and p["name"].casefold() == name.casefold()]
+        return next((p for p in found if p["id"] == slug(name)), found[0] if found else None)
 
     def inspect(self, filename: str, content: str) -> dict[str, Any]:
         p, name = self.unpack(filename, content)
-        return {"name": name, "files": [f for f in FILES if f in p.files], "code": p.files.get(worker.FILE), "exists": self.same(name),
-                "copy_name": self.free_name(name)}
+        old = self.same(name)
+        return {"name": name, "files": [f for f in FILES if f in p.files], "code": p.files.get(worker.FILE), "exists": old and old["id"],
+                "loses_code": bool(old and old["code"] and not p.code), "copy_name": self.free_name(name)}
 
-    def add(self, filename: str, content: str, mode: str, name: str | None, allow_code: bool) -> dict[str, Any]:
+    def add(self, filename: str, content: str, mode: str, name: str | None, allow_code: bool, target: str | None = None) -> dict[str, Any]:
+        """`target` is the protocol the user agreed to replace."""
         p, found = self.unpack(filename, content)
         if p.code and not allow_code:
             raise Problem("This protocol has code. Review it and allow it to upload the protocol.",
                           "Aquest protocol porta codi. Revisa'l i permet-lo per pujar el protocol.", 409)
-        files, wanted = dict(p.files), " ".join((name or "").split())[:80] or found
-        taken = self.same(wanted if mode != "replace" else found)
-        if mode == "replace" and taken:
-            return self.write(taken, files)
-        if taken or slug(wanted) in self.ids():
+        files = dict(p.files)
+        if mode == "replace":
+            old = self.same(found)
+            if not old or old["id"] != target:
+                raise Problem("The protocol to replace has changed since you chose the file. Choose it again.",
+                              "El protocol que s'ha de substituir ha canviat des que has triat el fitxer. Torna'l a triar.", 409)
+            if not p.name:  # It keeps the name it had.
+                files[template.FILE] = renamed(files[template.FILE], old["name"])
+            return self.write(old["id"], files)
+        wanted = " ".join((name or "").split())[:80] or found
+        if self.same(wanted):
             raise Problem(f"There is already a protocol called “{wanted}”. Choose another name.",
                           f"Ja hi ha un protocol que es diu «{wanted}». Tria un altre nom.", 409)
         files[template.FILE] = renamed(files[template.FILE], wanted)
-        return self.write(slug(wanted), files)
+        return self.write(self.free_id(wanted), files)
 
 
 def stamp(p: template.Template) -> dict[str, Any]:

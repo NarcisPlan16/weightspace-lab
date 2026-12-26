@@ -104,7 +104,7 @@ function Request({ p, base, url, place, goal, onLoad }: PartProps & { place: str
   if (!now) return <p className="muted" role="status">{t('Loading…', 'Carregant…')}</p>
   return <>
     <div className="with-action">
-      <p>{t('With', 'Amb')} <strong>{place}</strong>: {t(`about ${grouped(now.tokens)} tokens.`, `uns ${grouped(now.tokens)} tokens.`)} <span className="muted">{t('Nothing has been sent.', "No s'ha enviat res.")}</span></p>
+      <p>{t('With', 'Amb')} <strong>{place}</strong>: {t(`about ${grouped(now.tokens)} tokens.`, `uns ${grouped(now.tokens)} tokens.`)} <span className="muted">{t('It is that of a first round, without a patch or earlier rounds. Nothing has been sent.', "És la d'una primera ronda, sense millora ni rondes anteriors. No s'ha enviat res.")}</span></p>
       {reload(t('Reload', 'Recarrega'))}
     </div>
     <pre tabIndex={0} aria-label={t('Exact request', 'Petició exacta')}>{now.text}</pre>
@@ -144,7 +144,7 @@ function Reading({ base, url }: PartProps) {
   </form>
 }
 
-interface Inspected { name: string; files: string[]; code: string | null; exists: string | null; copy_name: string }
+interface Inspected { name: string; files: string[]; code: string | null; exists: string | null; loses_code: boolean; copy_name: string }
 
 const base64 = (f: File) => new Promise<string>((ok, no) => {
   const r = new FileReader()
@@ -177,7 +177,7 @@ function UploadForm({ onDone, onCancel }: { onDone: (p: Protocol) => Promise<voi
   const save = async () => {
     setBusy(true); setError('')
     const as = got!.exists === null ? 'new' : mode
-    try { await onDone(await call<Protocol>('/protocols', { ...file, mode: as, ...(as === 'copy' ? { name: name.trim() } : {}), allow_code: got!.code !== null })) }
+    try { await onDone(await call<Protocol>('/protocols', { ...file, mode: as, ...(as === 'copy' ? { name: name.trim() } : as === 'replace' ? { target: got!.exists } : {}), allow_code: got!.code !== null })) }
     catch (e) { setError((e as Error).message); setBusy(false) }
   }
   const drop = (e: DragEvent) => { e.preventDefault(); if (!busy) void inspect(e.dataTransfer.files[0]) }
@@ -200,6 +200,7 @@ function UploadForm({ onDone, onCancel }: { onDone: (p: Protocol) => Promise<voi
         {option('replace', t('Replace it', 'Substitueix-lo'))}
         {option('copy', t('Save a copy', "Desa'n una còpia"))}
         {mode === 'copy' && <label className="copy-name">{t('Name of the copy', 'Nom de la còpia')}<input required maxLength={80} value={name} onChange={e => { setName(e.target.value); setError('') }} /></label>}
+        {mode === 'replace' && got.loses_code && <p className="warn">{t('The current one has a protocol.py and this file does not: it will be deleted.', "L'actual té un protocol.py i aquest fitxer no en porta: s'esborrarà.")}</p>}
         <p className="muted small">{t('Versions made with the old protocol keep their own copy of it.', 'Les versions fetes amb el protocol antic en conserven la seva còpia.')}</p>
       </fieldset>}
       {code && <>

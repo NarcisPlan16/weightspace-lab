@@ -57,7 +57,7 @@ At least rounds, time or cost must be set. If you tolerate more than one API err
 Tokens, maximum changes and the model's context are under **Reply options**.
 
 - Max tokens per reply: with Claude, 64,000 by default, or the model's maximum if lower. Reasoning uses them too.
-- Max changes per proposal, when the reply is read as statements: 64 by default, up to 256. One statement can change a whole matrix. A protocol can set a lower maximum.
+- Max changes per proposal, when the reply is read as statements: 64 by default, up to 256 with the default protocol. One statement can change a whole matrix. Each protocol sets its own maximum.
 - With the default protocol, the weights are sent as whole numbers with one scale per matrix, with an error below 0.5 % of the largest value in each.
 - A request is rejected if its estimate, on the high side, does not fit the model's context. Claude's API reports it; for other providers you enter it, 200,000 tokens by default. Large networks cost a lot: a model with 132,609 weights is a few hundred thousand tokens per request.
 - With a high effort, raise the wait per reply too.

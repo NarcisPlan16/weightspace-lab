@@ -187,6 +187,7 @@ class AddIn(UploadIn):
     mode: Literal["new", "replace", "copy"] = "new"
     name: str | None = Field(None, max_length=200)
     allow_code: bool = False
+    target: str | None = Field(None, max_length=200)
 
 
 class RequestIn(BaseModel):
@@ -484,7 +485,7 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
     @app.post("/api/protocols")
     def add_protocol(body: AddIn):
         with saving:
-            return library.add(body.filename, body.content, body.mode, body.name, body.allow_code)
+            return library.add(body.filename, body.content, body.mode, body.name, body.allow_code, body.target)
 
     @app.post("/api/protocols/{pid}/duplicate")
     def duplicate_protocol(pid: str):

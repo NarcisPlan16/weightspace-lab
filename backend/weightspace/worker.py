@@ -7,6 +7,7 @@ import json
 import os
 import queue
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -57,7 +58,7 @@ def run(code: str, hook: str, ctx: Context, answer: str = "") -> tuple[str, dict
         # The provider's keys are not for the protocol.
         env = {k: v for k, v in os.environ.items() if not re.search(r"KEY|TOKEN|SECRET|PASSWORD", k, re.I)}
         p = subprocess.Popen([sys.executable, "-P", str(CHILD)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                             cwd=folder, env={**env, "PYTHONUTF8": "1"}, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                             cwd=folder, env={**env, "PYTHONUTF8": "1"}, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), start_new_session=os.name == "posix")
         lines: queue.Queue[bytes | None] = queue.Queue()
         printed: deque[bytes] = deque(maxlen=20)
 
@@ -76,11 +77,11 @@ def run(code: str, hook: str, ctx: Context, answer: str = "") -> tuple[str, dict
         try:
             done = _talk(p, lines, job, ctx)
         finally:
-            p.kill()
-            p.wait()
+            _kill(p)
             for t in readers:
-                t.join(5)
-            for f in (p.stdin, p.stdout, p.stderr):
+                t.join(1)
+            # A program left running by the protocol may still hold a pipe, and closing it here would wait for that program.
+            for f in (p.stdin, *(f for t, f in zip(readers, (p.stdout, p.stderr)) if not t.is_alive())):
                 try:
                     f.close()
                 except OSError:
@@ -103,6 +104,23 @@ def run(code: str, hook: str, ctx: Context, answer: str = "") -> tuple[str, dict
         return out["kind"], data
 
 
+def _kill(p: subprocess.Popen) -> None:
+    """The process and those it started, as far as the system can tell."""
+    if os.name == "posix":
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    elif p.poll() is None:
+        try:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True, timeout=10,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    p.kill()
+    p.wait()
+
+
 def _talk(p: subprocess.Popen, lines: queue.Queue, job: dict[str, Any], ctx: Context) -> dict[str, Any]:
     end = time.monotonic() + SECONDS
 
@@ -115,13 +133,13 @@ def _talk(p: subprocess.Popen, lines: queue.Queue, job: dict[str, Any], ctx: Con
 
     send(job)
     while True:
+        ctx.check()
+        if time.monotonic() > end:
+            raise Problem(f"{FILE} was stopped: it did not finish in {SECONDS} seconds.",
+                          f"S'ha aturat {FILE}: no ha acabat en {SECONDS} segons.", 422)
         try:
             line = lines.get(timeout=0.2)
         except queue.Empty:
-            ctx.check()
-            if time.monotonic() > end:
-                raise Problem(f"{FILE} was stopped: it did not finish in {SECONDS} seconds.",
-                              f"S'ha aturat {FILE}: no ha acabat en {SECONDS} segons.", 422) from None
             continue
         try:
             message = json.loads(line) if line is not None else None
@@ -165,4 +183,4 @@ class Scripted(Template):
         if "reply" not in self.hooks:
             return super().reply(ctx, answer)
         kind, data = run(self.files[FILE], "reply", ctx, answer.text)
-        return Ask(str(data["text"])) if kind == "Ask" else Proposal(**{**data, "summary": str(data["summary"])[:600]})
+        return Ask(data["text"]) if kind == "Ask" else Proposal(**data)

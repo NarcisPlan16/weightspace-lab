@@ -12,7 +12,7 @@ Un protocol és una carpeta, `data/protocols/<nom>/`, amb un fitxer de text, `pr
 
 1. A la pestanya **Proposta**, sota el proveïdor, el model i l'effort, obre **Veure i gestionar** al costat de **Protocol**. Selecciona **Per defecte** i prem **Duplica**.
 2. Edita la còpia. Pots obrir-ne la carpeta a VS Code, o bé prémer **Descarrega**, editar el fitxer i tornar-lo amb **Puja un protocol**.
-3. Comprova'l. **Petició exacta** ensenya el que s'enviaria amb la versió oberta i el teu objectiu. A **Prova de lectura**, enganxa una resposta i prem **Comprova la lectura** per veure què canviaria. Cap de les dues coses envia res ni afegeix canvis a la millora.
+3. Comprova'l. **Petició exacta** ensenya el que s'enviaria amb la versió oberta i el teu objectiu en una primera ronda, sense millora ni rondes anteriors. A **Prova de lectura**, enganxa una resposta i prem **Comprova la lectura** per veure què canviaria. Cap de les dues coses envia res ni afegeix canvis a la millora.
 4. Prem **Fes servir aquest**, o tria'l a **Protocol**, i demana una proposta com sempre.
 
 Els fitxers es tornen a llegir a cada previsualització: desa i prem **Recarrega**, o **Torna-ho a comprovar** després d'un error. Una petició ja preparada conserva el protocol amb què es va fer.
@@ -282,7 +282,7 @@ capa1.bias[0:3] += 0.5
 Faci el que faci el protocol, l'aplicació:
 
 - No li dona cap dada de prova i, amb consultes i proves, res de la meitat de confirmació de la validació. El codi de Python que llegeixi fitxers pel seu compte en queda fora.
-- Només envia una ronda de proposta després que hagis vist la primera petició. En automàtic, confirmes la primera i els límits.
+- Amb un proveïdor extern, només envia una ronda de proposta després que hagis vist la primera petició. En automàtic, confirmes la primera i els límits.
 - Rebutja la proposta sencera si hi ha res que no és vàlid: un paràmetre desconegut, una forma incorrecta, un valor no finit, una sentència fora dels límits o cap canvi.
 - Manté la teva decisió en els pesos que has posat a mà o has descartat, i rebutja les propostes repetides.
 - Mesura ella mateixa el resultat, i no modifica mai l'original.

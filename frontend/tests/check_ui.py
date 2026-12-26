@@ -748,7 +748,7 @@ def protocols(page, expect):
     expect(pane.get_by_role("heading", name="Protocols")).to_be_focused()
     expect(page.locator(".ask #goal")).to_be_hidden()
     expect(pane.get_by_label("Exact request", exact=True)).to_contain_text("Keep the goal")
-    expect(pane).to_contain_text(re.compile(r"With mlp-2d, Original: about [\d,]+ tokens\. Nothing has been sent\."))
+    expect(pane).to_contain_text(re.compile(r"With mlp-2d, Original: about [\d,]+ tokens\. .*Nothing has been sent\."))
     expect(pane).to_contain_text("It comes with the app and cannot be modified.")
     shot("protocol-request")
 

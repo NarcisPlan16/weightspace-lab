@@ -12,7 +12,7 @@ A protocol is a folder, `data/protocols/<name>/`, with a text file, `protocol.md
 
 1. In the **Proposal** tab, under provider, model and effort, open **View and manage** next to **Protocol**. Select **Default** and press **Duplicate**.
 2. Edit the copy. Either open its folder in VS Code, or press **Download**, edit the file and bring it back with **Upload a protocol**.
-3. Check it. **Exact request** shows what would be sent for the open version and your goal. In **Reading test**, paste a reply and press **Check the reading** to see what would change. Neither sends anything or adds changes to the patch.
+3. Check it. **Exact request** shows what would be sent for the open version and your goal in a first round, without a patch or earlier rounds. In **Reading test**, paste a reply and press **Check the reading** to see what would change. Neither sends anything or adds changes to the patch.
 4. Press **Use this one**, or choose it under **Protocol**, and ask for a proposal as usual.
 
 The files are read again on each preview, so save and press **Reload**, or **Check again** after an error. A request that is already prepared keeps the protocol it was made with.
@@ -280,7 +280,7 @@ capa1.bias[0:3] += 0.5
 Whatever the protocol, the app itself:
 
 - Hands the protocol no test data and, with queries and trials, nothing from the confirmation half of validation. Python code that reads files on its own is outside this.
-- Sends a proposal round only after you have seen the first request. In automatic mode, you confirm the first one and the limits.
+- With an external provider, sends a proposal round only after you have seen the first request. In automatic mode, you confirm the first one and the limits.
 - Rejects the whole proposal if anything in it is not valid: an unknown parameter, a wrong shape, a value that is not finite, a statement outside the limits, or no change at all.
 - Keeps your decision on weights you set by hand or discarded, and rejects repeated proposals.
 - Measures the result itself, and never modifies the original.

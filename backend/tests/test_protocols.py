@@ -273,11 +273,11 @@ def test_duplicate_download_and_upload_again(api, tmp_path):
     assert 'filename="per-defecte-2.md"' in r.headers["content-disposition"]
     up = {"filename": "x.md", "content": b64(r.content.replace(b"You are the weight editor", b"You are my editor"))}
     seen = api.post("/api/protocols/inspect", json=up).json()
-    assert seen == {"name": "Per defecte 2", "files": ["protocol.md"], "code": None, "exists": p["id"], "copy_name": "Per defecte 4"}
+    assert seen == {"name": "Per defecte 2", "files": ["protocol.md"], "code": None, "exists": p["id"], "loses_code": False, "copy_name": "Per defecte 4"}
     assert api.post("/api/protocols", json=up).status_code == 409
     copy = api.post("/api/protocols", json={**up, "mode": "copy", "name": seen["copy_name"]}).json()
     assert copy["name"] == "Per defecte 4" and copy["id"] != p["id"]
-    assert api.post("/api/protocols", json={**up, "mode": "replace"}).json()["id"] == p["id"]
+    assert api.post("/api/protocols", json={**up, "mode": "replace", "target": p["id"]}).json()["id"] == p["id"]
     assert "my editor" in (tmp_path / "protocols" / p["id"] / "protocol.md").read_text("utf-8")
 
 
@@ -290,7 +290,7 @@ def test_code_needs_permission_and_goes_when_replaced_without_it(api, tmp_path):
     assert p["id"] == "pesos-en-csv" and p["code"]
     with zipfile.ZipFile(io.BytesIO(api.get(f"/api/protocols/{p['id']}/download").content)) as z:
         assert sorted(z.namelist()) == ["protocol.md", "protocol.py"]
-    p = api.post("/api/protocols", json={"filename": "p.md", "content": b64(md), "mode": "replace"}).json()
+    p = api.post("/api/protocols", json={"filename": "p.md", "content": b64(md), "mode": "replace", "target": p["id"]}).json()
     assert not p["code"] and not (tmp_path / "protocols/pesos-en-csv/protocol.py").exists()
 
 
@@ -336,3 +336,134 @@ def test_another_family_uses_protocols(tmp_path, monkeypatch):
     put(tmp_path, "py", code="def request(ctx):\n    return Request(messages=f'{list(ctx.weights)} {ctx.examples}')")
     c = TestClient(create_app(tmp_path))
     assert "[]" in c.post("/api/models/tiny/protocols/py/preview", json={"base": "original", "goal": ""}).json()["text"]
+
+
+def test_replacing_goes_by_name_and_never_by_folder(api, tmp_path):
+    md = lambda name: HEAD.format(name=name, reads="matrices") + ASK
+    up = lambda name: {"filename": "x.md", "content": b64(md(name) + "new")}
+    text = lambda id: (tmp_path / "protocols" / id / "protocol.md").read_text("utf-8")
+    put(tmp_path, "alpha", md("Beta"))
+    put(tmp_path, "beta", md("Alpha"))
+    assert api.post("/api/protocols/inspect", json=up("Alpha")).json()["exists"] == "beta"
+    assert api.post("/api/protocols", json={**up("Alpha"), "mode": "replace", "target": "alpha"}).status_code == 409
+    assert api.post("/api/protocols", json={**up("Alpha"), "mode": "replace", "target": "beta"}).status_code == 200
+    assert text("alpha") == md("Beta") and text("beta").endswith("new")
+    put(tmp_path, "CSV", md("Weights table"))  # On Windows, “csv” would be this same folder.
+    p = api.post("/api/protocols", json=up("csv")).json()
+    assert p["id"] == "csv-2" and text("CSV") == md("Weights table")
+
+
+def test_replacing_keeps_the_name_and_says_that_code_is_lost(api, tmp_path):
+    put(tmp_path, "pesos-csv", HEAD.format(name="Pesos CSV", reads="matrices") + ASK, CSV)
+    up = {"filename": "pesos csv.md", "content": b64(ASK)}
+    seen = api.post("/api/protocols/inspect", json=up).json()
+    assert seen["exists"] == "pesos-csv" and seen["loses_code"]
+    assert api.post("/api/protocols", json={**up, "mode": "replace", "target": "pesos-csv"}).json()["name"] == "Pesos CSV"
+
+
+def test_a_failure_while_saving_leaves_what_there_was(api, tmp_path, monkeypatch):
+    from weightspace import library
+    put(tmp_path, code=CSV)
+    folder, real = tmp_path / "protocols/mine", library.os.replace
+    before = {f.name: f.read_bytes() for f in folder.iterdir()}
+
+    def fails(a, b):
+        if str(b).endswith("protocol.py") and str(a).endswith(".new"):
+            raise PermissionError
+        real(a, b)
+
+    monkeypatch.setattr(library.os, "replace", fails)
+    files = {"protocol.md": HEAD.format(name="mine", reads="matrices") + ASK + "new", "protocol.py": CSV + "# new"}
+    r = api.post("/api/protocols", json={"filename": "p.zip", "content": zipped(files), "mode": "replace", "target": "mine", "allow_code": True})
+    assert r.status_code == 409 and {f.name: f.read_bytes() for f in folder.iterdir()} == before
+
+
+def test_a_damaged_zip_is_explained(api):
+    raw = io.BytesIO()
+    with zipfile.ZipFile(raw, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("protocol.md", "".join(chr(33 + i * 7 % 90) for i in range(5000)))
+    raw = bytearray(raw.getvalue())
+    raw[60:90] = b"\xff" * 30
+    assert api.post("/api/protocols/inspect", json={"filename": "p.zip", "content": b64(bytes(raw))}).status_code == 422
+
+
+@pytest.mark.parametrize("body", ["while True: ctx.field('goal')", "import subprocess; subprocess.Popen(['sleep', '20']); return Request(messages='x')",
+                                  "import subprocess; subprocess.Popen(['sleep', '20'], start_new_session=True); return Request(messages='x')"])
+def test_nothing_a_protocol_does_keeps_the_application_waiting(api, tmp_path, monkeypatch, body):
+    monkeypatch.setattr(worker, "SECONDS", 2)
+    put(tmp_path, code=f"def request(ctx):\n    {body}")
+    start = time.monotonic()
+    r = api.post(f"{M}/protocols/mine/preview", json={"base": "original", "goal": "g"})
+    assert time.monotonic() - start < 8 and r.status_code == (422 if "while" in body else 200)
+
+
+def test_cancelling_stops_a_protocol_that_keeps_asking(api, fake, tmp_path):
+    put(tmp_path, text="---\ntools: always\n---\n" + ASK, code="def reply(ctx, answer):\n    while True: ctx.query('stats', {'target': 'capa1'})")
+    j = api.post(f"/api/previews/{ask(api, protocol='mine', tools={'queries': 1, 'trials': 0}).json()['id']}/send").json()
+    time.sleep(1)
+    api.post(f"/api/jobs/{j['id']}/cancel")
+    end = time.monotonic() + 5
+    while (now := api.get(f"/api/jobs/{j['id']}").json())["status"] == "running" and time.monotonic() < end:
+        time.sleep(0.05)
+    assert now["status"] == "cancelled"
+
+
+def test_the_time_of_a_run_includes_the_protocol(api, fake, tmp_path):
+    put(tmp_path, code="import time\ndef reply(ctx, answer):\n    time.sleep(30)")
+    run = finish(api, go(api, auto(api, protocol="mine", limits={"rounds": 3, "seconds": 2})))
+    assert run["reason"] == "time" and run["elapsed"] < 6 and not run["rounds"]
+    [f] = (tmp_path / "proposals").glob("*.json")
+    assert json.loads(f.read_text("utf-8"))["reply"]
+
+
+def test_half_a_character_breaks_nothing(api, fake, tmp_path):
+    code = """
+import json
+def request(ctx): return Request(system="a\\ud83d", messages="b\\ud83d")
+def reply(ctx, answer): return Proposal(json.loads(answer.text)["summary"], ["capa3.bias[0] = 3"])
+"""
+    put(tmp_path, code=code)
+    fake.replies = ['{"summary": "ok \\ud83d"}']
+    j = outcome(api, ask(api, protocol="mine"))
+    assert j["status"] == "done" and j["result"]["summary"] == "ok ?"
+
+
+def test_the_criteria_are_told_in_english(api, tmp_path):
+    put(tmp_path, text="# User\n{{criteria}}")
+    assert "Validation accuracy" in auto(api, protocol="mine").json()["request"]["messages"][0]["content"]
+
+
+def test_an_indented_example_keeps_its_shape(api, tmp_path):
+    put(tmp_path, text="# User\n\n  a\n    b\n \n    c\n  d\n")
+    assert api.post(f"{M}/protocols/mine/preview", json={"base": "original", "goal": ""}).json()["text"] == "USER\n  a\n    b\n\n    c\n  d"
+
+
+def test_a_schema_that_is_not_json_is_explained_before_sending(api, tmp_path):
+    put(tmp_path, code="def request(ctx):\n    return Request(messages='x', schema={'a': float('nan')})")
+    assert api.post(f"{M}/protocols/mine/preview", json={"base": "original", "goal": ""}).status_code == 422
+    assert ask(api, protocol="mine").status_code == 422
+
+
+def test_an_old_version_without_every_metric_still_works_with_python(api, tmp_path):
+    api.get(M)
+    put(tmp_path, code="def request(ctx):\n    return Request(messages=str(sorted(ctx.metrics)))")
+    from weightspace import context
+    real = context.Context._ref.func
+    context.Context._ref.func = lambda self: {k: v for k, v in real(self).items() if k != "loss"}
+    try:
+        text = api.post(f"{M}/protocols/mine/preview", json={"base": "original", "goal": ""}).json()["text"]
+    finally:
+        context.Context._ref.func = real
+    assert "accuracy" in text and "loss" not in text
+
+
+def test_what_was_done_by_hand_wins_over_a_matrix(api, fake, tmp_path):
+    put(tmp_path)
+    fake.replies = [matrices(("capa1.weight", WHOLE))]
+    hand = {"param": "capa1.weight", "index": [0, 0], "after": 7, "author": "manual"}
+    off = {"param": "capa1.weight", "index": [1, 0], "after": 9, "author": "llm"}
+    e = outcome_of(api, api.post(f"{M}/evaluate", json={"base": "original", "changes": [hand]}))["result"]["evaluation"]
+    run = finish(api, go(api, auto(api, protocol="mine", evaluation=e, excluded=[off], limits={"rounds": 1})))
+    api.post(f"{M}/versions", json={"evaluation": run["rounds"][0]["evaluation"]})
+    w = weights(api, "v1", "capa1.weight")
+    assert w[0, 0] == 7 and w[1, 0] == weights(api, "original", "capa1.weight")[1, 0] and w[2].tolist() == WHOLE[2]

@@ -90,10 +90,12 @@ function Grid({ model, version, layer, draft, focusRow, onEdit, param, title, co
   }
   const commit = (viaKey: boolean) => {
     if (edit === null) return
-    const n = parseNumber(edit)
-    if (n === null) { if (viaKey) setBad(true); else { setEdit(null); setBad(false) } return }
     const [i, j] = cur, c = byKey.get(key({ param, index: index(i, j) }))
     const shown = c?.after ?? patched(i, j)
+    // A matrix may have values beyond what can be typed: leaving one as it was is not an error.
+    if (edit === decimal(String(Number(shown.toFixed(5))))) { setEdit(null); setBad(false); refocus.current = viaKey; return }
+    const n = parseNumber(edit)
+    if (n === null) { if (viaKey) setBad(true); else { setEdit(null); setBad(false) } return }
     if (n !== Number(shown.toFixed(5))) onEdit({ param, index: index(i, j), before: s.values[i][j] }, n)
     setEdit(null); setBad(false); refocus.current = viaKey
   }

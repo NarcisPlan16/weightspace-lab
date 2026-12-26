@@ -57,7 +57,7 @@ Cal posar com a mínim rondes, temps o cost. Si toleres més d'un error de l'API
 Els tokens, els canvis màxims i el context del model són a **Opcions de la resposta**.
 
 - Tokens màxims per resposta: amb Claude, 64.000 per defecte o el màxim del model si és més baix. El raonament també en gasta.
-- Canvis màxims per proposta, quan la resposta es llegeix com a sentències: 64 per defecte, fins a 256. Una sentència pot canviar una matriu sencera. Un protocol pot posar un màxim més baix.
+- Canvis màxims per proposta, quan la resposta es llegeix com a sentències: 64 per defecte, fins a 256 amb el protocol per defecte. Una sentència pot canviar una matriu sencera. Cada protocol posa el seu màxim.
 - Amb el protocol per defecte, els pesos s'envien com a enters amb una escala per matriu, amb un error inferior al 0,5 % del valor més gran de cada una.
 - Es rebutja la petició si l'estimació, a l'alça, no cap al context del model. L'API de Claude el diu; amb altres proveïdors l'escrius tu, 200.000 tokens per defecte. Les xarxes grans surten cares: un model de 132.609 pesos són uns quants centenars de milers de tokens per petició.
 - Amb un effort alt, apuja també l'espera per resposta.

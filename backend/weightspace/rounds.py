@@ -130,6 +130,7 @@ class Run:
         self.status, self.reason, self.message = "running", None, ""
         self.opening: str | list[dict[str, str]] = ""  # What the first request of the round says.
         self.start = self.end = time.monotonic()
+        self.launched = False
         self.lock, self.halt = threading.Lock(), threading.Event()
         if self.done(self.best):
             raise Problem("The starting point already meets every criterion. Make them stricter or add one.",
@@ -178,9 +179,11 @@ class Run:
         best = self.best if self.best["changes"] or self.best.get("ops") else None
 
         def ask() -> tuple[Context, Request]:
+            with speak("en"):
+                criteria = "; ".join(self.aim(c) for c in self.criteria)
             ctx = Context(self.w, s["base"], goal, best=best, last=self.last, excluded=s["excluded"], history=[*s["history"], *self.evals],
-                          error=self.error, judge=self.judge, criteria=s["aim"], budget=s.get("tools"), max_statements=s["max_changes"],
-                          limits=s["protocol"].limits, check=self.check)
+                          error=self.error, judge=self.judge, criteria=criteria, budget=s.get("tools"), max_statements=s["max_changes"],
+                          limits=s["protocol"].limits, check=self.on_time)
             return ctx, s["protocol"].request(ctx)
 
         self.ctx, self.asked = self.context.copy().run(ask)
@@ -317,6 +320,12 @@ class Run:
         if self.status != "running":
             raise Halt
 
+    def on_time(self) -> None:
+        """For the protocol's code, which may take long."""
+        self.check()
+        if self.launched and (left := self.remaining()) is not None and left <= 0:
+            raise Late
+
     def launch(self) -> None:
         def work() -> None:
             try:
@@ -328,7 +337,7 @@ class Run:
             except Exception as e:
                 self.finish("error", f"Unexpected error: {type(e).__name__}.", f"Error inesperat: {type(e).__name__}.")
 
-        self.start = time.monotonic()
+        self.start, self.launched = time.monotonic(), True
         threading.Thread(target=copy_context().run, args=(work,), name=f"run-{self.id}", daemon=True).start()
 
     def loop(self) -> None:
@@ -350,7 +359,10 @@ class Run:
             if limits["usd"] is not None and self.rounds and self.cost is None:
                 return self.finish("cost", "The provider does not report tokens, so the cost cannot be controlled.",
                                    "El proveïdor no informa dels tokens i no es pot controlar el cost.")
-            nxt = nxt or self.request()
+            try:
+                nxt = nxt or self.request()
+            except Late:
+                return self.finish("time", "Time ran out.", "S'ha acabat el temps.")
             if not nxt:
                 return self.finish("cost", "Another round could exceed the cost limit.",
                                    "Una altra ronda podria superar el límit de cost.")
@@ -392,7 +404,7 @@ class Run:
 
     def converse(self, first: dict[str, Any]) -> Reply | None:
         """A whole round. None if the run ended in the middle of it."""
-        ready = [first]
+        ready, said = [first], [""]
 
         class Ended(Exception):
             pass
@@ -401,11 +413,18 @@ class Run:
             reply = self.send(self.again(ready.pop()) if ready else lambda: self.fit(messages))
             if reply is None:
                 raise Ended
+            said.append(reply.text)
             return reply
 
         try:
             return converse(self.spec["protocol"], self.ctx, self.asked, ask, self.steps.append)
         except Ended:
+            return None
+        except Late:
+            # The reply is paid for: it is kept even if there was no time to read it.
+            self.record(self.spec, self.asked.text, said[-1], "", tr("Time ran out.", "S'ha acabat el temps."), steps=self.steps)
+            self.finish("time", "Time ran out while the protocol was reading the reply.",
+                        "S'ha acabat el temps mentre el protocol llegia la resposta.")
             return None
 
     def send(self, make: Callable[[], dict[str, Any] | None]) -> Reply | None:

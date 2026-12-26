@@ -239,18 +239,28 @@ class Context:
     # The same as data, for a protocol in Python.
 
     def data(self) -> dict[str, Any]:
+        def scores(e: dict[str, Any]) -> dict[str, float]:
+            """A version saved long ago may not have every metric."""
+            out = {}
+            for m in a.metrics():
+                try:
+                    out[m["id"]] = a.score(m["id"], self._ref, e)
+                except KeyError:
+                    continue
+            return out
+
         with speak("en"):
             a, (best, last, history) = self.w.adapter, self._seen
 
             def told(e: dict[str, Any] | None) -> dict[str, Any] | None:
                 return e and {"statements": [statement(o, self.weights) for o in e.get("ops", [])],
                               "changes": [{k: c[k] for k in ("param", "index", "before", "after", "author")} for c in e["changes"]],
-                              "metrics": {m["id"]: a.score(m["id"], self._ref, e["val"]) for m in a.metrics()},
+                              "metrics": scores(e["val"]),
                               "effect": a.llm_effect(self._ref, e["val"])}
 
             examples = getattr(a, "llm_data", None)
             return {"goal": self.goal, "language": self.language, "criteria": self._criteria, "error": self._error.message if self._error else "",
-                    "layers": a.structure()["layers"], "metrics": {m["id"]: a.score(m["id"], self._ref, self._ref) for m in a.metrics()},
+                    "layers": a.structure()["layers"], "metrics": scores(self._ref),
                     "examples": examples(self._ref) if examples else [], "best": told(best), "previous": told(last),
                     "history": [told(e) for e in history], "discarded": [{"param": c["param"], "index": c["index"]} for c in self.excluded],
                     "max_statements": self.max_statements, "tools": self.tools.available() if self.tools_on else [],

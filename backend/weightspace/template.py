@@ -144,7 +144,7 @@ class Template(Protocol):
             rest = re.sub(r"\{\{\s*(\w+)((?:\s+\w+=[^\s{}]+)*)\s*\}\}", lambda m: self._check(m, n + 1), lines[n])
             if "{{" in rest:
                 raise wrong(n + 1, "a field is written {{name}} or {{name option=value}}.", "un camp s'escriu {{nom}} o {{nom opció=valor}}.")
-        blocks = lambda a, b: [x for x in re.split(r"\n[ \t]*\n\s*", "\n".join(lines[a:b]).strip()) if x]
+        blocks = lambda a, b: [x.strip("\n") for x in re.split(r"\n(?:[ \t]*\n)+", "\n".join(lines[a:b]).rstrip()) if x.strip()]
         user = at["# user"]
         return (blocks(at["# system"] + 1, user) if "# system" in at else []), blocks(user + 1, len(lines))
 

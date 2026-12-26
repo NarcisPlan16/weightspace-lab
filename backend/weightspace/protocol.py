@@ -22,6 +22,11 @@ KEPT = 4000  # Characters of each answer that are shown and saved.
 Messages = list[dict[str, str]]
 
 
+def mended(text: Any) -> str:
+    """Half a character, which an LLM's JSON can carry, can be neither saved nor sent."""
+    return str(text).encode("utf-8", "replace").decode()
+
+
 @dataclass
 class Request:
     """The first request of a round."""
@@ -35,9 +40,15 @@ class Request:
         ok = (isinstance(self.system, str) and isinstance(self.messages, list) and self.messages
               and all(isinstance(m, dict) and m.get("role") in ("user", "assistant") and isinstance(m.get("content"), str)
                       for m in self.messages) and self.messages[-1]["role"] == "user" and isinstance(self.schema, dict | None))
+        try:
+            json.dumps(self.schema, allow_nan=False)
+        except (ValueError, TypeError, RecursionError):
+            ok = False
         if not ok:
-            raise Problem("The protocol must return a Request with a system text and a list of messages that ends with the user's.",
-                          "El protocol ha de tornar un Request amb un text de sistema i una llista de missatges que acabi amb el de l'usuari.", 422)
+            raise Problem("The protocol must return a Request with a system text, a list of messages that ends with the user's and, if any, a JSON schema.",
+                          "El protocol ha de tornar un Request amb un text de sistema, una llista de missatges que acabi amb el de l'usuari i, si n'hi ha, un esquema JSON.", 422)
+        self.system = mended(self.system)
+        self.messages = [{"role": m["role"], "content": mended(m["content"])} for m in self.messages]
 
     @property
     def text(self) -> str:
@@ -59,6 +70,9 @@ class Ask:
     """Go on with the conversation: this text is sent to the LLM."""
     text: str
 
+    def __post_init__(self) -> None:
+        self.text = mended(self.text)
+
 
 @dataclass
 class Proposal:
@@ -67,6 +81,9 @@ class Proposal:
     statements: list[Any] = field(default_factory=list)  # Texts, or {"statement", "reason"}.
     weights: dict[str, Any] = field(default_factory=dict)  # Name: nested lists, an array or a tensor.
     reasons: dict[str, str] = field(default_factory=dict)  # Of each matrix.
+
+    def __post_init__(self) -> None:
+        self.summary = clean(self.summary, 600)
 
 
 class Protocol:
@@ -115,7 +132,7 @@ def converse(protocol: Protocol, ctx: Context, request: Request, ask: Callable[[
         calls = ctx.calls or [("", "", out.text)]
         on_step({"n": n, "tool": clean(", ".join(c[0] for c in calls), 60), "args": clean("\n".join(c[1] for c in calls), KEPT),
                  "result": clean("\n\n".join(c[2] for c in calls), 8000), "reply": clean(reply.text, KEPT), "left": dict(ctx.left)})
-        ctx.messages += [{"role": "assistant", "content": reply.text}, {"role": "user", "content": str(out.text)}]
+        ctx.messages += [{"role": "assistant", "content": reply.text}, {"role": "user", "content": out.text}]
 
 
 def as_matrix(state: State, param: Any, values: Any) -> torch.Tensor:
