@@ -162,3 +162,13 @@ def test_haiku_is_capped_at_its_price_for_long_prompts(made, fake):
     assert low["input_usd"] == pytest.approx(low["chars"] / 2 * 0.5 / 1e6)
     assert llm_trial.price("claude-haiku-5-5") == {"input": 0.5, "output": 2.5}
     assert llm_trial.price("claude-sonnet-5-6") == {"input": 2, "output": 10}
+
+
+def test_another_model_or_effort_is_another_trial(made, fake, tmp_path):
+    go = lambda model, effort=None: llm_trial.run(made, tmp_path, client(fake), model=model, attempts=1, max_usd=50,
+                                                  only=["broken-1"], effort=effort)
+    go("claude-haiku-5-5", "low")
+    go("claude-haiku-5-5")
+    rows = go("claude-sonnet-5-6")
+    assert len(fake.sent) == 6 and len(rows) == 6
+    assert "| claude-haiku-5-5 low |" in llm_trial.table(rows) and "| claude-sonnet-5-6 |" in llm_trial.table(rows)

@@ -6,7 +6,8 @@ of the network and lets the LLM query and try before proposing.
     python backend/scripts/llm_trial.py --count             # exact input tokens (free, but sends the requests)
     python backend/scripts/llm_trial.py --max-usd 20        # spends money, never more than that
 
-It reads the key from `.secrets`, writes to data/trial/results and can be run again: finished rounds are kept.
+It reads the key from `.secrets`, writes to data/trial/results and can be run again: finished rounds are kept, for each
+model and effort. The cap counts everything spent in that folder.
 The test half that is reported as "test" never reaches the LLM. In "full", as in the app, the LLM sees all of
 validation, so there "confirm" is not unseen; in "tools" it is.
 """
@@ -197,11 +198,11 @@ def run(out: Path, results: Path, llm: LLM, model: str, attempts: int, max_usd: 
     context = next((m["context"] for m in status["models"] if m["id"] == model and m["context"]), CONTEXT)
     if not price(model):
         raise SystemExit(f"The price of {model} is not known, so the cost cannot be capped.")
-    done = {(r["name"], r["arm"], r["attempt"]) for r in load(results) if not r["aborted"]}
+    done = {(r["name"], r["arm"], r["attempt"], r["model"], r["effort"]) for r in load(results) if not r["aborted"]}
     for attempt in range(1, attempts + 1):  # One whole pass before the next, so that a low cap still compares.
         for name in only or sorted(answers["models"]):
             for arm in ARMS:
-                if (name, arm, attempt) in done:
+                if (name, arm, attempt, model, effort) in done:
                     continue
                 left = max_usd - spent(results)
                 r = left > 0 and one(out, results, llm, name, arm, attempt, model, effort, context, left, answers)
@@ -242,12 +243,12 @@ def count(out: Path, llm: LLM, model: str) -> list[dict]:
 
 
 def table(rows: list[dict]) -> str:
-    head = ("| model | fault | arm | # | recovered (test) | recovered (confirm) | control (test) | zone precision | zone recall "
-            "| steps | input | output | $ | error |\n" + "|---" * 14 + "|")
+    head = ("| LLM | model | fault | arm | # | recovered (test) | recovered (confirm) | control (test) | zone precision | zone recall "
+            "| steps | input | output | $ | error |\n" + "|---" * 15 + "|")
     share = lambda v: "-" if v is None else f"{v:.0%}"
     lines = [head]
     for r in rows:
-        lines.append(f"| {r['name']} | {r['fault']} | {r['arm']} | {r['attempt']} | {share(r['recovered']['test'])} "
+        lines.append(f"| {' '.join(filter(None, (r['model'], r['effort'])))} | {r['name']} | {r['fault']} | {r['arm']} | {r['attempt']} | {share(r['recovered']['test'])} "
                      f"| {share(r['recovered']['confirm'])} | {r['control']['test']} of {r['broken']['test']} broken "
                      f"| {share(r['zone']['precision'])} | {share(r['zone']['recall'])} | {r['steps']} "
                      f"| {r['tokens']['input']} | {r['tokens']['output']} | {r['cost']:.3f} | {r['error'] or ''} |")
