@@ -6,6 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from test_app import sse
+from waiting import settle
 
 from weightspace import rounds
 from weightspace.app import create_app
@@ -64,10 +65,7 @@ def api(tmp_path, fake, monkeypatch):
 
 def evaluate(c, *changes):
     j = c.post(f"{M}/evaluate", json={"base": "original", "changes": list(changes)}).json()
-    while j["status"] == "running":
-        time.sleep(0.01)
-        j = c.get(f"/api/jobs/{j['id']}").json()
-    return j["result"]
+    return settle(c, "job", j["id"])["result"]
 
 
 def ask(c, **kw):
@@ -88,12 +86,7 @@ def go(c, r):
 
 
 def finish(c, run):
-    for _ in range(1000):
-        run = c.get(f"/api/runs/{run['id']}").json()
-        if run["status"] != "running":
-            return run
-        time.sleep(0.01)
-    raise AssertionError("no acaba")
+    return settle(c, "run", run["id"])
 
 
 def manual(value, param="capa3.bias", index=(0,), author="llm"):
@@ -208,10 +201,7 @@ def test_the_best_round_does_not_expire_in_a_long_run(api, fake):
 
 def outcome(c, r):
     j = c.post(f"/api/previews/{r.json()['id']}/send").json()
-    while j["status"] == "running":
-        time.sleep(0.01)
-        j = c.get(f"/api/jobs/{j['id']}").json()
-    return j
+    return settle(c, "job", j["id"])
 
 
 def test_the_history_states_the_changes(api):

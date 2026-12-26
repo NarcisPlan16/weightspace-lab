@@ -1,6 +1,11 @@
-import pytest
+import os
 
-from weightspace import i18n
+# One PyTorch thread: the networks are tiny and sharing them out costs more than it saves. Must come before importing torch.
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+
+import pytest  # noqa: E402
+
+from weightspace import i18n  # noqa: E402
 
 
 @pytest.fixture(autouse=True)

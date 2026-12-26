@@ -24,7 +24,7 @@ jobs:
           cache-dependency-path: backend/requirements.txt
       - run: pip install torch --index-url https://download.pytorch.org/whl/cpu
       - run: pip install -r backend/requirements.txt
-      - run: python -m pytest -q
+      - run: python -m pytest -q -n auto
         working-directory: backend
 
   build:
