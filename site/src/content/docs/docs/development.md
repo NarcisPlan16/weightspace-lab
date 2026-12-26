@@ -6,7 +6,7 @@ title: "Development"
 
 ```powershell
 cd backend
-python -m pytest
+python -m pytest -n auto
 ```
 
 The tests cover the backend. The interface is checked with `npm run build`, which includes type checking, and with a script that walks through it in Chrome: editing, evaluating, saving and opening large models. It calls no LLM. From the root of the project, with the interface built:
