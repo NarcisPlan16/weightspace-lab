@@ -109,7 +109,7 @@ def checks(base):
             flow(page, expect, width)
             assert not errors, errors
             page.close()
-            for review in (focus_while_loading, ranges, contrast, unknown_flow, sidebar_reveals, edit_evaluate_save):
+            for review in (focus_while_loading, ranges, contrast, unknown_flow, sidebar_reveals, edit_evaluate_save, blocks_by_hand):
                 page = browser.new_page(viewport={"width": width, "height": height}, locale="en-US")
                 errors = []
                 page.on("pageerror", lambda e: errors.append(str(e)))
@@ -486,6 +486,108 @@ def sidebar_reveals(page, expect):
     expect(group("mlp")).to_have_attribute("aria-expanded", "true")
     expect(marked).to_have_count(1)
     expect(marked).to_contain_text("down")
+
+
+def blocks_by_hand(page, expect):
+    """An operation by hand on a large model: add, undo, evaluate, save, open again."""
+    width = page.viewport_size["width"]
+    bar = page.locator("footer.bar")
+
+    def shot(name):
+        page.wait_for_timeout(350)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), f"{name}: the page scrolls sideways"
+        page.screenshot(path=str(SHOTS / f"{name}-{width}.png"), full_page=True)
+
+    def form(where):
+        box = page.locator(f"{where} details.by-hand")
+        if box.get_attribute("open") is None:
+            box.locator("summary").click()
+        return box
+
+    def one_neuron(box, n):
+        box.get_by_label("Applies to").select_option("one")
+        box.get_by_label("Neuron", exact=True).fill(n)
+
+    start(page, expect, "wide")
+    card = page.locator(".block").nth(1)
+    card.locator(".block-main").click()
+    box = form(".facts")
+    box.get_by_label("Value").fill("0.5")
+    expect(box).to_contain_text("Touches 65,792 weights.")
+    shot("by-hand-form")
+    box.get_by_role("button", name="Add to the patch").click()
+    expect(bar).to_contain_text("Added to the patch.")
+    expect(card.locator(".badge")).to_contain_text(re.compile(r"^65[0-9]{3} weights changed"))
+    bar.get_by_role("button", name="Undo").click()
+    expect(page.locator(".block .badge")).to_have_count(0)
+
+    one_neuron(box, "7")
+    box.get_by_label("Change", exact=True).select_option("set")
+    expect(box).to_contain_text("Touches 257 weights.")
+    box.get_by_role("button", name="Add to the patch").click()
+    changed = re.compile(r"^25[67] weights changed")  # A bias may already be zero.
+    expect(card.locator(".badge")).to_contain_text(changed)
+
+    page.get_by_role("tab", name="Proposal").click()
+    rows = page.locator(".changes tr[data-op]")
+    expect(rows).to_have_count(2)
+    expect(rows.first).to_contain_text("Layer 2, neuron 7: = 0")
+    expect(rows.first).to_contain_text("capa2.weight[6, :] = 0")
+    expect(rows.first).to_contain_text("256 weights")
+    expect(rows.nth(1)).to_contain_text("Layer 2, neuron 7, bias: = 0")
+    shot("by-hand-proposal")
+    page.locator(".top .language").select_option("ca")
+    expect(rows.first).to_contain_text("Capa 2, neurona 7: = 0")
+    shot("by-hand-catalan")
+    page.locator(".top .language").select_option("en")
+
+    bar.get_by_role("button", name=re.compile("^Evaluate 2 changes")).click()
+    expect(bar).to_contain_text("Patch evaluated:")
+    bar.get_by_label("Version name").fill(f"Blocks {width}")
+    bar.get_by_role("button", name=re.compile("^Save the version")).click()
+    expect(bar).to_contain_text(f"Blocks {width} saved.")
+
+    # Opened again from scratch, the version has the same changes.
+    start(page, expect, "wide")
+    toggle = page.locator(".side-toggle")
+    if toggle.is_visible():
+        toggle.click()
+    page.locator(".versions button").filter(has_text=f"Blocks {width}").click()
+    if toggle.is_visible():
+        toggle.click()
+    expect(page.locator(".block").nth(1).locator(".badge")).to_contain_text(changed)
+    shot("by-hand-saved")
+    page.get_by_role("tab", name="Proposal").click()
+    expect(page.locator(".history")).to_contain_text("Layer 2, neuron 7: = 0 (by hand)")
+
+    # On a zone of a map, and removing it from the patch.
+    page.get_by_role("tab", name="Structure").click()
+    open_block(page, "capa3")
+    expect(page.locator("[data-cell='capa3.weight:0,0']")).to_be_focused()
+    page.keyboard.press("Enter")
+    box = form(".blocks")
+    box.get_by_label("Change", exact=True).select_option("add")
+    box.get_by_label("Value").fill("1")
+    expect(box).to_contain_text("Touches 64 weights.")
+    box.get_by_role("button", name="Add to the patch").click()
+    expect(page.locator("svg.net line.mod")).to_have_count(64)
+    shot("by-hand-zone")
+    page.get_by_role("tab", name="Proposal").click()
+    page.get_by_role("button", name=re.compile("^Remove .* from the patch")).click()
+    expect(rows).to_have_count(0)
+
+    # The matrix of a small layer shows what an operation makes of each value.
+    start_small = page.locator(".model select")
+    start_small.select_option("mlp-2d")
+    expect(page.locator("svg.net")).to_be_visible()  # Loading a model goes back to the structure.
+    page.get_by_role("tab", name="Matrix").click()
+    cell = page.locator(".matrix table").first.locator("tbody tr").first.locator("td").first
+    box = form("#panel")
+    box.get_by_label("Change", exact=True).select_option("set")
+    box.get_by_role("button", name="Add to the patch").click()
+    expect(cell).to_have_attribute("data-state", "on")
+    expect(cell).to_contain_text("0.000")
+    shot("by-hand-matrix")
 
 
 def edit_evaluate_save(page, expect):

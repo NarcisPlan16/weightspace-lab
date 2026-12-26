@@ -34,9 +34,19 @@ Every neuron and connection is drawn when the layers are consecutive (each one t
 
 Double-click or press Enter on a cell and type the new value, between −100 and 100. The change goes into the draft patch. The original is not modified.
 
+## Change many weights at once
+
+**Change by hand** multiplies, adds to or zeroes a whole block, a layer, one neuron or a zone of a map. It appears under the data of a block, on a zone and in **Matrix**, and says how many weights it touches before you add it.
+
+In **Proposal**, each of these operations is one row, with the weights it touches, its author and a box to leave it out. Its statement is written under it: `capa2.weight[6, :] = 0`. Rows and columns in a statement start at 0, and a range leaves out its end.
+
+Operations are applied in order on the starting weights. A weight you discarded or set by hand keeps your decision. Every result must stay between −100 and 100.
+
+A version with operations is saved in a new format. **App versions before 0.2.0 ignore the operations and show wrong weights**, so do not open those versions with them.
+
 ## Ask the LLM for a patch
 
-In **Proposal**, choose the model and the effort and write the goal. The proposal fills the same patch as hand editing. When there are changes, they appear at the top, before the form, and you can untick or remove them before evaluating. Tokens and maximum changes are under **Reply options**.
+In **Proposal**, choose the model and the effort and write the goal. The proposal fills the same patch as hand editing. When there are changes, they appear at the top, before the form, and you can untick or remove them before evaluating. The LLM answers with statements like those above. Tokens, the maximum number of statements and, if the provider does not say it, the model's context are under **Reply options**.
 
 ## Evaluate and save
 

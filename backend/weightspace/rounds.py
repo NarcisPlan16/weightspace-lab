@@ -1,6 +1,7 @@
 """Rounds: proposing again knowing the effect of the previous patch, by hand or automatically up to a target."""
 from __future__ import annotations
 
+import hashlib
 import threading
 import time
 import uuid
@@ -8,12 +9,17 @@ from collections.abc import Callable
 from contextvars import copy_context
 from typing import Any
 
+import torch
+
+from .adapters import State
+from .compact import compact
+from .edits import apply_ops, covers, parse_statement, split, statement
 from .i18n import both, speak, tr
-from .llm import LLM, MAX_TOKENS, Failure, Reply, Task, weights_task
-from .store import Problem, Workspace, apply, check_changes, drain
+from .llm import LLM, MAX_TOKENS, Failure, Reply, Task, check_fits, weights_task
+from .store import Problem, Workspace, check_changes, drain, resolve
 
 HISTORY = 20
-LISTED = 12  # Changes detailed on each history line.
+LISTED = 12  # Changes and statements detailed on each history line.
 PAUSE = 5  # Seconds before retrying a failed request. Doubles with each consecutive error, up to a minute.
 MIN_TOKENS = 4000  # Below this, the reply would almost always be cut off.
 
@@ -32,57 +38,94 @@ def num(x: float) -> str:
     return f"{x:.6g}"
 
 
-def patch_key(changes: Changes) -> frozenset:
-    """What tells one patch from another, with the 4 decimals the LLM sees."""
-    return frozenset((place(c), round(c["after"], 4)) for c in changes if round(c["after"], 4) != round(c["before"], 4))
+def patch_key(base: State, new: State) -> str:
+    """A fingerprint of the result: the parameters a patch changes, with the 4 decimals the LLM sees.
+    Empty if it changes none, so the same patch written in another way has the same one."""
+    digest, touched = hashlib.sha256(), False
+    for name in sorted(base):
+        a, b = (torch.round(t[name].double() * 1e4).long() for t in (base, new))
+        if not torch.equal(a, b):
+            touched = True
+            digest.update(name.encode("utf-8", "replace") + b"\0" + b.numpy().tobytes())
+    return digest.hexdigest() if touched else ""
 
 
-def combine(proposed: Changes, fixed: Changes, excluded: Changes) -> Changes:
-    """The set that would be evaluated: without hand-made or discarded weights, plus the hand-made ones."""
-    skip = {place(c) for c in [*fixed, *excluded]}
-    return [*(c for c in proposed if place(c) not in skip), *fixed]
+def key_of(base: State, e: dict[str, Any]) -> str:
+    """The fingerprint of an evaluation."""
+    return patch_key(base, resolve(base, e.get("ops", []), e["changes"], e.get("excluded", [])))
 
 
-def check_new(changes: Changes, tried: list[Changes]) -> None:
-    key = patch_key(changes)
+def check_new(key: str, tried: list[str]) -> None:
     if not key:
         raise Problem("The proposal changes no weight.", "La proposta no canvia cap pes.", 422)
-    if key in map(patch_key, tried):
+    if key in tried:
         raise Problem("These changes have already been tried.", "Aquests canvis ja s'han provat.", 422)
 
 
-def listed(changes: Changes) -> str:
-    more = f" and {len(changes) - LISTED} more" if len(changes) > LISTED else ""
-    return ", ".join(f"{c['param']}{c['index']} = {num(c['after'])}" for c in changes[:LISTED]) + more
+def read_edits(state: State, edits: list[dict[str, Any]]) -> tuple[Changes, Changes]:
+    """The LLM's statements as operations and changes weight by weight. One that is not valid rejects them all."""
+    ops = [{**parse_statement(e["statement"], state, n), "author": "llm", "reason": e["reason"]} for n, e in enumerate(edits, 1)]
+    apply_ops(state, ops)  # The range of the results, naming the statement.
+    ops, changes = split(ops)
+    return ops, [{**c, "proposed": None} for c in check_changes(state, changes)]
 
 
-def measured(changes: Changes, figures: dict[str, Any]) -> dict[str, Any]:
+def admit(state: State, ops: Changes, changes: Changes, fixed_ops: Changes, fixed: Changes, excluded: Changes,
+          tried: list[str]) -> tuple[Changes, Changes]:
+    """The operations and changes to evaluate, from the LLM's proposal: without what would replace something
+    done by hand or discarded, and with what was done by hand. Raises a Problem if it is not worth evaluating."""
+    skip = {place(c) for c in [*fixed, *excluded]}
+    kept = [c for c in changes if place(c) not in skip and not any(covers(o, c["param"], c["index"]) for o in fixed_ops)]
+    if not ops and not kept:
+        raise Problem("Every change was to a hand-made or discarded weight.", "Tots els canvis eren en pesos fets a mà o descartats.")
+    ops, changes = [*ops, *fixed_ops], [*kept, *fixed]
+    check_new(patch_key(state, resolve(state, ops, changes, excluded)), tried)
+    return ops, changes
+
+
+def manual(items: Changes) -> Changes:
+    return [c for c in items if c["author"] == "manual"]
+
+
+def listed(changes: Changes, ops: Changes = (), state: State | None = None) -> str:
+    items = [statement(o, state) for o in ops] + [f"{c['param']}{c['index']} = {num(c['after'])}" for c in changes[:LISTED]]
+    more = len(ops) + len(changes) - LISTED
+    return ", ".join(items[:LISTED]) + (f" and {more} more" if more > 0 else "")
+
+
+def measured(changes: Changes, figures: dict[str, Any], ops: Changes = ()) -> dict[str, Any]:
     """What the proposal log keeps of an evaluated patch. Always in the same order, so none is repeated."""
     return {"changes": [{k: c[k] for k in ("param", "index", "before", "after", "author")} for c in sorted(changes, key=place)],
+            **({"ops": [{k: o[k] for k in ("param", "rows", "cols", "op", "value", "author")} for o in ops]} if ops else {}),
             **figures}
 
 
 def brief(w: Workspace, base: str, goal: str, best: dict[str, Any] | None = None, last: dict[str, Any] | None = None,
           excluded: Changes = (), history: list[dict[str, Any]] = (), error: Problem | None = None,
           judge: Callable[[dict[str, Any]], str] | None = None) -> str:
-    """The text the LLM gets, in English. `best` and `last` are evaluations: {"changes", "val"}. `judge` states the criteria."""
+    """The text the LLM gets, in English. `best` and `last` are evaluations: {"changes", "val"} and, if any, "ops". `judge` states the criteria."""
     with speak("en"):
         return _brief(w, base, goal, best, last, excluded, history, error, judge)
 
 
 def _brief(w, base, goal, best, last, excluded, history, error, judge) -> str:
     ref = w.version(base)["evaluation"]["val"]
-    parts = [w.adapter.llm_context(w.state(base), ref)]
+    state = w.state(base)
+    parts = [w.adapter.llm_task(),
+             "\n".join(["Current weights, as integers with one scale per matrix (value = integer × scale):",
+                        *(compact(name, t) for name, t in state.items())]),
+             w.adapter.llm_examples(ref)]
 
     def show(title: str, e: dict[str, Any]) -> None:
-        lines = [f"{c['param']}{c['index']}: {num(c['before'])} -> {num(c['after'])}"
-                 + (" (made by hand)" if c["author"] == "manual" else "") for c in e["changes"]]
+        by = lambda c: " (made by hand)" if c["author"] == "manual" else ""
+        lines = [statement(o, state) + by(o) for o in e.get("ops", [])]
+        lines += [f"{c['param']}{c['index']}: {num(c['before'])} -> {num(c['after'])}{by(c)}" for c in e["changes"]]
         parts.append("\n".join([title, *lines, w.adapter.llm_effect(ref, e["val"]),
                                 *([f"Criteria: {judge(e)}."] if judge else [])]))
 
     if best:
         show("Evaluated patch you must start from, on top of the weights above:", best)
-        if any(c["author"] == "manual" for c in best["changes"]):
+        if manual([*best["changes"], *best.get("ops", [])]):
             parts.append("Changes made by hand are kept as they are. Do not propose another value for those weights.")
     if last:
         show("Last attempt, which did not improve the result:", last)
@@ -92,7 +135,7 @@ def _brief(w, base, goal, best, last, excluded, history, error, judge) -> str:
     if history:
         parts.append("\n".join(["Results of earlier rounds:",
                                 *(f"- {w.adapter.llm_line(ref, e['val'])}" + (f"; {judge(e)}" if judge else "")
-                                  + f"; changes: {listed(e['changes'])}" for e in history[-HISTORY:])]))
+                                  + f"; changes: {listed(e['changes'], e.get('ops', []), state)}" for e in history[-HISTORY:])]))
     if error:
         parts.append(f"Your last reply was not valid: {error.message}")
     parts.append(f"User's goal: {goal}")
@@ -174,17 +217,19 @@ class Run:
         """Sets `ref`, what results are compared with, and `best`, the starting point."""
         s = self.spec
         # Measured again: versions saved long ago may not have every metric.
-        self.ref = {"changes": [], "val": drain(self.w.adapter.evaluate(self.w.state(s["base"]), "val"))}
+        state = self.w.state(s["base"])
+        self.ref = {"changes": [], "val": drain(self.w.adapter.evaluate(state, "val"))}
         self.best = s["start"] or self.ref
-        self.fixed = [c for c in self.best["changes"] if c["author"] == "manual"]
-        self.tried: list[Changes] = [self.best["changes"], *(e["changes"] for e in s["history"])]
+        self.fixed, self.fixed_ops = manual(self.best["changes"]), manual(self.best.get("ops", []))
+        self.tried = [key_of(state, e) for e in (self.best, *s["history"])]
 
     def task(self) -> Task:
         return weights_task(self.spec["max_changes"])
 
     def compose(self, goal: str) -> str:
         s = self.spec
-        return brief(self.w, s["base"], goal, self.best if self.best["changes"] else None, self.last,
+        best = self.best if self.best["changes"] or self.best.get("ops") else None
+        return brief(self.w, s["base"], goal, best, self.last,
                      s["excluded"], [*s["history"], *self.evals], self.error, self.judge)
 
     def read(self, reply: Reply) -> dict[str, Any]:
@@ -192,23 +237,20 @@ class Run:
 
     def attempt(self, out: dict[str, Any]) -> dict[str, Any]:
         """Validates the proposal and measures it. The result always has `val`."""
-        state = self.w.state(self.spec["base"])
-        proposed = [{**c, "author": "llm", "proposed": None} for c in check_changes(state, out["changes"])]
-        changes = combine(proposed, self.fixed, self.spec["excluded"])
-        if len(changes) == len(self.fixed):
-            raise Problem("Every change was to a hand-made or discarded weight.", "Tots els canvis eren en pesos fets a mà o descartats.")
-        check_new(changes, self.tried)
-        self.tried.append(changes)
-        return {"changes": changes, "val": drain(self.w.adapter.evaluate(apply(state, changes), "val"))}
+        state, excluded = self.w.state(self.spec["base"]), self.spec["excluded"]
+        ops, changes = admit(state, *read_edits(state, out["edits"]), self.fixed_ops, self.fixed, excluded, self.tried)
+        e = {"changes": changes, "ops": ops, "excluded": excluded}
+        self.tried.append(key_of(state, e))
+        return {**e, "val": drain(self.w.adapter.evaluate(resolve(state, ops, changes, excluded), "val"))}
 
     def store(self, e: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         """Keeps the result. Returns its identifier and the fields the interface will see."""
         key = self.keep(e, self.best_id)
-        return key, {"changes": e["changes"], "val": e["val"], "evaluation": key}
+        return key, {"changes": e["changes"], "ops": e["ops"], "val": e["val"], "evaluation": key}
 
     def result(self, e: dict[str, Any]) -> dict[str, Any]:
         """This round's measurement for the log."""
-        return measured(e["changes"], self.w.adapter.brief(e["val"]))
+        return measured(e["changes"], self.w.adapter.brief(e["val"]), e["ops"])
 
     def measure(self, metric: str, e: dict[str, Any]) -> float:
         return self.w.adapter.score(metric, self.ref["val"], e["val"])
@@ -266,6 +308,8 @@ class Run:
                 goal += f" Hint: {s['goal']}"
             text = self.compose(goal)
         task = self.context.copy().run(self.task)
+        if s.get("context"):
+            check_fits(task, text, s["context"])
         cap = s["max_tokens"] or (MAX_TOKENS if s["provider"]["kind"] == "claude" else None)
         body = self.llm.body(s["provider"], s["model"], text, cap, s["effort"], task=task)
         usd, price = s["limits"]["usd"], s["price"]
@@ -353,7 +397,7 @@ class Run:
             errors, self.warning = 0, ""
             for k, v in (reply.usage or {}).items():
                 self.tokens[k] += v
-            entry = {"n": len(self.rounds) + 1, "error": None, "changes": [], "evaluation": None, "val": None, "trained": None, "scores": None}
+            entry = {"n": len(self.rounds) + 1, "error": None, "changes": [], "ops": [], "evaluation": None, "val": None, "trained": None, "scores": None}
             summary, e = "", None
             try:
                 out = self.read(reply)
@@ -389,5 +433,5 @@ class Run:
         return {"id": self.id, "mode": self.mode, "base": s["base"], "status": self.status, "reason": self.reason, "message": self.message,
                 "warning": self.warning, "criteria": [{**c, **v} for c, v in zip(self.criteria, self.scores(self.best))], "limits": s["limits"], "model": s["model"],
                 "provider": s["provider"]["label"], "chain": s["chain"], "total": len(self.rounds), "best": self.best_n,
-                "tokens": dict(self.tokens), "cost": self.cost,
+                "tokens": dict(self.tokens), "cost": self.cost, "excluded": s.get("excluded", []),
                 "elapsed": round(end - self.start, 1), "rounds": self.rounds[since:]}

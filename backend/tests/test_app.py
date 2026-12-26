@@ -155,7 +155,7 @@ def test_cancel(api, monkeypatch):
     assert api.get(f"/api/jobs/{j['id']}").json()["status"] == "cancelled"
 
 
-GOOD = {"summary": "s", "changes": [{"param": "capa1.bias", "index": [2], "value": 0.7, "reason": "r"}]}
+GOOD = {"summary": "s", "edits": [{"statement": "capa1.bias[2] = 0.7", "reason": "r"}]}
 
 
 @pytest.mark.parametrize("provider", ["claude", "ollama"])
@@ -192,10 +192,11 @@ def test_the_llm_does_not_see_the_test_set(api):
     assert shown("val") > 0 and shown("test") == 0
 
 
-@pytest.mark.parametrize("reply", ["no és json", {"changes": []}, [], {"changes": ["x"]},
-                                   {"changes": [{"param": "capa9.weight", "index": [0, 0], "value": 1}]},
-                                   {"changes": [{"param": "capa1.bias", "index": [0], "value": None}]},
-                                   {"changes": GOOD["changes"] * 2}])
+@pytest.mark.parametrize("reply", ["no és json", {"edits": []}, [], {"edits": ["x"]},
+                                   {"edits": [{"statement": "capa9.weight[0, 0] = 1"}]},
+                                   {"edits": [{"statement": "capa1.bias[0] = None"}]},
+                                   {"edits": [{"statement": None}]},
+                                   {"edits": GOOD["edits"] * 65}])
 def test_invalid_proposal(api, fake, reply):
     fake.reply = reply
     _, j = propose(api)
@@ -212,7 +213,7 @@ def test_claude_truncated_and_errors(api, fake):
 def test_without_a_key_no_request_is_made(api, fake, monkeypatch):
     monkeypatch.delenv("ANTHROPIC_API_KEY")
     claude, ollama = api.get("/api/llm").json()
-    assert "ANTHROPIC_API_KEY" in claude["error"] and ollama["models"] == [{"id": "m", "name": "Model M", "price": None, "max_tokens": None, "efforts": ["low", "medium", "high"]}]
+    assert "ANTHROPIC_API_KEY" in claude["error"] and ollama["models"] == [{"id": "m", "name": "Model M", "price": None, "max_tokens": None, "context": None, "efforts": ["low", "medium", "high"]}]
     assert all("anthropic" not in r.url.host for r in fake.requests)
 
 

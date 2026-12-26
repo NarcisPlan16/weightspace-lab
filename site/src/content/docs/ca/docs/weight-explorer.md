@@ -34,9 +34,19 @@ Es dibuixen totes les neurones i connexions quan les capes són consecutives (ca
 
 Fes doble clic o prem Retorn sobre una cel·la i escriu el valor nou, entre −100 i 100. El canvi entra a la millora en esborrany. L'original no es modifica.
 
+## Canviar molts pesos alhora
+
+**Canvia a mà** multiplica, suma o posa a zero un bloc sencer, una capa, una neurona o una zona d'un mapa. Surt sota les dades d'un bloc, en una zona i a **Matriu**, i diu quants pesos toca abans d'afegir-ho.
+
+A **Proposta**, cada operació és una fila, amb els pesos que toca, l'autor i una casella per deixar-la fora. A sota hi ha la sentència: `capa2.weight[6, :] = 0`. Les files i columnes d'una sentència comencen a 0, i un rang no inclou el final.
+
+Les operacions s'apliquen en ordre sobre els pesos de partida. En un pes que hagis descartat o posat a mà mana la teva decisió. Cada resultat ha de quedar entre −100 i 100.
+
+Una versió amb operacions es desa amb un format nou. **Les aplicacions anteriors a la 0.2.0 ignoren les operacions i mostren pesos incorrectes**: no hi obris aquestes versions.
+
 ## Demanar una millora a l'LLM
 
-A **Proposta**, tria el model i l'effort i escriu l'objectiu. La proposta omple la mateixa millora que l'edició a mà. Quan hi ha canvis, surten a dalt, abans del formulari, i els pots desmarcar o treure abans d'avaluar. Els tokens i els canvis màxims són a **Opcions de la resposta**.
+A **Proposta**, tria el model i l'effort i escriu l'objectiu. La proposta omple la mateixa millora que l'edició a mà. Quan hi ha canvis, surten a dalt, abans del formulari, i els pots desmarcar o treure abans d'avaluar. L'LLM respon amb sentències com les de dalt. Els tokens, el màxim de sentències i, si el proveïdor no el diu, el context del model són a **Opcions de la resposta**.
 
 ## Avaluar i desar
 

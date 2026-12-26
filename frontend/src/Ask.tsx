@@ -1,11 +1,11 @@
 import { Minimize2, Plus, RefreshCw, Send, Sparkles, TriangleAlert, X } from 'lucide-react'
 import { Fragment, useEffect, useRef, useState } from 'react'
-import { call, run, type ArchProposal, type Change, type Effort, type Limits, type Model, type Preview, type Proposal, type Provider, type Run, type Trained } from './api'
+import { call, run, type ArchProposal, type Change, type Op, type Effort, type Limits, type Model, type Preview, type Proposal, type Provider, type Run, type Trained } from './api'
 import ArchFields from './ArchFields'
 import { familyOf } from './families'
 import { decimal, grouped, lang, quoted, t } from './i18n'
 import { emptyArch, HAND, parseSettings, propose, recipeKey, sigOf, type ArchDraft } from './arch'
-import { plural, sign, signature } from './model'
+import { items, plural, sign, signature } from './model'
 import type { Props } from './Patch'
 import { effortName } from './Provenance'
 
@@ -18,6 +18,8 @@ const pref = (): Pref => { try { return JSON.parse(localStorage.getItem(PREF) ??
 
 
 const TOKENS = 64000
+const CONTEXT = 200000  // Used when the provider does not say what the model's context is.
+const STATEMENTS = 256  // The most one proposal can have.
 /** The stop controls. All can be left empty, and then they stop nothing. */
 const STOPS = [
   { id: 'rounds', text: () => t('Rounds', 'Rondes'), unit: () => t('rounds', 'rondes'), int: true, max: 1e6, start: '10' },
@@ -41,7 +43,7 @@ export default function Ask({ model, base, draft, fresh, mode, names, arch, onMo
   const [effort, setEffort] = useState<Effort | ''>(pref().effort ?? '')
   const [auto, setAuto] = useState(false)
   const [goal, setGoal] = useState('')
-  const [f, setF] = useState({ ...START, input: '', output: '', tokens: '', edits: String(Math.min(64, model.structure.params)) })
+  const [f, setF] = useState({ ...START, input: '', output: '', tokens: '', context: String(CONTEXT), edits: String(Math.min(64, model.structure.params)) })
   const [crit, setCrit] = useState([{ metric: model.metrics[0].id, target: '' }])
   const [preview, setPreview] = useState<Preview | null>(null)
   const [meta, setMeta] = useState<Meta | null>(null)
@@ -80,7 +82,8 @@ export default function Ask({ model, base, draft, fresh, mode, names, arch, onMo
   const efforts = provider?.models.find(m => m.id === mid)?.efforts ?? []
   // A level the chosen model does not accept is not sent.
   const level = effort && efforts.includes(effort) ? effort : ''
-  const on = draft.changes.filter(c => c.on).length
+  const on = items(draft).filter(c => c.on).length
+  const known = provider?.models.find(m => m.id === mid)?.context
   /** The proposal on screen answers the same request as the form, so the next round can start from it. */
   const { objective, source } = arch.settings
   const label = objective === 'new' && source ? source === HAND ? t('Base written by hand', 'Base escrita a mà') : source : null
@@ -95,7 +98,7 @@ export default function Ask({ model, base, draft, fresh, mode, names, arch, onMo
         const r = await run<ArchProposal>(`/previews/${pre.id}/send`, undefined, setJob)
         if (r) onArchProposal(base, r, about)
       } else {
-        const r = await run<Proposal & { changes: Change[] }>(`/previews/${pre.id}/send`, undefined, setJob)
+        const r = await run<Proposal & { changes: Change[]; ops: Op[] }>(`/previews/${pre.id}/send`, undefined, setJob)
         if (r) onProposal(base, r)
       }
     } catch (e) { fail(e) }
@@ -162,7 +165,9 @@ export default function Ask({ model, base, draft, fresh, mode, names, arch, onMo
     if (!design && !auto && !goal.trim()) { setError(t('Write what you want the LLM to try.', "Escriu què vols que intenti l'LLM.")); return }
     const tokens = dec(f.tokens), edits = dec(f.edits), most = provider?.models.find(m => m.id === mid)?.max_tokens
     if (f.tokens.trim() ? tokens === null || !Number.isInteger(tokens) || tokens < 1 || tokens > (most ?? 1e7) : pid === 'claude') { setMore(m => ({ ...m, reply: true })); setError(t(`“Max tokens”: enter an integer between 1 and ${grouped(most ?? 1e7)}.`, `«Tokens màxims»: escriu un enter entre 1 i ${grouped(most ?? 1e7)}.`)); return }
-    if (!design && (edits === null || !Number.isInteger(edits) || edits < 1 || edits > model.structure.params)) { setMore(m => ({ ...m, reply: true })); setError(t(`“Max changes per proposal”: enter an integer between 1 and ${model.structure.params}, the model's parameters.`, `«Canvis màxims per proposta»: escriu un enter entre 1 i ${model.structure.params}, que són els paràmetres del model.`)); return }
+    if (!design && (edits === null || !Number.isInteger(edits) || edits < 1 || edits > Math.min(STATEMENTS, model.structure.params))) { setMore(m => ({ ...m, reply: true })); setError(t(`“Max changes per proposal”: enter an integer between 1 and ${Math.min(STATEMENTS, model.structure.params)}.`, `«Canvis màxims per proposta»: escriu un enter entre 1 i ${Math.min(STATEMENTS, model.structure.params)}.`)); return }
+    const context = known ?? dec(f.context)
+    if (!design && (context === null || !Number.isInteger(context) || context < 1)) { setMore(m => ({ ...m, reply: true })); setError(t('“Model context”: enter an integer greater than 0.', '«Context del model»: escriu un enter més gran que 0.')); return }
     const spec = auto ? readAuto() : null
     if (typeof spec === 'string') {
       if (STOPS.slice(3).some(x => spec.startsWith(quoted(x.text())))) setMore(m => ({ ...m, stops: true }))
@@ -175,7 +180,7 @@ export default function Ask({ model, base, draft, fresh, mode, names, arch, onMo
       const ready = design ? await prepareArch() : null
       if (design && !ready) { setBusy(''); return }
       const pre = await call<Preview>(`/models/${model.name}/preview`, ready ? { ...common, arch: ready.arch } : {
-        ...common, max_changes: edits,
+        ...common, max_changes: edits, context,
         evaluation: fresh ? draft.evaluation!.id : null,
         excluded: draft.changes.filter(c => !c.on).map(({ on: _, before: __, ...c }) => c),
         // The round on screen already goes in `evaluation`, if it does.
@@ -280,6 +285,7 @@ export default function Ask({ model, base, draft, fresh, mode, names, arch, onMo
         <div className="ask-row fields">
           {field('tokens', t('Max tokens per reply', 'Tokens màxims per resposta'), 'tokens', t('No limit', 'Sense límit'))}
           {!design && field('edits', t('Max changes per proposal', 'Canvis màxims per proposta'), t('changes', 'canvis'))}
+          {!design && !known && field('context', t('Model context', 'Context del model'), 'tokens')}
           <p className="muted small">{t('Reasoning uses tokens too. If replies come out cut off, raise them or lower the effort.', "El raonament també gasta tokens. Si les respostes surten tallades, apuja'ls o baixa l'effort.")}</p>
         </div>
       </details>

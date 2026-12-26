@@ -22,13 +22,15 @@ from . import __version__
 from .adapters import Trainable, train_example
 from .arch_rounds import ArchRun, accept, arch_brief, arch_measured
 from .architecture import CEILING, Size, check, params, signature
+from .edits import MAX_LIST, MAX_STATEMENTS
 from .i18n import Localize, speak, tr
 from .i18n import lang as current
 from .jobs import Job, Jobs
-from .llm import LLM, MAX_CHANGES, MAX_PARAMS, architecture_task, clean, is_local, load_providers
-from .maps import summarise
-from .rounds import Run, brief, check_new, combine, measured
-from .store import ORIGINAL, Problem, Workspace, apply, check_changes, save_model
+from .llm import (CONTEXT, LLM, MAX_CHANGES, MAX_PARAMS, architecture_task, check_fits, clean, is_local, load_providers,
+                  weights_task)
+from .maps import differences, summarise
+from .rounds import Run, admit, brief, key_of, manual, measured, read_edits
+from .store import ORIGINAL, Problem, Workspace, check_changes, check_ops, resolve, save_model
 from .training import Recipe
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -46,10 +48,30 @@ class Change(BaseModel):
     reason: str = Field("", max_length=300)
 
 
-class EvaluateIn(BaseModel):
+class Op(BaseModel):
+    """A change by blocks. `edits.check_op` checks the ranges and the value against the model."""
+    param: str
+    rows: list[int]
+    cols: list[int] | None = None
+    op: Literal["set", "mul", "add"]
+    value: float | list[float] = Field(union_mode="left_to_right")
+    author: Literal["llm", "manual"]
+    reason: str = Field("", max_length=300)
+
+
+class Patch(BaseModel):
     base: str
     changes: list[Change] = Field(max_length=MAX_PARAMS)
+    ops: list[Op] = Field(default_factory=list, max_length=MAX_STATEMENTS)
+    excluded: list[Change] = Field(default_factory=list, max_length=MAX_PARAMS)  # Discarded: no operation touches them.
+
+
+class EvaluateIn(Patch):
     proposal: str | None = None
+
+
+class DiffIn(Patch):
+    against: str
 
 
 class SaveIn(BaseModel):
@@ -131,7 +153,8 @@ class PreviewIn(BaseModel):
     model: str = Field(min_length=1, max_length=200)
     effort: Literal["low", "medium", "high", "xhigh", "max"] | None = None
     max_tokens: int | None = Field(None, ge=1, le=10_000_000)
-    max_changes: int = Field(MAX_CHANGES, ge=1, le=MAX_PARAMS)
+    max_changes: int = Field(MAX_CHANGES, ge=1, le=MAX_STATEMENTS)
+    context: int = Field(CONTEXT, ge=1, le=100_000_000)  # The model's, in tokens.
     base: str
     goal: str = Field("", max_length=2000)
     evaluation: str | None = None
@@ -249,24 +272,38 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
             w.export(vid, Path(tmp))
         return FileResponse(tmp, filename=f"{name}-{vid}.pt", background=BackgroundTask(os.unlink, tmp))
 
+    def patched(w: Workspace, body: Patch):
+        """The base, the validated operations, changes and discarded weights, and the resulting weights."""
+        base = w.state(body.base)
+        ops = check_ops(base, [o.model_dump() for o in body.ops])
+        changes, excluded = (check_changes(base, [c.model_dump() for c in x]) for x in (body.changes, body.excluded))
+        return base, ops, changes, excluded, resolve(base, ops, changes, excluded)
+
+    @app.post("/api/models/{name}/diff")
+    def diff(name: str, body: DiffIn):
+        w = space(name)
+        state, against = patched(w, body)[-1], w.state(body.against)
+        found = {k: differences(against[k], v) for k, v in state.items() if v.dim() in (1, 2)}
+        return {"params": {k: v for k, v in found.items() if v["count"]}}
+
     @app.post("/api/models/{name}/evaluate")
     def evaluate(name: str, body: EvaluateIn):
         w = space(name)
-        base = w.state(body.base)
-        changes = check_changes(base, [c.model_dump() for c in body.changes])
-        if not changes:
+        _, ops, changes, excluded, state = patched(w, body)
+        if not changes and not ops:
             raise Problem("Select at least one change to evaluate it.", "Marca com a mínim un canvi per avaluar-lo.")
 
         def work(job: Job):
-            steps = w.adapter.evaluate(apply(base, changes), "val")
+            steps = w.adapter.evaluate(state, "val")
             while True:
                 try:
                     job.tick(next(steps))
                 except StopIteration as end:
                     result = end.value
                     break
-            add_result(body.proposal, name, measured(changes, w.adapter.brief(result)))
-            eid = evaluations.put({"model": name, "base": body.base, "changes": changes, "val": result})
+            add_result(body.proposal, name, measured(changes, w.adapter.brief(result), ops))
+            eid = evaluations.put({"model": name, "base": body.base, "changes": changes, "ops": ops, "excluded": excluded,
+                                   "val": result})
             return {"evaluation": eid, "val": result}
 
         return jobs.start(work).view()
@@ -277,7 +314,8 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
         if not e or e["model"] != name:
             raise Problem("This evaluation is no longer in memory. Evaluate the patch again to save it.",
                           "Aquesta avaluació ja no és a la memòria. Torna a avaluar la millora per desar-la.", 409)
-        v = space(name).save(e["base"], e["changes"], body.name, e["val"], cited(name, body.proposals))
+        v = space(name).save(e["base"], e["changes"], body.name, e["val"], cited(name, body.proposals),
+                             e.get("ops", []), e.get("excluded", []))
         del evaluations[body.evaluation]
         return v
 
@@ -370,10 +408,6 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
         w, p = space(name), llm.get(body.provider)
         if body.mode == "architecture":
             return preview_architecture(w, p, name, body)
-        most = w.adapter.max_llm_params
-        if w.adapter.structure()["params"] > most:
-            raise Problem(f"The model has too many weights to send them all (maximum {most}).",
-                          f"El model té massa pesos per enviar-los tots (màxim {most}).", 422)
         goal = body.goal.strip()
         if not goal and not body.auto:
             raise Problem("Write what you want the LLM to try.", "Escriu què vols que intenti l'LLM.", 422)
@@ -388,7 +422,8 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
                           "Aquesta avaluació ja no és a la memòria. Torna a avaluar la millora i demana la ronda.", 409)
         excluded = check_changes(w.state(body.base), [c.model_dump() for c in body.excluded])
         common = {"mode": body.mode, "name": name, "base": body.base, "provider": p, "model": body.model, "effort": body.effort, "goal": goal,
-                  "max_tokens": body.max_tokens, "max_changes": body.max_changes}
+                  "max_tokens": body.max_tokens, "max_changes": body.max_changes,
+                  "context": body.context}
         view = {"local": is_local(p["base_url"]), "url": p["base_url"]}
         history = [e for h in body.history if (e := evaluation(h))]
         if body.auto:
@@ -404,9 +439,12 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
             run = Run(w, llm, spec, keep, record)
             return {**view, "id": previews.put({"run": run}), "request": run.first[1]}
         text = brief(w, body.base, goal, start, None, excluded, history)
-        request = llm.body(p, body.model, text, body.max_tokens, body.effort, body.max_changes)
+        task = weights_task(body.max_changes)
+        check_fits(task, text, body.context)
+        request = llm.body(p, body.model, text, body.max_tokens, body.effort, task=task)
+        base = w.state(body.base)
         pre = {**common, "body": request, "text": text, "start": start, "excluded": excluded,
-               "tried": [e["changes"] for e in ([start] if start else []) + history]}
+               "tried": [key_of(base, e) for e in ([start] if start else []) + history]}
         return {**view, "id": previews.put(pre), "request": request}
 
     def preview_architecture(w: Workspace, p: dict[str, Any], name: str, body: PreviewIn):
@@ -512,16 +550,17 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
                 out = reply.proposal(pre["max_changes"])
                 summary = out["summary"]
                 try:
-                    changes = check_changes(state, out["changes"])
-                    fixed = [c for c in (pre["start"] or {}).get("changes", []) if c["author"] == "manual"]
-                    check_new(combine(changes, fixed, pre["excluded"]), pre["tried"])
+                    ops, changes = read_edits(state, out["edits"])
+                    start = pre["start"] or {}
+                    admit(state, ops, changes, manual(start.get("ops", [])), manual(start.get("changes", [])),
+                          pre["excluded"], pre["tried"])
                 except Problem as e:
                     raise Problem(f"Invalid proposal. {e.en} Nothing was added to the patch.",
                                   f"Proposta no vàlida. {e.ca} No s'ha afegit res a la millora.")
             except Problem as e:
                 record(pre, pre["text"], reply.text, summary, e.message)
                 raise
-            return {**record(pre, pre["text"], reply.text, summary), "changes": changes}
+            return {**record(pre, pre["text"], reply.text, summary), "changes": changes, "ops": ops}
 
         return jobs.start(work).view()
 

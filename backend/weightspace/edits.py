@@ -70,6 +70,26 @@ def size(op: Op) -> int:
     return rows * cols
 
 
+def covers(op: Op, param: str, index: list[int]) -> bool:
+    spans = [op["rows"]] if op["cols"] is None else [op["rows"], op["cols"]]
+    return op["param"] == param and len(index) == len(spans) and all(a <= i < b for i, (a, b) in zip(index, spans))
+
+
+def split(ops: list[Op]) -> tuple[list[Op], list[dict[str, Any]]]:
+    """An `=` over one weight is an ordinary change by weight, so it is listed, discarded and remembered like any other.
+    If a later operation touches the same weight it stays an operation, to keep the order."""
+    kept, changes = [], []
+    for n, op in enumerate(ops):
+        index = [op["rows"][0], *([] if op["cols"] is None else [op["cols"][0]])]
+        if op["op"] != "set" or size(op) != 1 or any(covers(later, op["param"], index) for later in ops[n + 1:]):
+            kept.append(op)
+            continue
+        value = op["value"]
+        changes.append({**{k: v for k, v in op.items() if k not in ("rows", "cols", "op", "value", "param")},
+                        "param": op["param"], "index": index, "after": value[0] if isinstance(value, list) else value})
+    return kept, changes
+
+
 def _shape(state: State, name: str, n: int, text: str) -> torch.Size:
     if name not in state:
         raise _bad(n, text, f"there is no parameter “{name}”.", f"no existeix cap paràmetre «{name}».")
