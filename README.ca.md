@@ -55,6 +55,7 @@ Amb un proveïdor extern, l'aplicació ensenya la petició completa i no l'envia
 
 - **Ronda a ronda.** Quan la millora està avaluada, la petició següent explica a l'LLM què ha arreglat i què ha espatllat. Cada ronda avaluada queda en una llista i es pot recuperar.
 - **Automàtic.** Defineixes una mètrica principal i, si vols, més condicions. L'aplicació proposa i avalua sola fins que es compleixen totes a validació. La millor ronda queda en esborrany: desar-la és cosa teva.
+- **Protocols.** Tu decideixes què rep l'LLM i com es llegeix la seva resposta, amb una plantilla de text i, si cal, Python. Consulta [Protocols d'intercanvi amb l'LLM](site/src/content/docs/ca/docs/protocols.md).
 
 **Sense repetir.** L'historial que rep l'LLM diu quins canvis s'han provat a cada ronda. Si el conjunt que s'avaluaria (amb els canvis fets a mà i sense els desmarcats) ja s'ha provat, amb els 4 decimals que veu l'LLM, o no canvia cap pes, la proposta no és vàlida i no s'avalua. Només es compara amb les rondes que el backend encara té a la memòria: si es reinicia, les anteriors no compten.
 

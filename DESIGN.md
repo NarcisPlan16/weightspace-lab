@@ -64,6 +64,8 @@ Flat. Surfaces are separated by tone and one-pixel lines.
 - Large models: blocks as bordered cards, one level at a time, with the path above; a repeated group has a second edge and «×N». A matrix map marks negative zones with a minus sign and changed ones with their count on the accent.
 - Evaluation: a table of correct predictions that also picks the set; then the effect, the chart and the legend (points and boundaries).
 - Edited cell: accent background, new value highlighted and previous value struck through below.
+- Protocol manager: opens in the Proposal tab with the path above. The list of protocols, each with its kind, and the chosen one: description, actions, its folder, and a switch between the exact request and the reading test. An upload shows the code, if any, with a warning before the button that allows it.
+- Matrix change: one row for a whole parameter, with the weights it changes, its biggest change and the author. It unfolds two maps, before and after, on the same colour scale, with a minus sign in the negative zones.
 - Automatic iteration: a single panel with the state, each criterion with its value, target and whether it is met, and each consumption next to its limit.
 - Architecture: before and after in a table, with every change written out, and the verdict in one sentence before the figures.
 - Chart: current boundary in ink and the comparison one thinner; triangle up for fixed and down for broken.
