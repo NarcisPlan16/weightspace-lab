@@ -146,6 +146,7 @@ class Workspace:
     def save(self, base: str, changes: list[dict[str, Any]], name: str, val: dict[str, Any],
              provenance: list[dict[str, Any]], ops: list[dict[str, Any]] = (),
              excluded: list[dict[str, Any]] = ()) -> dict[str, Any]:
+        whole = {ref: matrices.load(ref) for ref in matrices.refs_of(ops)}
         state = resolve(self.state(base), ops, changes, excluded)
         # Only a discarded weight that an operation touches is needed to rebuild the weights.
         held = [{"param": c["param"], "index": c["index"]} for c in excluded
@@ -157,16 +158,15 @@ class Workspace:
                  "changes": changes, "created": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                  "model_sha256": self.sha, "app_version": __version__, "provenance": provenance,
                  "evaluation": {"val": val, "test": test}}
-            refs = matrices.refs_of(ops)
-            for ref in refs:  # Before the version that needs them.
-                matrices.write(self.matrices, ref, matrices.load(ref))
+            for ref, t in whole.items():  # Before the version that needs them.
+                matrices.write(self.matrices, ref, t)
             if ops:  # Without them the file is as it always was, and older applications read it right.
                 v.update(ops=list(ops), excluded=held, format=3 if any(o["op"] == "matrix" for o in ops) else 2)
             tmp = self.dir / f"v{n}.tmp"
             tmp.write_text(json.dumps(v, ensure_ascii=False), "utf-8")
             os.replace(tmp, self.dir / f"v{n}.json")
             self.versions[v["id"]] = v
-        for ref in refs:
+        for ref in whole:
             self.drafts.drop(ref)
         return v
 

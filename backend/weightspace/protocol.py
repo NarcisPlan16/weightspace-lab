@@ -174,7 +174,7 @@ def read_proposal(state: State, p: Proposal, limits: Limits, drafts: matrices.Dr
             continue
         ops.append(whole(state, param, drafts.put(new) if drafts else matrices.hold(new), {"author": "llm", "reason": clean(p.reasons.get(param, ""), 300)}))
     if drafts:
-        drafts.prune(matrices.refs_of(ops))
+        drafts.prune()
     after = apply_ops(state, ops)
     written = [{**parse_statement(name(s.get("statement")), state, n, limits), "author": "llm", "reason": clean(s.get("reason", ""), 300)}
                for n, s in enumerate(found, 1)]

@@ -192,8 +192,12 @@ class AddIn(UploadIn):
 
 
 class HeldIn(BaseModel):
-    holder: str = Field(min_length=1, max_length=200)
+    browser: str = Field(min_length=1, max_length=200)
+    page: str = Field(min_length=1, max_length=200)
     refs: list[str] = Field(max_length=MAX_OPS)
+    turn: int = Field(ge=1)  # Grows with each message of a page.
+    stored: bool = False  # It is also what the browser keeps for the next time.
+    closing: bool = False
 
 
 class RequestIn(BaseModel):
@@ -246,12 +250,10 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
     proposals = data / "proposals"
     library = Library(data / "protocols")
 
-    def busy() -> set[str]:
-        """The matrices of the iterations: the best one and the last, also when it ended and no page has collected it."""
-        return {ref for run in list(runs.values()) for e in (run.best, run.last) if e for ref in matrices.refs_of(e.get("ops", []))}
-
-    settings, drafts = Store(data / "settings.json"), matrices.Drafts(data / "drafts", busy)
+    settings, drafts = Store(data / "settings.json"), matrices.Drafts(data / "drafts")
     drafts.configure(settings.now.matrices == "memory", settings.now.limit)
+    for folder in (data / "versions").glob("*/matrices"):  # A draft may use one that a version of another model has.
+        matrices.register(folder)
     app.state.drafts = drafts
 
     @app.exception_handler(Problem)
@@ -301,8 +303,14 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
 
     @app.put("/api/settings")
     def write_settings(body: Settings):
-        settings.save(body)
+        old = settings.now
         drafts.configure(body.matrices == "memory", body.limit)
+        try:
+            settings.save(body)
+        except Problem:
+            drafts.configure(old.matrices == "memory", old.limit)
+            raise
+        drafts.prune()
         return configured()
 
     @app.post("/api/drafts/free")
@@ -311,7 +319,9 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
 
     @app.put("/api/drafts/held")
     def hold_drafts(body: HeldIn):
-        drafts.hold(body.holder, body.refs)
+        """The browser has what is stored, which its last page wrote. Each open page may have something else."""
+        page = {f"page {body.page}": (body.refs if not body.closing else [], matrices.OPEN if not body.closing else 60)}
+        drafts.hold_all({**page, f"browser {body.browser}": (body.refs, matrices.HELD)} if body.stored else page, body.turn)
         return {}
 
     @app.get("/api/models")
@@ -409,7 +419,16 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
         if not changes and not ops:
             raise Problem("Select at least one change to evaluate it.", "Marca com a mínim un canvi per avaluar-lo.")
 
+        refs = matrices.refs_of(ops)
+        drafts.lease(refs, float("inf"))
+
         def work(job: Job):
+            try:
+                return measure(job)
+            finally:
+                drafts.lease(refs)
+
+        def measure(job: Job):
             steps = w.adapter.evaluate(state, "val")
             while True:
                 try:

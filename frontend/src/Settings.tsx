@@ -36,7 +36,7 @@ function Storage() {
   const cancel = useRef<HTMLButtonElement>(null), free = useRef<HTMLButtonElement>(null), status = useRef<HTMLParagraphElement>(null)
   const show = (s: Settings) => { setNow(s); setWhere(s.matrices); setLimit(s.limit_gb === null ? '' : decimal(String(s.limit_gb))) }
   useEffect(() => { call<Settings>('/settings').then(show, e => setError(e.message)) }, [])
-  useEffect(() => { if (sure) cancel.current?.focus() }, [sure])
+  useEffect(() => { if (sure && !busy) cancel.current?.focus() }, [sure, busy])
   const act = async (f: () => Promise<string>) => {
     setBusy(true); setError(''); setSaid('')
     try { setSaid(await f()) } catch (e) { setError((e as Error).message) }
@@ -45,7 +45,7 @@ function Storage() {
   if (!now) return error ? <p className="error" role="alert">{error}</p> : <p className="muted" role="status">{t('Loading…', 'Carregant…')}</p>
   const gb = limit.trim() ? Number(limit.trim().replace(',', '.')) : null
   const wrong = gb !== null && !(gb >= 0.001 && gb <= 100000)
-  const over = gb !== null && !wrong && now.drafts.bytes > gb * 1e9
+  const over = gb !== null && !wrong && gb !== now.limit_gb && now.drafts.bytes > gb * 1e9 && now.drafts.free_count > 0
   const same = where === now.matrices && gb === now.limit_gb
   const save = (e: FormEvent) => {
     e.preventDefault()
@@ -53,6 +53,8 @@ function Storage() {
     setSure(false)
     void act(async () => { show(await call<Settings>('/settings', { matrices: where, limit_gb: gb }, 'PUT')); return t('Settings saved.', 'Configuració desada.') })
   }
+  /** An iteration may have added some since the dialog was opened. */
+  const ask = () => act(async () => { setNow(await call<Settings>('/settings')); setSure(true); return '' })
   const clear = () => act(async () => {
     const s = await call<Settings & { freed: { count: number; bytes: number } }>('/drafts/free', undefined, 'POST')
     // Only what is stored changes: what is being written in the form stays.
@@ -92,7 +94,7 @@ function Storage() {
         <div className="actions"><button type="button" className="btn" disabled={busy} onClick={() => void clear()}><Trash2 size={16} aria-hidden />{t('Delete them', 'Esborra-les')}</button>
           <button ref={cancel} type="button" className="btn" disabled={busy} onClick={() => { setSure(false); setTimeout(() => free.current?.focus()) }}>{t('Cancel', 'Cancel·la')}</button></div>
       </div> : null}
-      <div className="actions" hidden={sure}><button ref={free} type="button" className="btn" disabled={busy || !drafts.free_count} onClick={() => { setSaid(''); setSure(true) }}><Trash2 size={16} aria-hidden />{t('Free up space', 'Allibera espai')}{drafts.free_count > 0 && ` (${size(drafts.free_bytes)})`}</button></div>
+      <div className="actions" hidden={sure}><button ref={free} type="button" className="btn" disabled={busy || !drafts.free_count} onClick={() => void ask()}><Trash2 size={16} aria-hidden />{t('Free up space', 'Allibera espai')}{drafts.free_count > 0 && ` (${size(drafts.free_bytes)})`}</button></div>
       {!drafts.free_count && !said && <p className="muted small">{t('There is nothing to delete.', "No hi ha res per esborrar.")}</p>}
       <p className="error" role="alert">{error}</p>
       <p ref={status} role="status" tabIndex={-1} className="muted">{said}</p>

@@ -71,7 +71,7 @@ Quan un LLM proposa matrius senceres, esperen a `data/drafts` fins que les deses
 - **Límit**: 2 GB per defecte. Per sobre, s'esborren les que fa més temps que no es fan servir. Un camp buit vol dir sense límit. També val per a la memòria.
 - **Allibera espai**: esborra ara tot el que es pot esborrar, després de preguntar-t'ho.
 
-Ni el límit ni el botó esborren les matrius de les versions desades, les dels teus esborranys actuals, ni la millor i l'última de la darrera iteració de cada model. Per això poden ocupar més que el límit. Els esborranys d'un navegador que fa 30 dies que no obre el model deixen d'estar protegits.
+Ni el límit ni el botó esborren les matrius de les versions desades, les dels teus esborranys actuals, ni la millor i l'última de la darrera iteració de cada model. Les que s'acaben de proposar o d'avaluar també es conserven durant dos minuts. Per això poden ocupar més que el límit. Els esborranys d'un navegador que fa 30 dies que no obre el model deixen d'estar protegits, i també els d'una pestanya que fa més d'un dia que està oberta però adormida, si una altra pestanya els ha substituït.
 
 Una ronda amb les matrius esborrades continua a la llista amb els seus resultats, però ja no es pot recuperar: torna a demanar la proposta. El registre de `data/proposals` no té límit. **Configuració** diu quant ocupa.
 

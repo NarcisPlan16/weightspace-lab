@@ -4,6 +4,7 @@ import { LANGUAGES, lang, setLang, t, type Lang } from './i18n'
 import { call, run, type Author, type DraftOp, type Layer, type Model, type AutoRound, type Parts, type Result, type Run, type Version } from './api'
 import Evaluation from './Evaluation'
 import { familyOf } from './families'
+import { hold } from './hold'
 import Matrix from './Matrix'
 import { addArchRun, propose, recoverArch, recipeKey, parseSettings } from './arch'
 import { OriginPanel } from './Architecture'
@@ -13,7 +14,7 @@ import { everyNeuron, LayerList, placeOf, TOP, type At } from './Blocks'
 import SettingsButton from './Settings'
 import Structure from './Structure'
 import { useArch } from './useArch'
-import { addOp, addRound, addRun, chainOps, counted, differing, editByHand, EMPTY, fromDiff, items, key, makeRound, mergeProposal, opLabel, plural, readDrafts, recover, signature, writeDrafts, type Draft } from './model'
+import { addOp, addRound, addRun, chainOps, counted, differing, editByHand, EMPTY, fromDiff, items, key, makeRound, mergeProposal, opLabel, plural, readDrafts, recover, refsOf, signature, writeDrafts, type Draft, type Round } from './model'
 
 const MOD = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl'
 
@@ -36,16 +37,6 @@ function LanguagePicker({ onPick }: { onPick: (l: Lang) => void }) {
   return <select className="language" aria-label="Language / Idioma" value={lang} onChange={e => onPick(e.target.value as Lang)}>
     {LANGUAGES.map(([code, name]) => <option key={code} value={code} lang={code}>{name}</option>)}
   </select>
-}
-
-/** Tells this browser from others with drafts of the same model. */
-let id = ''
-function browser() {
-  if (id) return id
-  try { id = localStorage.getItem('weightspace-browser') ?? '' } catch { /* no storage */ }
-  id ||= Array.from(crypto.getRandomValues(new Uint8Array(8)), b => b.toString(16).padStart(2, '0')).join('')
-  try { localStorage.setItem('weightspace-browser', id) } catch { /* no storage */ }
-  return id
 }
 
 export default function App() {
@@ -132,7 +123,7 @@ function Explorer({ active, model, names, hello, picker, onModel, onCreated, onV
   const [name, setName] = useState('')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
-  const [notice, setNotice] = useState<{ text: string; undo?: () => void } | null>(hello ? { text: hello } : null)
+  const [notice, setNotice] = useState<{ text: string; undo?: () => void; was?: Draft } | null>(hello ? { text: hello } : null)
   const [mode, setMode] = useState<Mode>('weights')
   const arch = useArch(model)
   // Messages already on screen were written in the previous language.
@@ -143,9 +134,11 @@ function Explorer({ active, model, names, hello, picker, onModel, onCreated, onV
     try { localStorage.setItem(store, writeDrafts(drafts)) } catch { /* no storage */ }
   }, [drafts, store])
 
-  /** The matrices of the drafts are not deleted to free space. The backend has to know which ones they are. */
-  const held = useMemo(() => JSON.stringify([...new Set(Object.values(drafts).flatMap(d => d.ops.flatMap(o => o.op === 'matrix' && o.ref ? o.ref : [])))].sort()), [drafts])
-  useEffect(() => { void call('/drafts/held', { holder: `${browser()}-${model.sha256}`, refs: JSON.parse(held) }, 'PUT').catch(() => { /* they are asked for again if they are missing */ }) }, [held, model.sha256])
+  /** The matrices of the drafts, and of what can still be undone, are not deleted to free space. */
+  const held = useMemo(() => JSON.stringify([...new Set(Object.values(drafts).flatMap(refsOf))].sort()), [drafts])
+  const undoable = JSON.stringify(notice?.was ? refsOf(notice.was) : [])
+  useEffect(() => hold(model.name, JSON.parse(held), true), [held, model.name])
+  useEffect(() => { if (undoable !== '[]') hold(model.name, [...JSON.parse(held), ...JSON.parse(undoable)], false); else hold(model.name, JSON.parse(held), false) }, [undoable, held, model.name])
 
   const version = model.versions.find(v => v.id === sel)!
   const sketch = arch.drafts[sel] ?? arch.empty
@@ -286,17 +279,25 @@ function Explorer({ active, model, names, hello, picker, onModel, onCreated, onV
     arch.update(base, d => ({ ...d, proposal: null, trained: undefined, reference: undefined, chain: [] })); setError('')
     setNotice({ text: t('Proposal discarded. The rounds are kept.', 'Proposta descartada. Les rondes es conserven.'), undo: () => { arch.update(base, () => old); setNotice(null) } })
   }
+  /** If its matrices were deleted, the present draft stays as it was. */
+  const restore = async (r: Round) => {
+    const base = sel
+    setError('')
+    try { await Promise.all(refsOf(r).map(ref => call(`/models/${model.name}/matrices/${ref}/map?rows=1&cols=1`))) } catch (e) { setNotice(null); setError((e as Error).message); return }
+    update(base, d => recover(d, r))
+    setNotice({ text: r.evaluation ? t('Round restored.', 'Ronda recuperada.') : t('Round restored. Evaluate it again to save it.', 'Ronda recuperada. Torna-la a avaluar per desar-la.') })
+  }
   const discard = () => {
     const base = sel, old = draft
     update(base, () => EMPTY); setError('')
-    setNotice({ text: t('Patch discarded.', 'Millora descartada.'), undo: () => { update(base, () => old); setNotice(null) } })
+    setNotice({ text: t('Patch discarded.', 'Millora descartada.'), was: old, undo: () => { update(base, () => old); setNotice(null) } })
   }
   const canSave = !!ev && !stale && on > 0 && !saving
   const canEvaluate = listed > 0 && on > 0 && !job && !canSave
   const addByHand = (ops: DraftOp[]) => {
     const base = sel, old = draft
     update(base, d => ops.reduce(addOp, d)); setError('')
-    setNotice({ text: t('Added to the patch.', 'Afegit a la millora.'), undo: () => { update(base, () => old); setNotice(null) } })
+    setNotice({ text: t('Added to the patch.', 'Afegit a la millora.'), was: old, undo: () => { update(base, () => old); setNotice(null) } })
   }
   /** Ctrl or ⌘ with Enter evaluates and with S saves. Enter does nothing inside a field, so typing is not overridden. */
   const keys = useRef<(e: globalThis.KeyboardEvent) => void>(() => {})
@@ -370,7 +371,7 @@ function Explorer({ active, model, names, hello, picker, onModel, onCreated, onV
               onArchProposal={(b, p, about) => { arch.update(b, d => propose(d, p, about)); setNotice({ text: t('Architecture proposed. Review it and train it.', 'Arquitectura proposada. Revisa-la i entrena-la.') }) }}
               model={model} base={sel} baseName={version.name} draft={draft} fresh={!!ev && !stale && on > 0} run={auto}
               onRun={r => void follow(r)} onError={setError}
-              onRecover={r => { update(sel, d => recover(d, r)); setError(''); setNotice({ text: r.evaluation ? t('Round restored.', 'Ronda recuperada.') : t('Round restored. Evaluate it again to save it.', 'Ronda recuperada. Torna-la a avaluar per desar-la.') }) }}
+              onRecover={r => void restore(r)}
               onProposal={(b, p) => { update(b, d => mergeProposal(d, p)); setNotice({ text: t(`${plural(size(p), 'change proposed', 'changes proposed')}. Review them and evaluate the patch.`, `${plural(size(p), 'canvi proposat', 'canvis proposats')}. Revisa'ls i avalua la millora.`) }) }}
               onToggle={(ks, v) => { setNotice(null); update(sel, d => ({ ...d, changes: d.changes.map(c => ks.includes(key(c)) ? { ...c, on: v } : c), ops: d.ops.map((o, i) => ks.includes(`op#${i}`) ? { ...o, on: v } : o) })) }}
               onRemove={k => { setNotice(null); update(sel, d => ({ ...d, changes: d.changes.filter(c => key(c) !== k), ops: d.ops.filter((_, i) => `op#${i}` !== k) })) }} />

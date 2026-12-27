@@ -71,7 +71,7 @@ When an LLM proposes whole matrices, they wait in `data/drafts` until you save t
 - **Limit**: 2 GB by default. Above it, those not used for longest are deleted. An empty field is no limit. It also applies in memory.
 - **Free up space**: deletes now everything that can be deleted, after asking you.
 
-Neither the limit nor the button deletes the matrices of saved versions, those in your current drafts, or the best and last ones of the latest iteration of each model. For this reason they can take more than the limit. The drafts of a browser that has not opened the model for 30 days are no longer protected.
+Neither the limit nor the button deletes the matrices of saved versions, those in your current drafts, or the best and last ones of the latest iteration of each model. Those that have just been proposed or evaluated are also kept for two minutes. For this reason they can take more than the limit. The drafts of a browser that has not opened the model for 30 days are no longer protected, and neither are those of a tab that has been open but asleep for more than a day, if another tab has replaced them.
 
 A round whose matrices were deleted stays in the list with its results, but it can no longer be restored: ask for the proposal again. The log in `data/proposals` has no limit. **Settings** says how much it takes.
 

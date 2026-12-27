@@ -1,7 +1,5 @@
 """Where the proposed matrices wait, what is deleted to free space and what never is."""
-import json
 import os
-import time
 
 import pytest
 import torch
@@ -23,12 +21,14 @@ def nothing_remembered():
     matrices._recent.clear()
 
 
-def filled(tmp_path, n=4, **kw):
-    d = Drafts(tmp_path / "d", **kw)
+def filled(tmp_path, n=4):
+    """Matrices whose lease has ended."""
+    d = Drafts(tmp_path / "d")
     refs = [d.put(torch.full((1000,), float(i))) for i in range(n)]
     for i, ref in enumerate(refs):
         os.utime(d.folder / f"{ref}.pt", (1000 + i, 1000 + i)) if not d.memory else None
     matrices._recent.clear()
+    d.leases.clear()
     return d, refs
 
 
@@ -53,18 +53,40 @@ def test_using_one_makes_it_recent(tmp_path):
     assert here(d) == {refs[0]}
 
 
-def test_what_is_held_or_in_use_or_new_is_never_deleted(tmp_path):
-    d, refs = filled(tmp_path, busy=lambda: {matrices.digest(torch.full((1000,), 1.0))})
+def test_what_is_held_or_leased_is_never_deleted(tmp_path):
+    d, refs = filled(tmp_path)
     d.hold("page", [refs[0]])
+    d.lease([refs[1]])
     assert d.usage()["free_count"] == 2
-    d.prune([refs[2]], limit=0)
-    assert here(d) == set(refs[:3])
+    d.prune(limit=0)
+    assert here(d) == set(refs[:2])
+    d.lease([refs[1]], -1)
     again = Drafts(tmp_path / "d")  # After a restart, what the page has is still known.
     again.prune(limit=0)
     assert here(again) == {refs[0]}
-    again.held["page"]["time"] -= matrices.HELD + 1
+    again.held["page"]["until"] = 0
     again.prune(limit=0)
     assert not here(again)
+
+
+def test_a_new_one_is_safe_until_somebody_has_it(tmp_path):
+    d = Drafts(tmp_path / "d")
+    ref = d.put(torch.ones(3))
+    d.prune(limit=0)
+    assert here(d) == {ref}
+    d.hold("page", [ref])
+    d.hold("page", [])  # Discarded: from now on it can go.
+    d.prune(limit=0)
+    assert not here(d)
+
+
+def test_reading_from_the_short_memory_also_counts_as_use(tmp_path):
+    d, refs = filled(tmp_path)
+    matrices.load(refs[0])
+    os.utime(d.folder / f"{refs[0]}.pt", (1, 1))
+    matrices.load(refs[0])
+    d.prune(limit=d.usage()["bytes"] / 4 * 1.5)
+    assert here(d) == {refs[0]}
 
 
 def test_a_page_that_lets_go_frees_its_own_and_no_other(tmp_path):
@@ -76,11 +98,13 @@ def test_a_page_that_lets_go_frees_its_own_and_no_other(tmp_path):
     assert here(d) == set(refs[1:3])
 
 
-@pytest.mark.parametrize("text", ["", "[]", '{"a": 1}', '{"a": {"refs": 3, "time": "x"}}'])
-def test_damaged_notes_do_not_stop_the_application(tmp_path, text):
-    (tmp_path / "d").mkdir()
+@pytest.mark.parametrize("text", ["", "[]", '{"a": 1}', '{"a": {"refs": 3, "until": "x"}}'])
+def test_with_damaged_notes_nothing_is_deleted_yet(tmp_path, text):
+    _, refs = filled(tmp_path)
     (tmp_path / "d/held.json").write_text(text)
-    assert Drafts(tmp_path / "d").held == {}
+    d = Drafts(tmp_path / "d")
+    d.prune(limit=0)
+    assert d.held == {} and here(d) == set(refs)
 
 
 def test_memory_writes_nothing_and_changing_to_disk_loses_nothing(tmp_path):
@@ -90,7 +114,9 @@ def test_memory_writes_nothing_and_changing_to_disk_loses_nothing(tmp_path):
     assert not d.folder.exists() and d.usage()["memory"] == 12 * SIZE
     matrices._recent.clear()
     assert matrices.load(refs[0])[0] == 0
+    d.leases.clear()
     d.configure(True, 3 * SIZE)
+    d.prune()
     assert d.usage()["count"] == 3 and refs[0] in d.kept
     d.configure(False, None)
     assert not d.kept and len(list(d.folder.glob("*.pt"))) == 3
@@ -163,7 +189,9 @@ def test_freeing_respects_the_page_and_says_what_went(api, fake, tmp_path):
     fake.replies = [lambda n: proposal(("capa1.weight", [[n, n]] * 8))]
     refs = [outcome(api, ask(api, protocol="mine"))["result"]["ops"][0]["ref"] for _ in range(3)]
     assert len(set(refs)) == 3
-    api.put("/api/drafts/held", json={"holder": "p", "refs": [refs[0]]})
+    held(api, "p", [refs[0]])
+    assert api.post("/api/drafts/free").json()["freed"]["count"] == 0  # The others have just arrived.
+    api.app.state.drafts.leases.clear()
     s = api.post("/api/drafts/free").json()
     assert s["freed"]["count"] == 2 and s["drafts"]["count"] == 1 and s["drafts"]["free_count"] == 0
     matrices._recent.clear()
@@ -171,25 +199,85 @@ def test_freeing_respects_the_page_and_says_what_went(api, fake, tmp_path):
     assert r.status_code == 409 and "torna a demanar" in r.json()["error"]
 
 
-def test_an_iteration_over_the_limit_ends_with_its_best_one(api, fake, tmp_path):
-    api.put("/api/settings", json={"matrices": "disk", "limit_gb": 0.001})
+def held(c, page, refs, turn=1, **kw):
+    r = c.put("/api/drafts/held", json={"browser": "b", "page": page, "refs": refs, "turn": turn, **kw})
+    assert r.status_code == 200, r.text
+
+
+def test_an_iteration_over_the_limit_keeps_its_best_one_even_after_a_restart(api, make_again, fake, tmp_path):
     api.app.state.drafts.limit = 1  # Less than one matrix.
     put(tmp_path)
     start = weights(api, "original", "capa1.weight")
     fake.replies = [lambda n: proposal(("capa1.weight", (start * (1 + (n if n > 1 else 0.01) / 10)).tolist()))]
     run = finish(api, go(api, auto(api, protocol="mine", limits={"rounds": 5})))
     assert [r["error"] for r in run["rounds"]] == [None] * 5
-    best = next(r for r in run["rounds"] if r["n"] == run["best"]) if run["best"] else None
-    matrices._recent.clear()
+    refs = {r["n"]: r["ops"][0]["ref"] for r in run["rounds"]}
+    safe = {refs[5]} | ({refs[run["best"]]} if run["best"] else set())
+    make_again().post("/api/drafts/free")
+    assert {p.stem for p in (tmp_path / "drafts").rglob("*.pt")} == safe
+
+
+def test_two_pages_of_a_browser_do_not_let_go_of_each_other(tmp_path, make_again):
+    c = make_again()
+    d = c.app.state.drafts
+    a, b, other = (d.put(torch.full((4,), float(i))) for i in range(3))
+    held(c, "one", [a], stored=True)
+    held(c, "two", [b], stored=True)
+    held(c, "two", [], 3)
+    held(c, "two", [other], 2)  # It arrives late.
+    d.leases.clear()
+    c.post("/api/drafts/free")
+    assert here(d) == {a, b}  # “one” is open and the browser keeps what “two” stored.
+    held(c, "one", [], 2, closing=True)
+    c.post("/api/drafts/free")
+    assert here(d) == {b}
+
+
+def test_evaluating_protects_until_there_is_time_to_save(api, tmp_path):
+    d = api.app.state.drafts
+    o = matrix("capa1.weight", torch.ones(8, 2), d.put(torch.ones(8, 2)))
+    d.leases.clear()
+    j = evaluate(api, [o])
     api.post("/api/drafts/free")
-    left = {p.stem for p in (tmp_path / "drafts").rglob("*.pt")}
-    assert len(left) <= 2 and (not best or best["ops"][0]["ref"] in left)
+    save(api, j)
+    assert (tmp_path / f"versions/mlp-2d/matrices/{o['ref']}.pt").exists()
 
 
-def test_the_time_of_what_is_held_is_renewed(tmp_path):
-    d, refs = filled(tmp_path, 1)
-    d.hold("p", refs)
-    before = d.held["p"]["time"]
-    time.sleep(0.02)
-    d.hold("p", refs)
-    assert json.loads(d.notes.read_text())["p"]["time"] > before
+def test_saving_replaces_a_damaged_copy(api, make_again, tmp_path):
+    ref = api.app.state.drafts.put(torch.ones(8, 2))
+    folder = tmp_path / "versions/mlp-2d/matrices"
+    folder.mkdir(parents=True)
+    (folder / f"{ref}.pt").write_bytes(b"")
+    save(api, evaluate(api, [matrix("capa1.weight", torch.ones(8, 2), ref)]))
+    matrices._recent.clear()
+    assert weights(make_again(), "v1", "capa1.weight").eq(1).all()
+
+
+def test_a_draft_may_use_the_matrix_of_another_model(api, make_again, tmp_path):
+    ref = api.app.state.drafts.put(torch.ones(8, 2))
+    save(api, evaluate(api, [matrix("capa1.weight", torch.ones(8, 2), ref)]))
+    make_again()  # Before opening any model.
+    matrices._recent.clear()
+    assert matrices.load(ref).eq(1).all()
+
+
+def test_settings_that_cannot_be_applied_are_not_kept(api, monkeypatch):
+    api.put("/api/settings", json={"matrices": "memory", "limit_gb": 2})
+    api.app.state.drafts.put(torch.ones(4))
+
+    def full(*a):
+        raise OSError
+
+    with monkeypatch.context() as m:
+        m.setattr(matrices.torch, "save", full)
+        assert api.put("/api/settings", json={"matrices": "disk", "limit_gb": 2}).status_code == 507
+    assert api.get("/api/settings").json()["matrices"] == "memory" and api.app.state.drafts.memory
+
+
+def test_notes_that_cannot_be_written_are_told_to_the_page(api, monkeypatch):
+    def used(*a):
+        raise PermissionError
+
+    monkeypatch.setattr(matrices.os, "replace", used)
+    r = api.put("/api/drafts/held", json={"browser": "b", "page": "p", "refs": ["0" * 64], "turn": 1})
+    assert r.status_code == 507 and "0" * 64 in api.app.state.drafts.protected()
