@@ -8,35 +8,41 @@ import threading
 import time
 import uuid
 from collections import OrderedDict
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
+import torch
 from fastapi import FastAPI, Request
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
-from . import __version__
+from . import __version__, matrices
 from .adapters import Inspectable, Trainable, train_example
 from .arch_rounds import ArchRun, accept, arch_brief, arch_measured
 from .architecture import CEILING, Size, check, params, signature
 from .compact import compact, estimate_tokens
-from .edits import MAX_LIST, MAX_STATEMENTS
+from .context import Context
 from .i18n import Localize, speak, tr
 from .i18n import lang as current
 from .jobs import Job, Jobs
-from .llm import (CONTEXT, LLM, MAX_CHANGES, MAX_PARAMS, architecture_task, check_fits, clean, is_local, load_providers,
-                  tools_task, weights_task)
+from .library import DEFAULT, Library, stamp
+from .llm import CONTEXT, LLM, MAX_CHANGES, MAX_PARAMS, architecture_task, check_fits, clean, is_local, load_providers
 from .maps import differences, summarise
-from .rounds import Run, admit, brief, figures, key_of, manual, measured, read_edits, tools_for
-from .session import converse
+from .protocol import Answer, Ask, converse, read_proposal
+from .rounds import Run, admit, figures, key_of, manual, measured
+from .settings import Settings, Store
+from .storage import DRAFT, RUNNING, Log, seal
 from .store import ORIGINAL, Problem, Workspace, check_changes, check_ops, drain, resolve, save_model
 from .training import Recipe
 
 ROOT = Path(__file__).resolve().parents[2]
 WINDOW = 32
+MAX_OPS = 10_000  # Operations that a request can carry.
 FREE = Size(layers=None, units=None, params=CEILING)
 MAX_REPLY = 200_000  # Characters of the literal reply that are kept.
 
@@ -55,8 +61,9 @@ class Op(BaseModel):
     param: str
     rows: list[int]
     cols: list[int] | None = None
-    op: Literal["set", "mul", "add"]
-    value: float | list[float] = Field(union_mode="left_to_right")
+    op: Literal["set", "mul", "add", "matrix"]
+    value: float | list[float] | None = Field(None, union_mode="left_to_right")
+    ref: str | None = None  # Of a matrix.
     author: Literal["llm", "manual"]
     reason: str = Field("", max_length=300)
 
@@ -64,7 +71,7 @@ class Op(BaseModel):
 class Patch(BaseModel):
     base: str
     changes: list[Change] = Field(max_length=MAX_PARAMS)
-    ops: list[Op] = Field(default_factory=list, max_length=MAX_STATEMENTS)
+    ops: list[Op] = Field(default_factory=list, max_length=MAX_OPS)
     excluded: list[Change] = Field(default_factory=list, max_length=MAX_PARAMS)  # Discarded: no operation touches them.
 
 
@@ -162,7 +169,8 @@ class PreviewIn(BaseModel):
     model: str = Field(min_length=1, max_length=200)
     effort: Literal["low", "medium", "high", "xhigh", "max"] | None = None
     max_tokens: int | None = Field(None, ge=1, le=10_000_000)
-    max_changes: int = Field(MAX_CHANGES, ge=1, le=MAX_STATEMENTS)
+    protocol: str = Field(DEFAULT, max_length=200)
+    max_changes: int = Field(MAX_CHANGES, ge=1, le=MAX_OPS)
     context: int = Field(CONTEXT, ge=1, le=100_000_000)  # The model's, in tokens.
     tools: ToolsIn | None = None
     base: str
@@ -171,6 +179,56 @@ class PreviewIn(BaseModel):
     excluded: list[Change] = Field(default_factory=list, max_length=MAX_PARAMS)
     history: list[str] = Field(default_factory=list, max_length=50)
     auto: AutoIn | None = None
+
+
+class UploadIn(BaseModel):
+    filename: str = Field(max_length=300)
+    content: str = Field(max_length=2_000_000)  # In base64.
+
+
+class AddIn(UploadIn):
+    mode: Literal["new", "replace", "copy"] = "new"
+    name: str | None = Field(None, max_length=200)
+    allow_code: bool = False
+    target: str | None = Field(None, max_length=200)
+
+
+class DeleteIn(BaseModel):
+    ids: list[str] = Field(max_length=100_000)
+    dry: bool = False  # Only says what would happen.
+
+
+class HeldIn(BaseModel):
+    browser: str = Field(min_length=1, max_length=200)
+    page: str = Field(min_length=1, max_length=200)
+    refs: list[str] = Field(max_length=MAX_OPS)
+    turn: int = Field(ge=1)  # Grows with each message of a page.
+    stored: bool = False  # It is also what the browser keeps for the next time.
+    closing: bool = False
+
+
+class RequestIn(BaseModel):
+    base: str
+    goal: str = Field("", max_length=2000)
+
+
+class ReadIn(BaseModel):
+    base: str
+    text: str = Field(max_length=50_000_000)
+
+
+class SameOrigin:
+    """Only the application's own page can change anything: another one open in the browser could send requests here too."""
+
+    def __init__(self, app: Any):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and scope["method"] not in ("GET", "HEAD", "OPTIONS"):
+            origin = dict(scope["headers"]).get(b"origin")
+            if origin is not None and urlsplit(origin.decode("latin-1")).hostname not in ("localhost", "127.0.0.1"):
+                return await JSONResponse({"error": "This request comes from another page."}, 403)(scope, receive, send)
+        await self.app(scope, receive, send)
 
 
 class Recent(OrderedDict):
@@ -188,6 +246,7 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
     llm = llm or LLM(load_providers(ROOT / "llm.json"), secrets=ROOT / ".secrets")
     app = FastAPI(title="WeightSpace Lab", version=__version__)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "testserver"])
+    app.add_middleware(SameOrigin)
     app.add_middleware(Localize)
     jobs, spaces = Jobs(), {}
     runs: dict[str, Run] = {}
@@ -196,6 +255,45 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
     LOST = ("This training is no longer in the backend's memory. Train the architecture again.",
             "Aquest entrenament ja no és a la memòria del backend. Torna a entrenar l'arquitectura.")
     proposals = data / "proposals"
+    library = Library(data / "protocols")
+
+    settings, drafts = Store(data / "settings.json"), matrices.Drafts(data / "drafts")
+    drafts.configure(settings.now.matrices == "memory", settings.now.limit)
+    for folder in (data / "versions").glob("*/matrices"):  # A draft may use one that a version of another model has.
+        matrices.register(folder)
+    app.state.drafts = drafts
+
+    def running(name: str) -> bool:
+        return name in runs and runs[name].status == "running"
+
+    log = Log(proposals, lambda x: RUNNING if running(x["model"]) else DRAFT if drafts.is_blind() or f"log:{x['id']}" in drafts.protected() else None, recording)
+    flying: dict[tuple[str, str], int] = {}
+
+    def lock_of(name: str, vid: str) -> str | None:
+        """Why a version cannot be deleted now."""
+        if flying.get((name, vid)) or running(name) and runs[name].spec["base"] == vid:
+            return RUNNING
+        return DRAFT if drafts.is_blind() or f"base:{name}/{vid}" in drafts.protected() else None
+
+    def start_on(name: str, base: str, work: Callable[[Job], Any], new: bool = True) -> Job:
+        """A job on a version, which cannot be deleted until it ends. If it brings something `new`, nor until the page
+        has had time to say that it uses it."""
+        key = (name, base)
+        with starting:
+            space(name).version(base)
+            flying[key] = flying.get(key, 0) + 1
+
+        def guarded(job: Job) -> Any:
+            try:
+                return work(job)
+            finally:
+                if new:
+                    drafts.lease([f"base:{name}/{base}"])
+                with starting:
+                    flying[key] -= 1
+
+        return jobs.start(guarded)
+
 
     @app.exception_handler(Problem)
     async def problem(_: Request, e: Problem):
@@ -207,7 +305,7 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
             if not path:
                 raise Problem(f"Model “{name}” was not found.", f"No s'ha trobat el model «{name}».", 404)
             try:
-                spaces[name] = Workspace(path, data / "versions")
+                spaces[name] = Workspace(path, data / "versions", drafts)
             except Problem:
                 raise
             except Exception:
@@ -224,6 +322,115 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
     @app.get("/api/version")
     def version():
         return {"version": __version__}
+
+    def weight(paths: Any) -> int:
+        total = 0
+        for path in paths:
+            try:
+                total += path.stat().st_size
+            except OSError:
+                continue
+        return total
+
+    def configured() -> dict[str, Any]:
+        return {**settings.now.model_dump(), "path": str(drafts.folder), "drafts": drafts.usage(),
+                "saved": weight((data / "versions").glob("*/matrices/*.pt")), "log": weight(proposals.glob("*.json"))}
+
+    @app.get("/api/settings")
+    def read_settings():
+        return configured()
+
+    @app.put("/api/settings")
+    def write_settings(body: Settings):
+        old = settings.now
+        drafts.configure(body.matrices == "memory", body.limit)
+        try:
+            settings.save(body)
+        except Problem:
+            drafts.configure(old.matrices == "memory", old.limit)
+            raise
+        drafts.prune()
+        log.prune(body.log_limit)
+        return configured()
+
+    @app.post("/api/drafts/free")
+    def free_drafts():
+        return {"freed": drafts.prune(limit=0), **configured()}
+
+    def saved_versions() -> list[dict[str, Any]]:
+        """Those of the models there are, read from their files: a model does not have to be opened to see them."""
+        out = []
+        for name in list_models():
+            folder, found = data / "versions" / name, []
+            for path in folder.glob("v*.json"):
+                try:
+                    found.append((path, json.loads(path.read_text("utf-8"))))
+                except (OSError, ValueError):
+                    continue
+            found = [(p, v) for p, v in found if isinstance(v, dict) and v.get("id") == p.stem and {"name", "parent", "created", "changes"} <= set(v)]
+            names = {v["id"]: v["name"] for _, v in found}
+            for path, v in found:
+                try:
+                    size = path.stat().st_size + weight(folder / "matrices" / f"{ref}.pt" for ref in matrices.refs_of(v.get("ops", [])))
+                    out.append({"id": f"{name}/{v['id']}", "model": name, "version": v["id"], "name": v["name"], "created": v["created"], "bytes": size,
+                                "parent": None if v["parent"] == ORIGINAL else named(v, names), "locked": lock_of(name, v["id"]),
+                                "seals": [seal(p) for p in v.get("provenance") or []]})
+                except (OSError, TypeError, AttributeError, KeyError):
+                    continue  # Not one of ours.
+        return out
+
+    def named(v: dict[str, Any], names: dict[str, str]) -> dict[str, Any]:
+        """The parent of a version, which may have been deleted."""
+        old = next((s["name"] for s in v.get("trace", []) if s["id"] == v["parent"]), v["parent"])
+        return {"name": names.get(v["parent"], old), "deleted": v["parent"] not in names}
+
+    @app.get("/api/storage/{kind}")
+    def stored(kind: Literal["log", "versions", "matrices"]):
+        if kind == "matrices":
+            return drafts.items(running)
+        found = saved_versions()
+        if kind == "versions":
+            return [{k: x for k, x in v.items() if k != "seals"} for v in found]
+        used = {}
+        for v in found:
+            for mark in v["seals"]:
+                used.setdefault(mark, []).append(v["name"])
+        return [{**{k: v for k, v in x.items() if k != "seal"}, "used": used.get(x["seal"], [])} for x in log.items()]
+
+    @app.post("/api/storage/{kind}/delete")
+    def delete_stored(kind: Literal["log", "versions", "matrices"], body: DeleteIn):
+        """`count` and `bytes` are what is, or would be, deleted. What is locked stays."""
+        wanted = set(body.ids)
+        if kind != "versions":
+            if not body.dry:
+                return log.delete(body.ids) if kind == "log" else drafts.delete(wanted, running)
+            free = [x for x in (log.items() if kind == "log" else drafts.items(running)) if x["id"] in wanted and not x["locked"]]
+            return {"count": len(free), "bytes": sum(x["bytes"] for x in free)}
+        by: dict[str, set[str]] = {}
+        for v in saved_versions():
+            if v["id"] in wanted and not v["locked"]:
+                by.setdefault(v["model"], set()).add(v["version"])
+        out, failed = {"count": 0, "bytes": 0, "kept_bytes": 0, "children": []}, []
+        for name, ids in by.items():
+            try:
+                w = space(name)
+                with starting:  # So that nothing starts from one meanwhile.
+                    ids = {k for k in ids if not lock_of(name, k)}
+                    one = w.deletion(ids) if body.dry else w.delete(ids)
+            except Problem as e:  # The other models go on.
+                failed.append(f"{name}: {e.message}")
+                continue
+            out = {k: out[k] + one[k] for k in out}
+        if failed and not out["count"]:
+            raise Problem(" ".join(failed), " ".join(failed), 409)
+        return {**out, "failed": failed}
+
+    @app.put("/api/drafts/held")
+    def hold_drafts(body: HeldIn):
+        """The browser has what is stored, which its last page wrote. Each open page may have something else."""
+        page = {f"page {body.page}": (body.refs if not body.closing else [], matrices.OPEN if not body.closing else 60)}
+        drafts.hold_all({**page, f"browser {body.browser}": (body.refs, matrices.HELD)} if body.stored else page, body.turn)
+        return {}
 
     @app.get("/api/models")
     def list_models():
@@ -251,12 +458,15 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
         # The original is not a saved file: its name follows the language.
         return v if v["id"] != ORIGINAL else {**v, "name": "Original"}
 
+
     @app.get("/api/models/{name}/versions/{vid}/params/{param}")
     def param(name: str, vid: str, param: str, row: int = 0, col: int = 0):
         state = space(name).state(vid)
         if param not in state:
             raise Problem(f"There is no parameter “{param}”.", f"No existeix cap paràmetre «{param}».", 404)
-        t = state[param]
+        return window(state[param], row, col)
+
+    def window(t: torch.Tensor, row: int, col: int) -> dict[str, Any]:
         if t.dim() == 1:
             t = t.unsqueeze(1)
         row, col = max(0, min(row, t.shape[0] - 1)), max(0, min(col, t.shape[1] - 1))
@@ -268,9 +478,22 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
         state = space(name).state(vid)
         if param not in state:
             raise Problem(f"There is no parameter “{param}”.", f"No existeix cap paràmetre «{param}».", 404)
+        return mapped(state[param], rows, cols)
+
+    def mapped(t: torch.Tensor, rows: int, cols: int) -> dict[str, Any]:
         if not (1 <= rows <= 64 and 1 <= cols <= 64):
             raise Problem("A map has between 1 and 64 rows and columns.", "Un mapa té entre 1 i 64 files i columnes.", 422)
-        return summarise(state[param], rows, cols)
+        return summarise(t, rows, cols)
+
+    @app.get("/api/models/{name}/matrices/{ref}")
+    def matrix(name: str, ref: str, row: int = 0, col: int = 0):
+        space(name)  # Its folder has to be known.
+        return window(matrices.load(ref), row, col)
+
+    @app.get("/api/models/{name}/matrices/{ref}/map")
+    def matrix_map(name: str, ref: str, rows: int = 32, cols: int = 32):
+        space(name)
+        return mapped(matrices.load(ref), rows, cols)
 
     @app.get("/api/models/{name}/versions/{vid}/export")
     def export(name: str, vid: str, lang: Literal["en", "ca"] | None = None):
@@ -286,7 +509,7 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
     def patched(w: Workspace, body: Patch):
         """The base, the validated operations, changes and discarded weights, and the resulting weights."""
         base = w.state(body.base)
-        ops = check_ops(base, [o.model_dump() for o in body.ops])
+        ops = check_ops(base, [o.model_dump(exclude=None if o.op == "matrix" else {"ref"}) for o in body.ops])
         changes, excluded = (check_changes(base, [c.model_dump() for c in x]) for x in (body.changes, body.excluded))
         return base, ops, changes, excluded, resolve(base, ops, changes, excluded)
 
@@ -305,7 +528,16 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
         if not changes and not ops:
             raise Problem("Select at least one change to evaluate it.", "Marca com a mínim un canvi per avaluar-lo.")
 
+        refs = matrices.refs_of(ops)
+        drafts.lease(refs, float("inf"))
+
         def work(job: Job):
+            try:
+                return measure(job)
+            finally:
+                drafts.lease(refs)
+
+        def measure(job: Job):
             steps = w.adapter.evaluate(state, "val")
             while True:
                 try:
@@ -320,7 +552,7 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
                     **({"parts": figures({p: drain(w.adapter.evaluate(state, "val", part=p)) for p in ("explore", "confirm")})}
                        if halves else {})}
 
-        return jobs.start(work).view()
+        return start_on(name, body.base, work, new=False).view()
 
     @app.post("/api/models/{name}/versions")
     def save(name: str, body: SaveIn):
@@ -413,6 +645,63 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
             runs.pop(made, None)
             return {"name": made}
 
+    def counts(protocol: Any) -> bool:
+        return protocol.reads == "statements" and not (protocol.code and "reply" in protocol.hooks)
+
+    @app.get("/api/protocols")
+    def protocols():
+        return library.list()
+
+    @app.post("/api/protocols/inspect")
+    def inspect_protocol(body: UploadIn):
+        return library.inspect(body.filename, body.content)
+
+    @app.post("/api/protocols")
+    def add_protocol(body: AddIn):
+        with saving:
+            return library.add(body.filename, body.content, body.mode, body.name, body.allow_code, body.target)
+
+    @app.post("/api/protocols/{pid}/duplicate")
+    def duplicate_protocol(pid: str):
+        with saving:
+            return library.duplicate(pid)
+
+    @app.get("/api/protocols/{pid}/download")
+    def download_protocol(pid: str):
+        name, content = library.download(pid)
+        ascii_name = re.sub(r"[^\w.\-]", "_", name, flags=re.ASCII)
+        return Response(content, media_type="application/zip" if name.endswith(".zip") else "text/markdown; charset=utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="{ascii_name}"'})
+
+    def rehearse(name: str, pid: str, base: str, goal: str = "") -> tuple[Workspace, Any, Context]:
+        """A protocol and the first round of a version, to see what it does without sending anything."""
+        w, protocol = space(name), library.load(pid)
+        tools = ToolsIn().model_dump() if protocol.tools == "always" else None
+        most = min(MAX_CHANGES, protocol.limits.statements or MAX_CHANGES) if counts(protocol) else None
+        return w, protocol, Context(w, base, goal, budget=tools, max_statements=most, limits=protocol.limits)
+
+    @app.post("/api/models/{name}/protocols/{pid}/preview")
+    def preview_protocol(name: str, pid: str, body: RequestIn):
+        _, protocol, ctx = rehearse(name, pid, body.base, body.goal.strip())
+        asked = protocol.request(ctx)
+        text = f"SYSTEM\n{asked.system}\n\n" if asked.system else ""
+        text += "\n\n".join(f"{m['role'].upper()}\n{m['content']}" for m in asked.messages)
+        return {"text": text, "tokens": estimate_tokens(text)}
+
+    @app.post("/api/models/{name}/protocols/{pid}/read")
+    def read_with_protocol(name: str, pid: str, body: ReadIn):
+        w, protocol, ctx = rehearse(name, pid, body.base)
+        ctx.messages, ctx.last = [{"role": "user", "content": ""}], True  # It has to be read as a proposal.
+        out = protocol.reply(ctx, Answer(body.text))
+        if isinstance(out, Ask):
+            raise Problem("The protocol does not read this reply as a proposal: it wants to go on with the conversation.",
+                          "El protocol no llegeix aquesta resposta com una proposta: vol continuar la conversa.", 422)
+        state = w.state(body.base)
+        ops, changes = read_proposal(state, out, protocol.limits, None, ctx.max_statements)
+        new = resolve(state, ops, changes)
+        found = [{"param": k, "count": n} for k, v in new.items() if (n := int((v != state[k]).sum()))]
+        return {"summary": out.summary, "weights": sum(x["count"] for x in found), "params": found}
+
     @app.get("/api/llm")
     def providers():
         return [llm.status(p) for p in llm.providers.values()]
@@ -435,9 +724,14 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
             raise Problem("This evaluation is no longer in memory. Evaluate the patch again and ask for the round.",
                           "Aquesta avaluació ja no és a la memòria. Torna a avaluar la millora i demana la ronda.", 409)
         excluded = check_changes(w.state(body.base), [c.model_dump() for c in body.excluded])
-        tools = body.tools.model_dump() if body.tools else None
-        common = {"mode": body.mode, "name": name, "base": body.base, "provider": p, "model": body.model, "effort": body.effort, "goal": goal,
-                  "max_tokens": body.max_tokens, "max_changes": body.max_changes,
+        protocol = library.load(body.protocol)
+        tools = body.tools.model_dump() if body.tools and protocol.tools != "no" else None
+        if protocol.tools == "always" and not tools:
+            raise Problem("This protocol needs “Can query and try”.", "Aquest protocol necessita «Pot consultar i provar».", 422)
+        # Only the statements are counted, and the protocol may allow fewer than the user.
+        most = min(body.max_changes, protocol.limits.statements or MAX_OPS) if counts(protocol) else None
+        common = {"protocol": protocol, "mode": body.mode, "name": name, "base": body.base, "provider": p, "model": body.model, "effort": body.effort, "goal": goal,
+                  "max_tokens": body.max_tokens, "max_changes": most,
                   "context": body.context, "tools": tools}
         view = {"local": is_local(p["base_url"]), "url": p["base_url"]}
         history = [e for h in body.history if (e := evaluation(h))]
@@ -453,14 +747,14 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
 
             run = Run(w, llm, spec, keep, record)
             return {**view, "id": previews.put({"run": run}), "request": run.first[1]}
-        text = brief(w, body.base, goal, start, None, excluded, history, tools=tools)
-        task = (tools_task(body.max_changes, tools_for(w, body.base, start, excluded).available(), tools["queries"], tools["trials"])
-                if tools else weights_task(body.max_changes))
-        check_fits(task, text, body.context)
-        user = [{"role": "user", "content": text}] if tools else text
+        ctx = Context(w, body.base, goal, best=start, excluded=excluded, history=history, budget=tools, max_statements=most, limits=protocol.limits)
+        asked = protocol.request(ctx)
+        text, task = asked.text, asked.task(bool(tools))
+        check_fits(task, "".join(m["content"] for m in asked.messages), body.context)
+        user = asked.messages if tools or len(asked.messages) > 1 else text
         request = llm.body(p, body.model, user, body.max_tokens, body.effort, task=task)
         base = w.state(body.base)
-        pre = {**common, "body": request, "task": task, "text": text, "start": start, "excluded": excluded,
+        pre = {**common, "body": request, "task": task, "text": text, "system": asked.system, "ctx": ctx, "asked": asked, "start": start, "excluded": excluded,
                "tried": [key_of(base, e) for e in ([start] if start else []) + history]}
         return {**view, "id": previews.put(pre), "request": request}
 
@@ -520,10 +814,15 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
              "effort": spec["effort"], "url": spec["provider"]["base_url"], "goal": (aim + spec["goal"]).strip(), "summary": summary,
              "sent": text, "created": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "mode": spec["mode"], "base": spec["base"],
              "model_sha256": space(spec["name"]).sha, "error": error, "results": list(results),
+             **({"protocol": stamp(spec["protocol"]), "system": spec["system"]} if spec.get("protocol") else {}),
              **({"steps": list(steps), "tools": spec["tools"]} if spec.get("tools") else {})}
         rid = uuid.uuid4().hex
         proposals.mkdir(parents=True, exist_ok=True)
         write(proposals / f"{rid}.json", {**r, "reply": clean(reply, MAX_REPLY)})
+        try:
+            log.prune(settings.now.log_limit)
+        except (OSError, LookupError):
+            pass  # The reply is already paid for: what was not deleted now will be later.
         return {**r, "id": rid}
 
     def write(path: Path, r: dict[str, Any]) -> None:
@@ -557,14 +856,13 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
     def send(pid: str):
         pre = take(pid, auto=False)
         if "accept" in pre:
-            return jobs.start(lambda job: propose_architecture(job, pre)).view()
+            return start_on(pre["name"], pre["base"], lambda job: propose_architecture(job, pre)).view()
         state = space(pre["name"]).state(pre["base"])
 
         def work(job: Job):
             steps: list[dict[str, Any]] = []
             try:
-                reply = converse_by_hand(job, pre, steps) if pre["tools"] else llm.ask(
-                    pre["provider"], pre["body"], check=lambda: job.tick(job.progress))
+                reply = converse_by_hand(job, pre, steps)
             except BaseException as e:  # Also when cancelled: what was sent and answered is kept.
                 if steps:
                     record(pre, pre["text"], "", "", e.message if isinstance(e, Problem) else tr("Cancelled.", "Cancel·lat."),
@@ -573,10 +871,10 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
             job.tick(0.9)
             summary = ""
             try:
-                out = reply.proposal(pre["max_changes"])
-                summary = out["summary"]
+                out = reply.proposal()
+                summary = out.summary
                 try:
-                    ops, changes = read_edits(state, out["edits"])
+                    ops, changes = read_proposal(state, out, pre["protocol"].limits, drafts, pre["max_changes"], pre["name"])
                     start = pre["start"] or {}
                     admit(state, ops, changes, manual(start.get("ops", [])), manual(start.get("changes", [])),
                           pre["excluded"], pre["tried"])
@@ -588,27 +886,28 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
                 raise
             return {**record(pre, pre["text"], reply.text, summary, steps=steps), "changes": changes, "ops": ops}
 
-        return jobs.start(work).view()
+        return start_on(pre["name"], pre["base"], work).view()
 
     def converse_by_hand(job: Job, pre: dict[str, Any], steps: list[dict[str, Any]]):
-        """The round of a request sent by hand, as a conversation."""
-        budget, most = pre["tools"], pre["tools"]["queries"] + pre["tools"]["trials"]
+        """The round of a request sent by hand."""
+        budget, ctx = pre["tools"], pre["ctx"]
         ready = [pre["body"]]
-        job.data = {"steps": [], "budget": budget}
+        if budget:
+            job.data = {"steps": [], "budget": budget}
+        ctx.check = lambda: job.tick(job.progress)
 
-        def ask(messages: list[dict[str, str]], _: bool):
+        def ask(messages: list[dict[str, str]]):
             check_fits(pre["task"], "".join(m["content"] for m in messages), pre["context"])
             body = ready.pop() if ready else llm.body(pre["provider"], pre["model"], messages, pre["max_tokens"],
                                                       pre["effort"], task=pre["task"])
-            return llm.ask(pre["provider"], body, check=lambda: job.tick(job.progress))
+            return llm.ask(pre["provider"], body, check=ctx.check)
 
         def on_step(step: dict[str, Any]) -> None:
             steps.append(step)
             job.data = {"steps": list(steps), "budget": budget}
-            job.tick(0.9 * step["n"] / (most + 1))
+            job.tick(0.9 * step["n"] / (ctx.most + 1))
 
-        w = space(pre["name"])
-        return converse(tools_for(w, pre["base"], pre["start"], pre["excluded"]), pre["text"], budget, ask, on_step)
+        return converse(pre["protocol"], ctx, pre["asked"], ask, on_step)
 
     def propose_architecture(job: Job, pre: dict[str, Any]) -> dict[str, Any]:
         reply = llm.ask(pre["provider"], pre["body"], check=lambda: job.tick(job.progress))
@@ -632,6 +931,7 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
         name = run.spec["name"]
         with starting:
             idle(name)
+            space(name).version(run.spec["base"])  # It may have been deleted since the request was prepared.
             runs[name] = run
             run.launch()
         return run.view()

@@ -55,6 +55,7 @@ With an external provider, the app shows the full request and does not send it u
 
 - **Round by round.** Once the patch is evaluated, the next request tells the LLM what it fixed and what it broke. Every evaluated round is kept in a list and can be restored.
 - **Automatic.** You set a main metric and, if you like, more conditions. The app proposes and evaluates on its own until all of them are met on validation. The best round is left as a draft: saving it is up to you.
+- **Protocols.** You decide what the LLM gets and how its reply is read, with a text template and, if needed, Python. See [LLM exchange protocols](site/src/content/docs/docs/protocols.md).
 
 **No repeats.** The history the LLM receives says which changes were tried in each round. If the set that would be evaluated (including hand-made changes and excluding unticked ones) was already tried, at the 4 decimals the LLM sees, or changes no weight, the proposal is invalid and is not evaluated. It only compares with the rounds the backend still holds in memory: if it restarts, earlier ones do not count.
 
@@ -76,7 +77,7 @@ With an external provider, the app shows the full request and does not send it u
 
 At least rounds, time or cost must be set. If you tolerate more than one API error, it retries with a pause that grows up to one minute. A rejected key or request always stops it.
 
-**Reply size.** In both modes you can choose the maximum tokens per reply (with Claude, 64,000 by default or the model's maximum if lower) and the maximum changes per proposal (64 by default). Reasoning uses tokens too. With a high effort, raise the wait per reply as well. Models with more than 4,000 parameters cannot yet be sent to the LLM.
+**Reply size.** In both modes you can choose the maximum tokens per reply (with Claude, 64,000 by default or the model's maximum if lower) and the maximum changes per proposal (64 by default). Reasoning uses tokens too. With a high effort, raise the wait per reply as well. A request that does not fit in the LLM's context is rejected before it is sent.
 
 Cost is an estimate from the tokens the API reports and the prices in the form. With Claude, the app trims the maximum reply so that a round does not exceed what is left, and counts replies cut off halfway at the maximum. With other providers it can only check between rounds, so the last one may go over. An interrupted request may be billed without appearing in the cost shown. For a firm cap, also set a spending limit on your provider account.
 

@@ -1,4 +1,6 @@
+import hashlib
 import json
+from pathlib import Path
 import re
 
 import httpx
@@ -10,7 +12,10 @@ from weightspace.activations import NAMED
 from weightspace.adapters import train_example
 from weightspace.arch_rounds import arch_brief
 from weightspace.architecture import Size
-from weightspace.llm import DEFAULTS, LLM, SCHEMA, SYSTEM, Reply, architecture_task
+from weightspace.context import Context
+from weightspace.library import Library
+from weightspace.llm import DEFAULTS, LLM, Reply, architecture_task
+from weightspace.template import SCHEMA
 from weightspace.store import Problem, Workspace, drain
 from weightspace.training import Recipe
 
@@ -35,10 +40,13 @@ def other(w):
 
 
 @pytest.mark.parametrize("p", DEFAULTS)
-def test_the_weights_request_is_unchanged(p):
-    text = json.dumps(LLM(DEFAULTS).body(p, "m", "hola"), ensure_ascii=False)
-    assert SYSTEM.replace("MAX_CHANGES", "64").replace("LANGUAGE", "Catalan") in json.loads(text).get("system", json.loads(text)["messages"][0]["content"])
-    assert json.dumps(SCHEMA) in text
+def test_the_weights_request_is_unchanged(p, w):
+    asked = Library(Path("nowhere")).load("default").request(Context(w, "original", "g", max_statements=64))
+    body = LLM(DEFAULTS).body(p, "m", asked.text, task=asked.task(False))
+    system = body.get("system") or body["messages"][0]["content"]
+    # The text that was sent before protocols. If the default one changes on purpose, this digest changes too.
+    assert hashlib.sha256(system.encode()).hexdigest() == "bcc4ceb16c5f31774b7218016164e49b9940d0c41e6e527ba63dbb45a1cf86b7"
+    assert json.dumps(SCHEMA) in json.dumps(body)
 
 
 @pytest.mark.parametrize("p", DEFAULTS)

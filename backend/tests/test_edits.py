@@ -1,7 +1,7 @@
 import pytest
 import torch
 
-from weightspace.edits import MAX_STATEMENTS, apply_ops, check_op, parse_statement, size, statement
+from weightspace.edits import LIMITS, MAX_STATEMENTS, apply_ops, check_op, parse_statement, size, statement
 from weightspace.problem import Problem
 
 
@@ -74,7 +74,8 @@ def test_order_of_overlapping_statements_and_original_untouched():
 def test_result_out_of_range():
     for text in ("capa1.weight[:, :] = 101", "capa1.weight[:, :] *= 1000", "capa1.weight[0, 1] += -101"):
         with pytest.raises(Problem):
-            apply_ops(state(), [op(text)])
+            apply_ops(state(), [op(text)], LIMITS)
+        apply_ops(state(), [op(text)])  # The core only requires finite values.
 
 
 def test_check_op_keeps_extra_fields_and_validates():
@@ -96,4 +97,4 @@ def test_statement_writes_back():
 def test_limit_of_statements():
     assert MAX_STATEMENTS == 256
     with pytest.raises(Problem):
-        apply_ops(state(), [op("capa1.bias[0] = 1")] * 257)
+        apply_ops(state(), [op("capa1.bias[0] = 1")] * 257, LIMITS)

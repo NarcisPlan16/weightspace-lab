@@ -1,4 +1,4 @@
-import type { AutoRound, Change, DraftChange, DraftOp, Layer, Metric, Model, Op, Parts, Proposal, Result, Run, Version } from './api'
+import { matrixValue, type AutoRound, type Change, type DraftChange, type DraftOp, type Layer, type Metric, type Model, type Op, type Parts, type Proposal, type Result, type Run, type TraceStep, type Version } from './api'
 import { decimal, t } from './i18n'
 
 export interface Draft {
@@ -42,7 +42,7 @@ export const writeDrafts = (ds: Record<string, Draft>) => JSON.stringify(Object.
 export const key = (c: { param: string; index: number[] }) => `${c.param}[${c.index.join(',')}]`
 /** Everything a patch lists, each with its box. */
 export const items = (d: { changes: DraftChange[]; ops: DraftOp[] }) => [...d.ops, ...d.changes]
-export const opKey = (o: Op) => JSON.stringify([o.param, o.rows, o.cols, o.op, o.value])
+export const opKey = (o: Op) => JSON.stringify([o.param, o.rows, o.cols, o.op, o.op === 'matrix' ? o.ref : o.value])
 
 export function covers(o: Op, param: string, [i, j]: number[]) {
   const inside = ([a, b]: number[], x: number) => x >= a && x < b
@@ -50,9 +50,16 @@ export function covers(o: Op, param: string, [i, j]: number[]) {
 }
 export const opSize = (o: Op) => (o.rows[1] - o.rows[0]) * (o.cols ? o.cols[1] - o.cols[0] : 1)
 
-/** What the ticked operations make of a weight that had the value `v`. */
+/** The matrix that decides the values of a parameter: the last one ticked. The operations before it do not matter. */
+export const matrixOf = (ops: DraftOp[], param: string) => {
+  const o = ops.filter(o => o.on && o.op === 'matrix' && o.param === param).at(-1)
+  return o?.op === 'matrix' ? o.ref : null
+}
+
+/** What the ticked operations make of a weight that had the value `v`. NaN while the value of a matrix is not here yet. */
 export function valueAt(ops: DraftOp[], param: string, index: number[], v: number) {
   for (const o of ops) if (o.on && covers(o, param, index)) {
+    if (o.op === 'matrix') { v = matrixValue(o.ref, index[0], index[1]) ?? NaN; continue }
     // A list runs along the only side of the range with more than one weight.
     const k = index[0] - o.rows[0] + (o.cols ? index[1] - o.cols[0] : 0)
     const x = Array.isArray(o.value) ? o.value[k] : o.value
@@ -93,13 +100,21 @@ export function label(m: Model, c: { param: string; index: number[] }) {
     : t(`weight from ${from()}`, `pes de ${l === m.structure.layers[0] ? '' : 'la '}${from()}`) }
 }
 
+/** The steps from the original to a version, with it. Those from before the trace follow the versions they come from. */
+export function traceOf(versions: Version[], id: string): TraceStep[] {
+  const v = versions.find(x => x.id === id)
+  return !v?.parent ? [] : [...v.trace ?? traceOf(versions, v.parent), v]
+}
+/** The version another one comes from. It may have been deleted. */
+export function parentOf(versions: Version[], v: Version) {
+  const there = versions.find(p => p.id === v.parent)
+  return { there, name: there?.name ?? `${v.trace?.at(-1)?.name ?? v.parent} ${t('(deleted)', '(esborrada)')}` }
+}
+
 /** Values that differ from the original in a version, with the original value. */
 function overrides(versions: Version[], id: string) {
-  const byId = new Map(versions.map(v => [v.id, v]))
-  const chain: Change[][] = []
-  for (let v = byId.get(id); v?.parent; v = byId.get(v.parent)) chain.unshift(v.changes)
   const out = new Map<string, { param: string; original: number; value: number }>()
-  for (const c of chain.flat()) {
+  for (const c of traceOf(versions, id).flatMap(s => s.changes)) {
     const k = key(c)
     out.set(k, { param: c.param, original: out.get(k)?.original ?? c.before, value: c.after })
   }
@@ -133,21 +148,28 @@ export function counted(keys: Map<string, string>): Changed {
   return { count, zones: null, keys, has: (param, index) => keys.has(key({ param, index })) }
 }
 
+/** Whether anything changes in the zone of a weight. The zones split each side as evenly as the maps do. */
+function inZones(zones: number[][], o: Op, [i, j = 0]: number[]) {
+  const at = (x: number, k: number, n: number) => Math.floor(((x + 1) * k - 1) / n)
+  return zones[at(i, zones.length, o.rows[1])][at(j, zones[0].length, o.cols?.[1] ?? 1)] > 0
+}
+
 /** With operations, the backend counts them (`/diff`). Which single weights to mark follows from their ranges. */
 export function fromDiff(diff: Record<string, { count: number; zones: number[][] }>, keys: Map<string, string>, ops: Op[]): Changed {
   return {
     count: new Map(Object.entries(diff).map(([p, d]) => [p, d.count])), keys,
     zones: Object.fromEntries(Object.entries(diff).map(([p, d]) => [p, d.zones])),
-    has: (param, index) => param in diff && (keys.has(key({ param, index })) || ops.some(o => covers(o, param, index))),
+    has: (param, index) => param in diff && (keys.has(key({ param, index })) || ops.some(o => covers(o, param, index)
+      // A matrix covers every weight but may change few of them: the zones tell, one by one if it is small.
+      && (o.op !== 'matrix' || inZones(diff[param].zones, o, index)))),
   }
 }
 
 /** The operations of one version's chain that the other's does not share. */
 export function chainOps(versions: Version[], a: string, b: string) {
-  const byId = new Map(versions.map(v => [v.id, v]))
-  const chain = (id: string) => { const out: Version[] = []; for (let v = byId.get(id); v?.parent; v = byId.get(v.parent)) out.push(v); return out }
-  const A = chain(a), B = chain(b)
-  return [...A.filter(v => !B.includes(v)), ...B.filter(v => !A.includes(v))].flatMap(v => v.ops ?? [])
+  const A = traceOf(versions, a).reverse(), B = traceOf(versions, b).reverse()
+  const apart = (x: TraceStep[], y: TraceStep[]) => x.filter(v => !y.some(w => w.id === v.id))
+  return [...apart(A, B), ...apart(B, A)].flatMap(v => v.ops ?? [])
 }
 
 /** A change by hand to a block: it goes after the rest, and the changes it covers follow it. */
@@ -155,7 +177,7 @@ export function addOp(d: Draft, op: DraftOp): Draft {
   const changes = d.changes.flatMap(c => {
     if (!covers(op, c.param, c.index)) return [c]
     // The newest decision wins: a discarded change stops mattering, and a set value needs no other.
-    if (!c.on || op.op === 'set') return []
+    if (!c.on || op.op === 'set' || op.op === 'matrix') return []
     const after = valueAt([op], c.param, c.index, c.after)
     return [{ ...c, after, author: 'manual' as const, proposed: c.author === 'llm' ? c.after : c.proposed }]
   })
@@ -229,6 +251,7 @@ const number = (x: number) => decimal(String(Number(x.toFixed(5))).replace('-', 
 /** The operation written as a statement, as the LLM writes it. */
 export function statement(m: Model, o: Op) {
   const l = layerOf(m, o.param)
+  if (o.op === 'matrix') return `${o.param} (${o.rows[1]}${o.cols ? ` × ${o.cols[1]}` : ''})`
   const span = ([a, b]: number[], n: number) => a === 0 && b === n && n > 1 ? ':' : b - a === 1 ? `${a}` : `${a}:${b}`
   const index = [span(o.rows, l.outputs), ...(o.cols ? [span(o.cols, l.inputs)] : [])].join(', ')
   const value = Array.isArray(o.value) ? `[${o.value.join(', ')}]` : String(o.value)
@@ -239,6 +262,10 @@ export function statement(m: Model, o: Op) {
 export function opLabel(m: Model, o: Op) {
   const l = layerOf(m, o.param)
   const span = ([a, b]: number[]) => b - a === 1 ? `${a + 1}` : `${a + 1}–${b}`
+  if (o.op === 'matrix') {
+    const where = `${l.name}, ${o.param === l.bias ? t('all biases', 'tots els biaixos') : t('all weights', 'tots els pesos')}`
+    return { where, action: t('new values', 'valors nous'), text: `${where}: ${t('new values', 'valors nous')}` }
+  }
   const whole = o.rows[0] === 0 && o.rows[1] === l.outputs
   let where = l.name
   if (l.outputs > 1) where += `, ${whole ? t('all neurons', 'totes les neurones')
@@ -256,3 +283,6 @@ export const amount = (m: Metric, v: number) => `${m.integer ? v : fmt(v, m.unit
 export const sign = (m: Metric) => m.better === 'max' ? '≥' : '≤'
 export const usd = (n: number) => { const v = fmt(n, n < 0.1 ? 4 : 2); return t(`$${v}`, `${v} $`) }
 export const clock = (s: number) => s < 60 ? `${Math.floor(s)} s` : `${Math.floor(s / 60)} min ${Math.floor(s % 60)} s`
+
+/** The matrices that a draft or a round refers to. */
+export const refsOf = (d: { ops: DraftOp[] }) => d.ops.flatMap(o => o.op === 'matrix' && o.ref ? o.ref : [])

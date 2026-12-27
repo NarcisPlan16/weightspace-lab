@@ -6,7 +6,7 @@ import Mermaid from '../../../../components/Mermaid.astro';
 
 Frontend en React i TypeScript (Vite). Backend en Python amb FastAPI i PyTorch. El càlcul es fa al backend.
 
-<Mermaid label="Diagrama dels components" code={"flowchart LR\n  UI[Interfície React] -->|/api| APP[app.py]\n  APP --> STORE[store.py: millores i versions]\n  APP --> ROUNDS[rounds.py / arch_rounds.py]\n  STORE --> ADAPT[adapters.py]\n  ROUNDS --> ADAPT\n  ROUNDS --> LLM[llm.py]\n  ADAPT --> TRAIN[training.py / activations.py]\n  STORE --> DATA[(data/)]\n  LLM --> EXT[Claude, Ollama o compatible amb OpenAI]"} />
+<Mermaid label="Diagrama dels components" code={"flowchart LR\n  UI[Interfície React] -->|/api| APP[app.py]\n  APP --> STORE[store.py: millores i versions]\n  APP --> ROUNDS[rounds.py / arch_rounds.py]\n  APP --> LIB[library.py]\n  LIB --> PROTO[protocol.py / template.py / worker.py]\n  ROUNDS --> PROTO\n  STORE --> ADAPT[adapters.py]\n  ROUNDS --> ADAPT\n  ROUNDS --> LLM[llm.py]\n  ADAPT --> TRAIN[training.py / activations.py]\n  STORE --> DATA[(data/)]\n  LLM --> EXT[Claude, Ollama o compatible amb OpenAI]"} />
 
 ## Mòduls del backend (`backend/weightspace`)
 
@@ -16,10 +16,17 @@ Frontend en React i TypeScript (Vite). Backend en Python amb FastAPI i PyTorch. 
 | `store.py` | Nucli comú: validar millores, versions, desar i exportar models. |
 | `adapters.py` | El que és propi de cada família de models, i el registre de famílies. Ara, `MLP2D`. |
 | `blocks.py` | El model en blocs dins de blocs: agrupa les capes i plega les repetides. |
-| `llm.py` | Connexió amb els LLM, instruccions i format de resposta. |
+| `llm.py` | Connexió amb els LLM, i instruccions i format de resposta de les arquitectures. |
+| `protocol.py` | Què és un protocol, la conversa d'una ronda i la validació d'una proposta. |
+| `context.py` | El que un protocol pot saber d'una ronda, i els camps de les plantilles. |
+| `template.py` | Els protocols escrits com a `protocol.md`. |
+| `worker.py`, `child.py` | Executen cada funció d'un `protocol.py` en un procés propi, amb un límit de temps. No hi ha aïllament. |
+| `library.py` | Els protocols que hi ha: el de per defecte (`protocols/default`) i els de `data/protocols`. Duplicar, baixar i pujar. |
+| `matrices.py` | Matrius senceres que proposa un protocol, desades en fitxers amb el nom del seu resum (digest), i quines s'esborren per alliberar espai. |
+| `storage.py` | El registre de propostes: què hi ha, què està bloquejat i què s'esborra. |
+| `settings.py` | El que l'usuari tria per a tota l'app. |
 | `rounds.py` | Rondes i iteració automàtica de pesos, i control de propostes repetides. |
 | `arch_rounds.py` | El mateix per a arquitectures. |
-| `session.py` | Una ronda com a conversa: executa el que demana l'LLM i ho descompta del pressupost fins que proposa. |
 | `tools.py` | Les consultes i les proves: llegir, xifres, neurones influents, activacions i provar. |
 | `architecture.py` | Validació i mida de les capes. |
 | `maps.py` | Resum d'una matriu gran per zones, i zones on dues matrius difereixen. |
@@ -39,7 +46,9 @@ Cada text porta les dues versions al mateix lloc: `tr(en, ca)` al backend i `t(e
 
 Un model és un `.pt` amb un `format` que diu quina família l'obre. L'MLP 2D fa servir `weightspace-mlp-2d-1` o `weightspace-mlp-2d-2` (una activació per capa i l'origen), amb pesos i dades. Tots els fitxers es carreguen amb `weights_only=True`.
 
-Una versió només guarda els canvis i el seu pare. Els pesos es reconstrueixen aplicant la cadena sobre l'original. Una versió amb operacions desa també `ops`, els pesos descartats i `"format": 2`; a cada baula l'ordre és operacions, pesos descartats al valor del pare i canvis solts. Les sentències es llegeixen amb `ast.parse` i una llista tancada de nodes: no s'executa res. Cada versió anota el SHA-256 del model: si el fitxer canvia, no es carrega. També anota l'aplicació que l'ha desat, a `app_version`; els fitxers antics no el tenen.
+Una versió guarda els seus canvis i els de les versions d'on ve. Els pesos es reconstrueixen aplicant-los tots, en ordre, sobre l'original. Una versió amb operacions desa també `ops`, els pesos descartats i `"format": 2`; a cada baula l'ordre és operacions, pesos descartats al valor del pare i canvis solts. Les sentències es llegeixen amb `ast.parse` i una llista tancada de nodes: no s'executa res.
+
+Una matriu sencera és una operació amb `"op": "matrix"`: no té `value`, i `ref` és el resum SHA-256 de la matriu, que dona nom al seu fitxer a `data/versions/<model>/matrices`. Conserva aquesta carpeta al costat de les versions. Fins que no es desa és a `data/drafts/matrices`, i `data/drafts/held.json` anota què fa servir cada pàgina, navegador i iteració, perquè no s'esborri: matrius, versions de partida (`base:`) i entrades del registre (`log:`). Una versió amb una operació així té `"format": 3`. Una aplicació anterior no comprova el format del que obre; per tant, no hi obris aquestes versions. A partir de la 0.3.0, l'aplicació rebutja els formats més nous que els que coneix. Una versió que ve d'una altra té `"format": 4` i una `trace`: tots els passos des de l'original, amb `id`, `name`, `created` i els canvis. Es pot reconstruir sense les altres, i `parent` només diu d'on ve. Les versions anteriors a la traça es deixen com són fins que se n'esborra una d'on venen: llavors s'hi afegeix la traça, després de comprovar que dona exactament els mateixos pesos. `last.json` conserva l'últim número fet servir. Cada versió anota el SHA-256 del model: si el fitxer canvia, no es carrega. També anota l'aplicació que l'ha desat, a `app_version`; els fitxers antics no el tenen.
 
 Cada família decideix què porta un fitxer exportat. L'MLP 2D exporta en el format 2, amb les dades. Tota exportació hi afegeix `exported`: model, SHA-256, versió i data d'on surt, i `app_version`. Una exportació sense dades només es pot tornar a obrir si el carregador de la família l'accepta. L'origen d'una arquitectura (`origin`) només es conserva en exportar l'original, perquè els seus resultats no valen per a uns altres pesos.
 
@@ -54,13 +63,14 @@ Cada resposta de l'LLM, vàlida o no, és un JSON a `data/proposals`:
 | `app_version` | Versió de l'aplicació que l'ha demanada. |
 | `error` | Per què no és vàlida, o `null`. |
 | `results` | Cada mesura a validació: els canvis o les capes que s'han avaluat i el resultat. |
+| `protocol`, `system` | Només pesos: una còpia del protocol (`id`, `name`, `sha256` i `files`) i el text de sistema enviat. |
 | `tools`, `steps` | Només a les rondes amb consultes i proves: el pressupost, i cada pas amb el que s'ha demanat, la resposta i el text literal de l'LLM. |
 
 No s'hi guarda mai res de la prova. Les propostes antigues, sense aquests camps, es continuen llegint. L'API no retorna `reply` durant les rondes: només surt a les versions i als models desats.
 
 ## Afegir una família de models
 
-El nucli (`app.py`, `store.py`, `rounds.py`) només coneix els protocols d'`adapters.py`. Un adaptador es construeix a partir del diccionari desat al fitxer.
+El nucli (`app.py`, `store.py`, `rounds.py`) només coneix les interfícies d'`adapters.py`. Un adaptador es construeix a partir del diccionari desat al fitxer.
 
 | Membre d'`Adapter` | Què és |
 |---|---|
@@ -89,6 +99,11 @@ Per afegir una família:
 | Mètode i ruta | Per a què |
 |---|---|
 | `GET /api/version` | Versió de l'aplicació. |
+| `GET /api/settings`, `PUT /api/settings` | Llegeix o canvia la configuració. Totes dues diuen quant ocupa tot. |
+| `PUT /api/drafts/held` | El que fan servir els esborranys d'una pàgina: matrius, versions de partida i entrades del registre. |
+| `GET /api/storage/{kind}` | El que hi ha desat: `log`, `versions` o `matrices`, amb la mida i per què alguna cosa no es pot esborrar. |
+| `POST /api/storage/{kind}/delete` | Esborra el que digui `ids`. Amb `dry`, només diu què alliberaria. |
+| `POST /api/drafts/free` | Esborra les matrius sense desar que ningú no fa servir. |
 | `GET /api/models` | Llista de models. |
 | `POST /api/models/example` | Entrena l'MLP d'exemple. |
 | `GET /api/models/{name}` | Família, estructura, dades, mètriques i versions. |
@@ -100,6 +115,15 @@ Per afegir una família:
 | `POST /api/models/{name}/versions` | Desa una versió. |
 | `POST /api/models/{name}/train` | Entrena una arquitectura. |
 | `POST /api/models/{name}/architectures` | Desa una arquitectura com a model. |
+| `GET /api/models/{name}/matrices/{ref}` | Fragment d'una matriu proposada. |
+| `GET /api/models/{name}/matrices/{ref}/map` | La mateixa matriu per zones. |
+| `GET /api/protocols` | Llista de protocols. |
+| `POST /api/protocols/inspect` | Què conté un fitxer pujat. No desa ni executa res. |
+| `POST /api/protocols` | Puja un protocol. |
+| `POST /api/protocols/{pid}/duplicate` | El duplica. |
+| `GET /api/protocols/{pid}/download` | El baixa, com a `.md` o `.zip`. |
+| `POST /api/models/{name}/protocols/{pid}/preview` | La petició exacta, sense enviar-la. |
+| `POST /api/models/{name}/protocols/{pid}/read` | Prova de lectura d'una resposta. |
 | `GET /api/llm` | Proveïdors i models disponibles. |
 | `POST /api/models/{name}/preview` | Prepara la petició a l'LLM sense enviar-la. |
 | `POST /api/previews/{pid}/send` | Envia una petició. |
@@ -109,5 +133,7 @@ Per afegir una família:
 | `POST /api/runs/{rid}/stop` | Atura-la. |
 | `GET /api/jobs/{jid}` | Estat d'una feina. |
 | `POST /api/jobs/{jid}/cancel` | Cancel·la-la. |
+
+Les peticions que canvien alguna cosa es rebutgen amb un 403 quan venen de l'origen d'una altra pàgina web: només passen `localhost` i `127.0.0.1`, i les peticions sense `Origin`.
 
 Amb el backend en marxa, FastAPI publica l'esquema a http://localhost:8000/docs.

@@ -1,0 +1,279 @@
+"""What a protocol can know of a round: the network, how the earlier attempts went and the tools. Never the test data and, with
+queries and trials, never the confirmation half of validation."""
+from __future__ import annotations
+
+import inspect
+import json
+from collections.abc import Callable
+from functools import cached_property
+from typing import Any
+
+from .adapters import Inspectable, State
+from .compact import compact, estimate_tokens
+from .edits import LIMITS, Limits, covers, split, statement
+from .i18n import LANGUAGES, lang, speak
+from .problem import Problem
+from .store import Workspace, drain, resolve
+from .tools import Tools
+
+HISTORY = 20
+LISTED = 12  # Changes and statements detailed on each history line.
+INFLUENTIAL = 20  # Neurons listed when the network is too large to send every weight.
+
+Changes = list[dict[str, Any]]
+
+
+def place(c: dict[str, Any]) -> tuple:
+    return (c["param"], *c["index"])
+
+
+def num(x: float) -> str:
+    return f"{x:.6g}"
+
+
+def manual(items: Changes) -> Changes:
+    return [c for c in items if c["author"] == "manual"]
+
+
+def listed(changes: Changes, ops: Changes = (), state: State | None = None) -> str:
+    items = [statement(o, state) for o in ops] + [f"{c['param']}{c['index']} = {num(c['after'])}" for c in changes[:LISTED]]
+    more = len(ops) + len(changes) - LISTED
+    return ", ".join(items[:LISTED]) + (f" and {more} more" if more > 0 else "")
+
+
+def measure_part(w: Workspace, state: State, part: str) -> dict[str, Any]:
+    """The result on one half of validation. A family that does not split it is measured on all of it."""
+    split = "part" in inspect.signature(w.adapter.evaluate).parameters
+    return drain(w.adapter.evaluate(state, "val", **({"part": part} if split else {})))
+
+
+def with_hand(state: State, ops: Changes, fixed_ops: Changes, fixed: Changes, excluded: Changes) -> State:
+    """What a trial gives: the statements, keeping what was set by hand or discarded, as `admit` would."""
+    ops, changes = split([{**o, "author": "llm"} for o in ops])
+    changes = [{**c, "before": float(state[c["param"]][tuple(c["index"])])} for c in changes]
+    skip = {place(c) for c in [*fixed, *excluded]}
+    kept = [c for c in changes if place(c) not in skip and not any(covers(o, c["param"], c["index"]) for o in fixed_ops)]
+    return resolve(state, [*ops, *fixed_ops], [*kept, *fixed], excluded)
+
+
+def tools_for(w: Workspace, base: str, start: dict[str, Any] | None, excluded: Changes, limits: Limits = LIMITS) -> Tools:
+    state = w.state(base)
+    fixed_ops, fixed = manual((start or {}).get("ops", [])), manual((start or {}).get("changes", []))
+    return Tools(w.adapter, state, lambda ops: with_hand(state, ops, fixed_ops, fixed, excluded), limits)
+
+
+class Context:
+    """One round. `best` and `last` are evaluations: {"changes", "val"} and, if any, "ops". `judge` states the criteria.
+    With `budget` (queries, trials and threshold) the LLM only gets exploration results, and the weights only if they are at
+    most `threshold` tokens. The fields are texts in English, each with its own heading."""
+
+    def __init__(self, w: Workspace, base: str, goal: str, *, best: dict[str, Any] | None = None, last: dict[str, Any] | None = None,
+                 excluded: Changes = (), history: list[dict[str, Any]] = (), error: Problem | None = None,
+                 judge: Callable[[dict[str, Any]], str] | None = None, criteria: str = "", budget: dict[str, int] | None = None,
+                 max_statements: int | None = None, limits: Limits = LIMITS, check: Callable[[], None] = lambda: None):
+        self.w, self.base, self.goal, self.budget, self.max_statements, self.limits = w, base, goal, budget, max_statements, limits
+        self.excluded, self._error, self._judge, self._criteria, self.check = list(excluded), error, judge, criteria, check
+        self._start, self._earlier = best, (best, last, list(history)[-HISTORY:])
+        self.language = LANGUAGES[lang()]
+        self.weights: State = w.state(base)
+        self.tools_on = budget is not None
+        self.left = {"queries": budget["queries"], "trials": budget["trials"]} if budget else {"queries": 0, "trials": 0}
+        self.most = sum(self.left.values())
+        self.messages: list[dict[str, str]] = []
+        self.steps = 0
+        self.last = False  # The next reply has to be a proposal.
+        self.calls: list[tuple[str, str, str]] = []  # Name, arguments and answer of the tools used on the present reply.
+
+    # What was measured, as the LLM may see it.
+
+    @cached_property
+    def _ref(self) -> dict[str, Any]:
+        return measure_part(self.w, self.weights, "explore") if self.budget else self.w.version(self.base)["evaluation"]["val"]
+
+    @cached_property
+    def _seen(self) -> tuple[dict[str, Any] | None, dict[str, Any] | None, list[dict[str, Any]]]:
+        def seen(e: dict[str, Any]) -> dict[str, Any]:
+            val = e.get("explore") or measure_part(
+                self.w, resolve(self.weights, e.get("ops", []), e["changes"], e.get("excluded", [])), "explore")
+            return {**e, "val": val, "explore": val}
+
+        best, last, history = self._earlier
+        return (best and seen(best), last and seen(last), [seen(e) for e in history]) if self.budget else self._earlier
+
+    # The tools.
+
+    @cached_property
+    def tools(self) -> Tools:
+        return tools_for(self.w, self.base, self._start, self.excluded, self.limits)
+
+    def _charge(self, kind: str) -> bool:
+        self.left[kind] -= (some := self.left[kind] > 0)
+        return some
+
+    def spent(self) -> bool:
+        """After the present reply only a proposal is left."""
+        return not any(self.left.values()) or self.steps + 1 >= self.most
+
+    def query(self, tool: str, args: Any) -> str:
+        """The answer of a tool as text. An error is also an answer. It counts in the budget."""
+        kind = "trials" if tool == "try" else "queries"
+        if not self._charge(kind):
+            result = f"Error: you have no {kind} left."
+        elif not isinstance(args, dict):
+            result = "Error: \"args\" must be a JSON object written in a string."
+        else:
+            result = self.tools.run(tool, args)
+        self.calls.append((str(tool), json.dumps(args, ensure_ascii=False) if args is not None else "", result))
+        return result
+
+    def trial(self, statements: list[str]) -> str:
+        """Applies the statements to the starting weights and measures the result, without keeping it."""
+        return self.query("try", {"statements": statements})
+
+    def refuse(self, text: str, args: str = "") -> str:
+        """An answer to a reply that asks for nothing that can be done. It counts as a query."""
+        text = text if self._charge("queries") else "Error: you have no queries left."
+        self.calls.append(("", args, text))
+        return text
+
+    # The fields.
+
+    def field(self, name: str, **options: Any) -> str:
+        make = FIELDS.get(name)
+        if not make:
+            raise Problem(f"There is no field “{name}”.", f"No hi ha cap camp «{name}».", 422)
+        with speak("en"):
+            return make(self, **options)
+
+    def _task(self) -> str:
+        return self.w.adapter.llm_task()
+
+    def _weights(self, digits: int = 3, only: str = "") -> str:
+        text = self._matrices(digits, only)
+        return self._overview() if self.budget and estimate_tokens(text) > self.budget["threshold"] else text
+
+    def _matrices(self, digits: int, only: str) -> str:
+        names = [n for n in only.split(",") if n] or list(self.weights)
+        if wrong := [n for n in names if n not in self.weights]:
+            raise Problem(f"There is no parameter “{wrong[0]}”.", f"No existeix cap paràmetre «{wrong[0]}».", 422)
+        if not 1 <= digits <= 9:
+            raise Problem("“digits” goes from 1 to 9.", "«digits» va d'1 a 9.", 422)
+        return "\n".join(["Current weights, as integers with one scale per matrix (value = integer × scale):",
+                          *(compact(n, self.weights[n], digits) for n in names)])
+
+    def _overview(self) -> str:
+        """The network in figures, for when its weights are too many to send."""
+        layers = self.w.adapter.structure()["layers"]
+        return "\n".join(["The weights are too many to send them all: query what you need.", "Layers, from input to output:",
+                          *(f"- {x['id']}: {x['type']} {x['inputs']} -> {x['outputs']}, {x['activation']}" for x in layers),
+                          self._stats(), *([found] if (found := self._influential()) else [])])
+
+    def _stats(self) -> str:
+        tools = Tools(self.w.adapter, self.weights)
+        return "\n".join(["Each parameter:", *(tools.run("stats", {"target": n}) for n in self.weights)])
+
+    def _influential(self, n: int = INFLUENTIAL) -> str:
+        """Always over the exploration points. Empty in a family that cannot tell."""
+        if not isinstance(self.w.adapter, Inspectable):
+            return ""
+        found = []
+        for x in self.w.adapter.structure()["layers"][:-1]:
+            try:
+                values = self.w.adapter.influence(self.weights, x["id"])
+            except Problem:
+                continue
+            found += [(abs(v), x["id"], i, v) for i, v in enumerate(values.tolist())]
+        return "\n".join(["Most influential neurons on the misclassified exploration points (first-order estimate):",
+                          *(f"- {layer} neuron {i}: {num(v)}" for _, layer, i, v in sorted(found, reverse=True)[:n])])
+
+    def _examples(self) -> str:
+        return self.w.adapter.llm_examples(self._ref)
+
+    def _shown(self, title: str, e: dict[str, Any], values: bool = False) -> str:
+        by = lambda c: " (made by hand)" if c["author"] == "manual" else ""
+        ops = e.get("ops", [])
+        lines = [statement(o, self.weights) + by(o) for o in ops]
+        lines += [f"{c['param']}{c['index']}: {num(c['before'])} -> {num(c['after'])}{by(c)}" for c in e["changes"]]
+        if values and (new := dict.fromkeys(o["param"] for o in ops if o["op"] == "matrix")):
+            # A matrix is not described by a statement: it is told whole, as the patch leaves it.
+            after = resolve(self.weights, ops, e["changes"], e.get("excluded", []))
+            text = "\n".join(["With the patch, as integers with one scale per matrix:", *(compact(n, after[n]) for n in new)])
+            if not self.budget or estimate_tokens(text) <= self.budget["threshold"]:
+                lines.append(text)
+        return "\n".join([title, *lines, self.w.adapter.llm_effect(self._ref, e["val"]),
+                          *([f"Criteria: {self._judge(e)}."] if self._judge else [])])
+
+    def _best(self) -> str:
+        best = self._seen[0]
+        if not best:
+            return ""
+        text = self._shown("Evaluated patch you must start from, on top of the weights above:", best, True)
+        if manual([*best["changes"], *best.get("ops", [])]):
+            text += "\n\nChanges made by hand are kept as they are. Do not propose another value for those weights."
+        return text
+
+    def _last(self) -> str:
+        return self._shown("Last attempt, which did not improve the result:", self._seen[1]) if self._seen[1] else ""
+
+    def _discarded(self) -> str:
+        return ("The user discarded changes to these weights. Do not touch them: "
+                + ", ".join(f"{c['param']}{c['index']}" for c in self.excluded)) if self.excluded else ""
+
+    def _history(self, rounds: int = HISTORY) -> str:
+        past = self._seen[2][-rounds:] if rounds > 0 else []
+        return "\n".join(["Results of earlier rounds:",
+                          *(f"- {self.w.adapter.llm_line(self._ref, e['val'])}" + (f"; {self._judge(e)}" if self._judge else "")
+                            + f"; changes: {listed(e['changes'], e.get('ops', []), self.weights)}" for e in past)]) if past else ""
+
+    def _said(self) -> str:
+        return f"Your last reply was not valid: {self._error.message}" if self._error else ""
+
+    def _goal(self) -> str:
+        return f"User's goal: {self.goal}"
+
+    def _tools(self) -> str:
+        if not self.tools_on:
+            return ""
+        return "\n".join(f"- {t['name']}: {t['description']} Arguments: {json.dumps(t['args'])}" for t in self.tools.available())
+
+    # The same as data, for a protocol in Python.
+
+    def data(self) -> dict[str, Any]:
+        def scores(e: dict[str, Any]) -> dict[str, float]:
+            """A version saved long ago may not have every metric."""
+            out = {}
+            for m in a.metrics():
+                try:
+                    out[m["id"]] = a.score(m["id"], self._ref, e)
+                except KeyError:
+                    continue
+            return out
+
+        with speak("en"):
+            a, (best, last, history) = self.w.adapter, self._seen
+
+            def told(e: dict[str, Any] | None) -> dict[str, Any] | None:
+                return e and {"statements": [statement(o, self.weights) for o in e.get("ops", [])],
+                              "changes": [{k: c[k] for k in ("param", "index", "before", "after", "author")} for c in e["changes"]],
+                              "metrics": scores(e["val"]),
+                              "effect": a.llm_effect(self._ref, e["val"])}
+
+            examples = getattr(a, "llm_data", None)
+            return {"goal": self.goal, "language": self.language, "criteria": self._criteria, "error": self._error.message if self._error else "",
+                    "layers": a.structure()["layers"], "metrics": scores(self._ref),
+                    "examples": examples(self._ref) if examples else [], "best": told(best), "previous": told(last),
+                    "history": [told(e) for e in history], "discarded": [{"param": c["param"], "index": c["index"]} for c in self.excluded],
+                    "max_statements": self.max_statements, "tools": self.tools.available() if self.tools_on else [],
+                    "left": self.left, "last": self.last, "messages": self.messages}
+
+
+FIELDS: dict[str, Callable[..., str]] = {
+    "task": Context._task, "weights": Context._weights, "stats": Context._stats, "influential": Context._influential,
+    "examples": Context._examples, "best": Context._best, "last": Context._last, "discarded": Context._discarded,
+    "history": Context._history, "error": Context._said, "criteria": lambda c: c._criteria, "goal": Context._goal,
+    "tools": Context._tools, "language": lambda c: c.language,
+    "max_statements": lambda c: "any number of" if c.max_statements is None else str(c.max_statements)}
+
+
+def options_of(name: str) -> dict[str, inspect.Parameter]:
+    return dict(list(inspect.signature(FIELDS[name]).parameters.items())[1:])

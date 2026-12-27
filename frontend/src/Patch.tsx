@@ -1,11 +1,13 @@
 import { X } from 'lucide-react'
-import { Fragment } from 'react'
-import type { ArchProposal, Change, DraftChange, Model, Op, Proposal, Run } from './api'
+import { Fragment, useEffect, useRef, useState } from 'react'
+import { call, type ArchProposal, type Change, type DraftChange, type DraftOp, type Model, type Op, type Proposal, type Protocol, type Run } from './api'
 import { emptyArch, type propose, type ArchRound } from './arch'
 import Architecture from './Architecture'
-import Ask from './Ask'
-import { grouped, t } from './i18n'
-import { de, fmt, items, key, label, opLabel, opSize, signature, signed, statement, type Draft, type Round } from './model'
+import Ask, { pref, setPref } from './Ask'
+import { BeforeAfter } from './Heatmap'
+import { grouped, lang, t } from './i18n'
+import { de, fmt, items, key, label, layerOf, opKey, opLabel, opSize, signature, signed, statement, type Draft, type Round } from './model'
+import Protocols, { DEFAULT } from './Protocols'
 import { Provenance } from './Provenance'
 import RunPanel from './RunPanel'
 import { marginNote, partsText } from './Steps'
@@ -24,17 +26,32 @@ export interface Props {
   onToggle: (keys: string[], on: boolean) => void; onRemove: (k: string) => void
 }
 export default function Patch(p: Props) {
+  const [protocols, setProtocols] = useState<Protocol[] | null>(null)
+  const [failed, setFailed] = useState('')
+  const [picked, setPicked] = useState(pref().protocol ?? DEFAULT)
+  const [managing, setManaging] = useState(false)
+  const [goal, setGoal] = useState('')
+  const opener = useRef<HTMLButtonElement>(null)
+  const load = async () => {
+    try { setProtocols(await call<Protocol[]>('/protocols')); setFailed('') } catch (e) { setFailed((e as Error).message) }
+  }
+  // The names and the errors come from the backend.
+  useEffect(() => void load(), [lang])
+  const pick = (id: string) => { setPicked(id); setPref({ protocol: id }) }
+  const protocol = protocols?.find(x => x.id === picked) ?? protocols?.find(x => x.id === DEFAULT)
+  const close = () => { setManaging(false); setTimeout(() => opener.current?.focus()) }
   const active = p.run?.status === 'running'
   const design = p.mode === 'architecture', library = design ? (p.arch.drafts[p.base] ?? emptyArch(p.model)) : p.draft
   // When there is something to review, it goes before the form. The keys avoid remounting.
   const filled = design ? !!(library as ReturnType<typeof emptyArch>).proposal : items(p.draft).length > 0
-  const ask = <div key="ask" className="ask-slot" hidden={active}><Ask {...p} /></div>
+  const ask = <div key="ask" className="ask-slot" hidden={active}><Ask {...p} {...{ goal, setGoal, protocols, protocol, failed, opener }} onProtocol={pick} onReload={load} onManage={() => { setManaging(true); void load() }} /></div>
   const results = <div key="results" className="results-slot">
     {design ? <Architecture model={p.model} draft={library as ReturnType<typeof emptyArch>} version={p.model.versions.find(v => v.id === p.base)!} settings={p.arch.settings} onRecover={p.onRecoverArch} />
       : <><Changes {...p} /><Rounds {...p} /></>}
   </div>
-  return (
-    <div className="pane">
+  return <>
+    {managing && protocols && <Protocols model={p.model.name} base={p.base} baseName={p.baseName} goal={goal} list={protocols} failed={failed} first={protocol!.id} onLoad={load} onUse={id => { pick(id); close() }} onClose={close} />}
+    <div className="pane" hidden={managing}>
       <div className="pane-head"><div><h2 className="sr">{t('Proposal', 'Proposta')}</h2><p className="muted">{t(`Starts from ${p.baseName}.`, `Parteix ${de(p.baseName)}.`)} {design
         ? t('The LLM proposes an architecture, which is trained and compared here.', "L'LLM proposa una arquitectura, que s'entrena i es compara aquí.")
         : t('Ask an LLM for changes or edit weights in the matrix.', 'Demana canvis a un LLM o edita pesos a la matriu.')}</p></div></div>
@@ -42,7 +59,7 @@ export default function Patch(p: Props) {
       {filled ? [results, ask] : [ask, results]}
       {library.chain.map(id => library.library[id]).filter(Boolean).map(x => <Provenance key={x.id} p={x} />)}
     </div>
-  )
+  </>
 }
 
 function Rounds({ draft, onRecover }: Props) {
@@ -75,7 +92,19 @@ function Rounds({ draft, onRecover }: Props) {
   )
 }
 
-function Changes({ model, draft, onToggle, onRemove }: Props) {
+/** What a matrix changes, in the row of its operation. */
+function MatrixFacts({ model, o, open, onOpen }: { model: Model; o: DraftOp & { op: 'matrix' }; open: boolean; onOpen: () => void }) {
+  const { top } = o, one = layerOf(model, o.param).outputs === 1
+  const where = top && [!one && `${t('neuron', 'neurona')} ${top.index[0] + 1}`, top.index.length > 1 && `${t('input', 'entrada')} ${top.index[1] + 1}`].filter(Boolean).join(', ')
+  return <>
+    {o.count === 0 ? <p className="reason">{t('It is the same as now: no weight changes.', 'És igual que ara: no canvia cap pes.')}</p>
+      : top && <p className="reason">{t('Biggest change', 'Canvi més gran')}: {where && `${where}, `}{t(`from ${fmt(top.before)} to ${fmt(top.after)}`, `de ${fmt(top.before)} a ${fmt(top.after)}`)}</p>}
+    <button className="link" aria-expanded={open} onClick={onOpen}>{open ? t('Hide before and after', 'Amaga abans i després') : t('See before and after', 'Veure abans i després')}<span className="sr">: {opLabel(model, o).where}</span></button>
+  </>
+}
+
+function Changes({ model, base, draft, onToggle, onRemove }: Props) {
+  const [open, setOpen] = useState<string[]>([])
   const { changes, ops } = draft
   if (!items(draft).length) return <div className="empty"><h3>{t('The patch is still empty', 'La millora encara és buida')}</h3><p>{t('When the LLM proposes changes or you edit a weight in the matrix, you will see them here to choose which go in.', "Quan l'LLM proposi canvis o editis un pes a la matriu, els veuràs aquí per triar quins entren.")}</p></div>
   const on = items(draft).filter(c => c.on).length, all = items(draft).length
@@ -91,6 +120,7 @@ function Changes({ model, draft, onToggle, onRemove }: Props) {
   }
   return (
     <div className="scroll">
+      {ops.some(o => o.op === 'matrix') && <p className="muted">{t('The LLM returned whole matrices: each one is accepted or discarded at once.', "L'LLM ha tornat matrius senceres: cadascuna s'accepta o es descarta de cop.")}</p>}
       <table className="changes">
         <thead><tr>
           <th scope="col">{box(items(draft), [...opKeys, ...changes.map(key)], t(`All changes, ${on} of ${all} ticked`, `Tots els canvis, ${on} de ${all} marcats`))}</th>
@@ -99,16 +129,18 @@ function Changes({ model, draft, onToggle, onRemove }: Props) {
         </tr></thead>
         <tbody>
           {ops.map((o, i) => {
-            const words = opLabel(model, o), n = opSize(o)
-            return (
-              <tr key={opKeys[i]} data-off={!o.on} data-op>
+            const words = opLabel(model, o), n = opSize(o), k = opKey(o), shown = o.op === 'matrix' && open.includes(k)
+            return <Fragment key={opKeys[i]}>
+              <tr data-off={!o.on} data-op>
                 <td><input type="checkbox" checked={o.on} aria-label={t(`Include ${words.text}`, `Inclou ${words.text}`)} onChange={() => onToggle([opKeys[i]], !o.on)} /></td>
-                <td><span className="weight">{words.text}</span><code>{statement(model, o)}</code>{o.reason && <p className="reason">{o.reason}</p>}</td>
-                <td className="num" colSpan={3}>{t(`${grouped(n)} ${n === 1 ? 'weight' : 'weights'}`, `${grouped(n)} ${n === 1 ? 'pes' : 'pesos'}`)}</td>
+                <td colSpan={o.op === 'matrix' ? 3 : 1}><span className="weight">{o.op === 'matrix' ? words.where : words.text}</span><code>{statement(model, o)}</code>{o.reason && <p className="reason">{o.reason}</p>}
+                  {o.op === 'matrix' && <MatrixFacts model={model} o={o} open={shown} onOpen={() => setOpen(shown ? open.filter(x => x !== k) : [...open, k])} />}</td>
+                <td className="num" colSpan={o.op === 'matrix' ? 1 : 3}>{t(`${grouped(n)} ${n === 1 ? 'weight' : 'weights'}`, `${grouped(n)} ${n === 1 ? 'pes' : 'pesos'}`)}{o.op === 'matrix' && o.count !== undefined && o.count < n && <small>{t(`${grouped(o.count)} would change`, `en canviarien ${grouped(o.count)}`)}</small>}</td>
                 <td>{o.author === 'llm' ? 'LLM' : t('By hand', 'A mà')}</td>
                 <td><button className="icon" aria-label={t(`Remove ${words.text} from the patch`, `Treu de la millora ${words.text}`)} onClick={() => onRemove(opKeys[i])}><X size={16} /></button></td>
               </tr>
-            )
+              {shown && <tr className="maps"><td /><td colSpan={6}><BeforeAfter model={model.name} version={base} param={o.param} matrix={o.ref} bias={!o.cols} /></td></tr>}
+            </Fragment>
           })}
           {[...groups].map(([g, cs]) => (
             <Fragment key={g}>

@@ -40,13 +40,13 @@ Double-click or press Enter on a cell and type the new value, between −100 and
 
 In **Proposal**, each of these operations is one row, with the weights it touches, its author and a box to leave it out. Its statement is written under it: `capa2.weight[6, :] = 0`. Rows and columns in a statement start at 0, and a range leaves out its end.
 
-Operations are applied in order on the starting weights. A weight you discarded or set by hand keeps your decision. Every result must stay between −100 and 100.
+Operations are applied in order on the starting weights. A weight you discarded or set by hand keeps your decision. The number you type goes from −100 to 100; the result can go beyond that, but it has to be finite.
 
 A version with operations is saved in a new format. **App versions before 0.2.0 ignore the operations and show wrong weights**, so do not open those versions with them.
 
 ## Ask the LLM for a patch
 
-In **Proposal**, choose the model and the effort and write the goal. The proposal fills the same patch as hand editing. When there are changes, they appear at the top, before the form, and you can untick or remove them before evaluating. The LLM answers with statements like those above. Tokens, the maximum number of statements and, if the provider does not say it, the model's context are under **Reply options**.
+In **Proposal**, choose the model and the effort and write the goal. The proposal fills the same patch as hand editing. When there are changes, they appear at the top, before the form, and you can untick or remove them before evaluating. With the default [protocol](/weightspace-lab/docs/protocols/), the LLM answers with statements like those above; another protocol can ask for something else, such as whole matrices. Tokens, the maximum number of statements and, if the provider does not say it, the model's context are under **Reply options**.
 
 ## Evaluate and save
 

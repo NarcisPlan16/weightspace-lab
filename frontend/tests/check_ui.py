@@ -4,9 +4,13 @@
     python check_ui.py BASE_URL       runs the checks; screenshots go to shots/ next to this file
 """
 import copy
+import io
 import json
+import os
 import re
 import sys
+import tempfile
+import zipfile
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 from urllib.request import Request, urlopen
@@ -16,17 +20,41 @@ sys.path.insert(0, str(ROOT / "backend"))
 import torch
 
 from weightspace.adapters import MLP2D, train_example
+from weightspace import matrices
 from weightspace.blocks import outline
+from weightspace.edits import whole
 from weightspace.maps import summarise
 from weightspace.training import initial
 
 SHOTS = Path(__file__).parent / "shots"
 
 
+PROPOSED = ("capa2.weight", "capa2.bias")
+
+
+def proposed(t):
+    """The matrix that takes the place of `t` in the check: its first half by 0.5, and 7 in one weight."""
+    t = t.clone()
+    t[:len(t) // 2] *= 0.5
+    t[(2, 4)[:t.dim()]] = 7.0
+    return t
+
+
 def make_data(data):
     path = data / "models" / "mlp-2d.pt"
     train_example(path)
     base = MLP2D.load(path)
+    drafts = matrices.Drafts(data / "drafts")
+    for name in PROPOSED:  # The matrices a reply of the LLM would have left.
+        drafts.put(proposed(base.state[name]))
+    drafts.put(torch.ones(600, 500))  # One of a round that nobody has any more.
+    drafts.hold("nobody", [])  # Without notes, everything would be kept for a day.
+    (data / "proposals").mkdir(exist_ok=True)
+    for i in range(130):  # A log longer than what the list shows at first.
+        f = data / "proposals" / f"{i:032x}.json"
+        f.write_text(json.dumps({"model_name": "mlp-2d", "provider": "Claude", "model": "haiku", "goal": f"Goal {i}", "sent": "x" * 40 * i, "reply": "y",
+                                 "created": f"2026-12-2{i % 6}T10:00:{i % 60:02d}+0100", "mode": "weights", "error": "bad" if i % 9 == 0 else None, "results": []}), "utf-8")
+        os.utime(f, (1.7e9 + i, 1.7e9 + i))
     for name, hidden in (("medium", [64, 32]), ("wide", [256, 256, 256])):
         layers = [{"units": n, "activation": "tanh"} for n in hidden]
         torch.save(base.with_network(layers, initial([2, *hidden, 1], 3), f"Test MLP {name}.", None), data / "models" / f"{name}.pt")
@@ -109,7 +137,7 @@ def checks(base):
             flow(page, expect, width)
             assert not errors, errors
             page.close()
-            for review in (focus_while_loading, ranges, contrast, unknown_flow, sidebar_reveals, edit_evaluate_save, blocks_by_hand, query_and_try):
+            for review in (focus_while_loading, ranges, contrast, unknown_flow, sidebar_reveals, edit_evaluate_save, blocks_by_hand, query_and_try, protocols, whole_matrices, settings, manage):
                 page = browser.new_page(viewport={"width": width, "height": height}, locale="en-US")
                 errors = []
                 page.on("pageerror", lambda e: errors.append(str(e)))
@@ -134,6 +162,7 @@ def flow(page, expect, width):
 
     def model(name):
         page.locator(".model select").select_option(name)
+        expect(page.locator(".model select")).to_have_value(name)  # Loaded.
         expect(page.locator(".current")).to_have_count(1)
         page.get_by_role("tab", name="Structure").click()
 
@@ -319,6 +348,7 @@ def start(page, expect, name):
     page.goto(BASE)
     expect(page.locator("svg.net")).to_be_visible()
     page.locator(".model select").select_option(name)
+    expect(page.locator(".model select")).to_have_value(name)  # Loaded.
     page.get_by_role("tab", name="Structure").click()
     expect(page.locator(".block-main").first).to_be_visible()
 
@@ -579,6 +609,7 @@ def blocks_by_hand(page, expect):
     # The matrix of a small layer shows what an operation makes of each value.
     start_small = page.locator(".model select")
     start_small.select_option("mlp-2d")
+    expect(page.locator(".model select")).to_have_value("mlp-2d")  # Loaded.
     expect(page.locator("svg.net")).to_be_visible()  # Loading a model goes back to the structure.
     page.get_by_role("tab", name="Matrix").click()
     cell = page.locator(".matrix table").first.locator("tbody tr").first.locator("td").first
@@ -692,11 +723,411 @@ def query_and_try(page, expect):
     shot("tools-run-done")
 
 
+CODE = """def reply(ctx, answer):
+    return Proposal(summary="Nothing", statements=[answer.text])
+"""
+
+
+def protocols(page, expect):
+    """The manager of protocols: see, duplicate, try a reply, use, and upload with and without code."""
+    width = page.viewport_size["width"]
+    pane = page.locator(".managing")
+
+    def shot(name):
+        page.wait_for_timeout(350)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), f"{name}: the page scrolls sideways"
+        assert width < 1240 or page.evaluate("document.documentElement.scrollHeight <= innerHeight"), f"{name}: the page grows below the app"
+        page.screenshot(path=str(SHOTS / f"{name}-{width}.png"), full_page=True)
+
+    def proposal():
+        page.goto(BASE)
+        expect(page.locator("svg.net")).to_be_visible()
+        page.locator(".model select").select_option("mlp-2d")
+        expect(page.locator(".model select")).to_have_value("mlp-2d")  # Loaded.
+        page.get_by_role("tab", name="Proposal").click()
+
+    def upload(name, content):
+        pane.locator("input[type=file]").set_input_files({"name": name, "mimeType": "application/octet-stream", "buffer": content})
+        expect(pane.locator(".drop strong")).to_have_text(name)
+
+    proposal()
+    picker, link = page.get_by_role("combobox", name="Protocol", exact=True), page.get_by_role("button", name="View and manage")
+    expect(picker).to_have_value("default")
+    expect(page.locator(".ask .settings summary").last).to_contain_text("64 changes")
+    page.get_by_label("Goal for the LLM").fill("Keep the goal")
+    shot("protocol-form")
+    link.focus()
+    page.keyboard.press("Enter")
+    expect(pane.get_by_role("heading", name="Protocols")).to_be_focused()
+    expect(page.locator(".ask #goal")).to_be_hidden()
+    expect(pane.get_by_label("Exact request", exact=True)).to_contain_text("Keep the goal")
+    expect(pane).to_contain_text(re.compile(r"With mlp-2d, Original: about [\d,]+ tokens\. .*Nothing has been sent\."))
+    expect(pane).to_contain_text("It comes with the app and cannot be modified.")
+    shot("protocol-request")
+
+    # A copy of one's own. Its name does not have to be known.
+    before = pane.locator(".protocols nav li strong").all_text_contents()
+    pane.get_by_role("button", name="Duplicate").click()
+    expect(pane.locator(".protocols nav li")).to_have_count(len(before) + 1)
+    title = pane.locator("[data-name]")
+    expect(title).to_be_focused()
+    copied = title.text_content()
+    assert copied not in before, copied
+    expect(pane).to_contain_text("open this folder in VS Code")
+
+    pane.get_by_role("button", name="Reading test").click()
+    reply = pane.get_by_label("Paste a reply to see how it is read")
+    reply.fill('{"summary": "Less", "edits": [{"statement": "capa2.weight[6:8, :] *= 0.5", "reason": "Too heavy"}]}')
+    pane.get_by_role("button", name="Check the reading").click()
+    expect(pane.locator(".read")).to_contain_text("It would change 16 weights, all in capa2.weight.")
+    expect(pane.locator(".read")).to_contain_text("Nothing has been sent or evaluated")
+    shot("protocol-reading")
+    reply.fill("Sorry, no.")
+    expect(pane.locator(".read")).to_have_count(0)
+    pane.get_by_role("button", name="Check the reading").click()
+    expect(pane.get_by_role("alert")).to_contain_text("Nothing has been sent or evaluated")
+
+    # Upload what was downloaded: the name is taken.
+    link_ = pane.get_by_role("link", name=re.compile("^Download"))
+    expect(link_).to_have_text("Download .md")
+    text = urlopen(BASE + link_.get_attribute("href")).read()
+    pane.get_by_role("button", name="Upload a protocol").click()
+    expect(pane.get_by_role("heading", name="Upload")).to_be_focused()
+    expect(pane.get_by_role("button", name="Save", exact=True)).to_be_disabled()
+    upload("edited.md", text)
+    expect(pane.locator("legend")).to_have_text(f"You already have a protocol called “{copied}”")
+    expect(pane.locator(".warn")).to_have_count(0)
+    expect(pane.get_by_role("button", name="Replace", exact=True)).to_be_enabled()
+    pane.get_by_label("Save a copy").check()
+    pane.get_by_label("Name of the copy").fill(f"Uploaded {width}")
+    shot("protocol-upload")
+    pane.get_by_role("button", name="Save the copy", exact=True).click()
+    expect(title).to_have_text(f"Uploaded {width}")
+    expect(title).to_be_focused()
+
+    # With code, it is shown before accepting it.
+    pack = io.BytesIO()
+    with zipfile.ZipFile(pack, "w") as z:
+        z.writestr("protocol.md", re.sub(rb"(?m)^name:.*$", f"name: With code {width}".encode(), text, count=1))
+        z.writestr("protocol.py", CODE)
+    pane.get_by_role("button", name="Upload a protocol").click()
+    upload("code.zip", pack.getvalue())
+    expect(pane.get_by_label("Contents of protocol.py")).to_contain_text("def reply(ctx, answer):")
+    expect(pane.locator(".warn")).to_contain_text("without isolation")
+    expect(pane.get_by_role("button", name="Save and allow the code")).to_be_enabled()
+    shot("protocol-upload-code")
+    page.locator(".top .language").select_option("ca")
+    expect(pane.get_by_role("button", name="Desa i permet el codi")).to_be_visible()
+    shot("protocol-upload-catalan")
+    page.locator(".top .language").select_option("en")
+    pane.get_by_role("button", name="Cancel").click()
+    expect(pane.get_by_role("button", name="Upload a protocol")).to_be_focused()
+    expect(pane.locator(".protocols nav li strong").filter(has_text=f"With code {width}")).to_have_count(0)
+
+    # Using one goes back to the form as it was, and is remembered.
+    pane.locator(".protocols nav li button").filter(has_text=f"Uploaded {width}").click()
+    pane.get_by_role("button", name="Use this one").click()
+    expect(link).to_be_focused()
+    expect(page.get_by_label("Goal for the LLM")).to_have_value("Keep the goal")
+    chosen = picker.input_value()
+    assert chosen != "default"
+    proposal()
+    expect(picker).to_have_value(chosen)
+    link.click()
+    pane.locator(".crumbs").get_by_role("button", name="Proposal").click()
+    expect(link).to_be_focused()
+
+    # What each protocol allows, and one that is gone.
+    def variants(route):
+        listed = json.load(urlopen(BASE + "/api/protocols"))
+        extra = [{**listed[0], "id": i, "name": i, "builtin": False, **more} for i, more in (
+            ("whole", {"reply": "matrices", "tools": "no"}), ("talks", {"tools": "always", "max_statements": 8}),
+            ("broken", {"error": "protocol.md, line 3: no."}))]
+        route.fulfill(json=[*listed, *extra])
+
+    page.route("**/api/protocols", variants)
+    page.evaluate("localStorage.setItem('weightspace-llm', JSON.stringify({ protocol: 'gone' }))")
+    proposal()
+    expect(picker).to_have_value("default")
+    summary, box = page.locator(".ask .settings summary").last, page.get_by_label("Can query and try")
+    picker.select_option("whole")
+    expect(box).to_have_count(0)
+    expect(summary).not_to_contain_text("changes")
+    picker.select_option("talks")
+    expect(box).to_be_checked()
+    expect(box).to_be_disabled()
+    expect(summary).to_contain_text("8 changes")
+    picker.select_option("broken")
+    expect(page.locator(".ask .protocol")).to_contain_text("protocol.md, line 3: no.")
+    expect(page.locator(".ask .actions .btn").first).to_be_disabled()
+    shot("protocol-error")
+
+
+def settings(page, expect):
+    """Where the matrices wait, with what limit, and freeing space without losing what is in a draft."""
+    width = page.viewport_size["width"]
+
+    def shot(name):
+        page.wait_for_timeout(350)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), f"{name}: the page scrolls sideways"
+        box = page.locator("dialog").bounding_box()
+        assert box["x"] >= 0 and box["x"] + box["width"] <= width and page.locator("dialog").evaluate("e => e.scrollWidth <= e.clientWidth"), name
+        page.screenshot(path=str(SHOTS / f"{name}-{width}.png"))
+
+    page.goto(BASE)
+    page.get_by_role("tab", name="Proposal").click()
+    page.get_by_label("Goal for the LLM").fill("Keep this")
+    gear = page.get_by_role("button", name="Settings")
+    gear.focus()
+    page.keyboard.press("Enter")
+    dialog = page.get_by_role("dialog", name="Settings")
+    save = dialog.get_by_role("button", name="Save", exact=True)
+    limit = dialog.locator("[aria-describedby=limit-hint]")
+    expect(limit).to_have_value("2")
+    expect(save).to_be_disabled()
+    shot("settings")
+    limit.fill("-1")
+    save.click()
+    expect(dialog.get_by_role("alert")).to_contain_text("greater than 0")
+    dialog.get_by_label("Only in memory").check()
+    limit.fill("")
+    save.click()
+    expect(dialog.get_by_role("status")).to_have_text("Settings saved.")
+    page.keyboard.press("Escape")
+    expect(dialog).to_be_hidden()
+    expect(gear).to_be_focused()
+    expect(page.get_by_label("Goal for the LLM")).to_have_value("Keep this")
+    gear.click()
+    expect(dialog.get_by_label("Only in memory")).to_be_checked()
+    expect(limit).to_have_value("")
+    dialog.get_by_label("Keep them on disk").check()
+    limit.fill("2")
+    save.click()
+    expect(dialog.get_by_role("status")).to_have_text("Settings saved.")
+    free = dialog.get_by_role("button", name="Free up space")
+    if width == 1400:  # Then there is nothing left to delete.
+        free.click()
+        delete = dialog.get_by_role("button", name="Delete them")
+        expect(dialog.get_by_role("button", name="Cancel")).to_be_focused()  # What cannot be undone needs a second decision.
+        shot("settings-free")
+        dialog.get_by_role("button", name="Cancel").click()
+        expect(free).to_be_focused()
+        free.click()
+        delete.click()
+        expect(dialog.get_by_role("status")).to_contain_text("deleted: ")
+        expect(dialog.get_by_role("status")).to_be_focused()
+    expect(free).to_be_disabled()
+    shot("settings-empty")
+    dialog.get_by_role("button", name="Close").click()
+    page.get_by_label("Language / Idioma").select_option("ca")
+    page.get_by_role("button", name="Configuració").click()
+    expect(page.get_by_role("dialog")).to_contain_text("Matrius sense desar")
+    shot("settings-catalan")
+
+
+def manage(page, expect):
+    """The list of what is stored: delete some, all of a filter, and versions that others come from."""
+    width = page.viewport_size["width"]
+
+    def shot(name):
+        page.wait_for_timeout(350)
+        assert page.locator("dialog").evaluate("e => e.scrollWidth <= e.clientWidth"), f"{name}: the dialog scrolls sideways"
+        page.screenshot(path=str(SHOTS / f"{name}-{width}.png"))
+
+    def version(base, index, name):
+        change = {"param": "capa1.bias", "index": [index], "after": 1.5, "author": "manual"}
+        job = page.request.post(f"{BASE}/api/models/mlp-2d/evaluate", data={"base": base, "changes": [change]}).json()
+        while job["status"] == "running":
+            job = page.request.get(f"{BASE}/api/jobs/{job['id']}").json()
+        return page.request.post(f"{BASE}/api/models/mlp-2d/versions", data={"evaluation": job["result"]["evaluation"], "name": name}).json()["id"]
+
+    version(version("original", 0, f"Mother {width}"), 1, f"Daughter {width}")
+    page.goto(BASE)
+    expect(page.locator("svg.net")).to_be_visible()
+    page.locator(".model select").select_option("mlp-2d")
+    expect(page.locator(".model select")).to_have_value("mlp-2d")  # Loaded.
+    toggle = page.locator(".side-toggle")
+    if toggle.is_visible():
+        toggle.click()
+    page.locator(".versions button").filter(has_text=f"Daughter {width}").click()
+    expect(page.locator(".current")).to_contain_text("Daughter")
+    page.get_by_role("button", name="Settings").click()
+    dialog = page.get_by_role("dialog")
+    dialog.get_by_role("button", name="Manage what is stored").click()
+    expect(dialog.get_by_role("heading", name="What is stored")).to_be_focused()
+    rows, status = dialog.locator(".stored li"), dialog.get_by_role("status")
+    delete, sure = dialog.get_by_role("button", name="Delete", exact=True), dialog.get_by_role("button", name="Delete them")
+    expect(delete).to_be_disabled()
+    before = int(re.search(r"\d+", dialog.get_by_role("button", name="Log (").inner_text())[0])
+    expect(rows).to_have_count(min(before, 100))
+    dialog.get_by_label("Order").select_option("big")
+    rows.first.locator("input").check()
+    rows.nth(1).locator("input").focus()
+    page.keyboard.press("Space")
+    expect(dialog.locator(".manage-bar")).to_contain_text("2 entries selected")
+    shot("manage-log")
+    delete.click()
+    expect(dialog.get_by_role("button", name="Cancel")).to_be_focused()
+    expect(dialog.locator(".sure")).to_contain_text("2 entries will be deleted")
+    sure.click()
+    expect(status).to_contain_text("2 entries deleted")
+    expect(dialog.get_by_role("button", name=f"Log ({before - 2})")).to_be_visible()
+
+    dialog.get_by_role("button", name=re.compile(r"^Versions \(")).click()
+    mother = rows.filter(has=page.locator("strong", has_text=f"Mother {width}"))
+    mother.locator("input").check()
+    delete.click()
+    expect(dialog.locator(".sure")).to_contain_text(f"“Daughter {width}” will still work")
+    shot("manage-versions")
+    sure.click()
+    expect(status).to_contain_text("1 version deleted")
+    expect(rows.filter(has_text=f"Daughter {width}")).to_contain_text(f"from Mother {width} (deleted)")
+    page.keyboard.press("Escape")
+    expect(page.locator(".versions button").filter(has_text=f"Daughter {width}")).to_contain_text(f"1 change on Mother {width} (deleted)")
+    expect(page.locator(".current")).to_contain_text("Daughter")
+    page.get_by_role("tab", name="Proposal").click()
+    expect(page.locator(".trace")).to_contain_text(f"Mother {width} (deleted): 1 change")
+
+    # The open one: the original takes its place.
+    page.get_by_role("button", name="Settings").click()
+    dialog.get_by_role("button", name="Manage what is stored").click()
+    dialog.get_by_role("button", name=re.compile(r"^Versions \(")).click()
+    rows.filter(has_text=f"Daughter {width}").locator("input").check()
+    delete.click()
+    sure.click()
+    expect(status).to_contain_text("1 version deleted")
+    dialog.get_by_role("button", name="Storage").click()
+    expect(dialog.get_by_role("button", name="Manage what is stored")).to_be_focused()
+    page.keyboard.press("Escape")
+    expect(page.locator(".current")).to_contain_text("Original")
+
+
+def whole_matrices(page, expect):
+    """A reply with whole matrices: review, see them everywhere, change one weight on top, evaluate and save."""
+    width = page.viewport_size["width"]
+
+    def shot(name):
+        page.wait_for_timeout(350)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), f"{name}: the page scrolls sideways"
+        assert width < 1240 or page.evaluate("document.documentElement.scrollHeight <= innerHeight"), f"{name}: the page grows below the app"
+        assert "NaN" not in page.content(), name
+        page.screenshot(path=str(SHOTS / f"{name}-{width}.png"), full_page=True)
+
+    state = {}
+    for name in PROPOSED:
+        t = torch.tensor(json.load(urlopen(f"{BASE}/api/models/mlp-2d/versions/original/params/{name}"))["values"])
+        state[name] = t[:, 0] if name.endswith("bias") else t
+    ops = []
+    for name, t in state.items():
+        with tempfile.TemporaryDirectory() as folder:
+            ops.append(whole(state, name, matrices.Drafts(Path(folder)).put(proposed(t)), {"author": "llm", "reason": "r"}))
+    proposal = {"id": "c" * 32, "provider": "Claude", "model": "m", "url": "https://api.anthropic.com/v1/messages", "goal": "Try",
+                "summary": "s", "sent": "data", "created": "2026-12-26T00:00:00", "mode": "weights", "base": "original",
+                "protocol": {"id": "whole", "name": "Whole matrix", "sha256": "0" * 64, "files": {"protocol.md": "The text of the file"}},
+                "system": "The instructions"}
+    provider = {"id": "claude", "label": "Claude", "local": False, "host": "api.anthropic.com", "error": None,
+                "models": [{"id": "m", "name": "M", "price": None, "max_tokens": None, "context": None, "efforts": []}]}
+    sent = []
+
+    def preview(route):
+        sent.append(route.request.post_data_json)
+        route.fulfill(json={"id": "p", "local": False, "url": proposal["url"], "request": {"messages": []}})
+
+    page.route("**/api/llm", lambda r: r.fulfill(json=[provider]))
+    page.route("**/api/models/mlp-2d/preview", preview)
+    page.route("**/api/previews/p/send", lambda r: r.fulfill(json={
+        "id": "j", "status": "done", "progress": 1, "error": None, "result": {**proposal, "changes": [], "ops": ops}}))
+    page.goto(BASE)
+    expect(page.locator("svg.net")).to_be_visible()
+    page.locator(".model select").select_option("mlp-2d")
+    expect(page.locator(".model select")).to_have_value("mlp-2d")  # Loaded.
+    page.get_by_role("tab", name="Proposal").click()
+    page.get_by_label("Goal for the LLM").fill("Try")
+    page.get_by_role("button", name="Review the request").click()
+    page.get_by_role("button", name="Send to api.anthropic.com").click()
+    assert sent[-1]["protocol"] == "default", sent[-1]
+
+    rows = page.locator(".changes tr[data-op]")
+    expect(rows).to_have_count(2)
+    expect(rows.first).to_contain_text("Layer 2, all weights")
+    expect(rows.first).to_contain_text("capa2.weight (8 × 8)")
+    expect(rows.first).to_contain_text("64 weights32 would change")
+    expect(rows.first).to_contain_text("Biggest change: neuron 3, input 5, from ")
+    expect(rows.nth(1)).to_contain_text("Layer 2, all biases")
+    toggle = rows.first.get_by_role("button", name="See before and after")
+    toggle.focus()
+    page.keyboard.press("Enter")
+    maps = page.locator(".twin [role=img]")
+    expect(maps).to_have_count(2)
+    for i in range(2):
+        expect(maps.nth(i).locator("span")).to_have_count(64)
+    # One scale for both: 7 is the strongest, so nothing before is as strong.
+    paint = lambda i: maps.nth(i).locator("span").nth(2 * 8 + 4).evaluate("e => e.style.background")
+    assert "80%" in paint(1) and "80%" not in paint(0), (paint(0), paint(1))
+    shot("matrix-review")
+    page.locator(".top .language").select_option("ca")
+    expect(rows.first).to_contain_text("Capa 2, tots els pesos")
+    shot("matrix-review-catalan")
+    page.locator(".top .language").select_option("en")
+    origin = page.locator(".provenance").first
+    origin.locator("summary").first.click()
+    expect(origin).to_contain_text("Whole matrix")
+    origin.get_by_text("Saved copy of the protocol").click()
+    expect(origin.get_by_label("protocol.md")).to_have_text("The text of the file")
+    shot("matrix-provenance")
+
+    # Its real values, in the matrix and in the drawing.
+    before = state["capa2.weight"]
+    number = lambda x: f"{float(x):.3f}".replace("-", "−")
+    page.get_by_role("tab", name="Structure").click()
+    expect(page.locator("svg.net line.mod")).to_have_count(int((before != proposed(before)).sum()))
+    expect(page.locator("svg.net title").filter(has_text="Layer 2, neuron 3, weight from neuron 5: 7.000")).to_have_count(1)
+    shot("matrix-structure")
+    page.locator(".layer").nth(2).get_by_role("button", name="Open the matrix").click()
+    cell = lambda i, j: page.locator(".matrix table").first.locator("tbody tr").nth(i).locator("td").nth(j)
+    expect(cell(2, 4)).to_contain_text("7.000")
+    expect(cell(0, 0)).to_contain_text(number(proposed(before)[0, 0]))
+    expect(cell(0, 0)).to_have_attribute("data-state", "on")
+    shot("matrix-values")
+    page.get_by_role("tab", name="Proposal").click()
+    include = page.get_by_label(re.compile("^Include Layer 2, all weights"))
+    include.uncheck()
+    page.get_by_role("tab", name="Matrix").click()
+    expect(cell(0, 0)).to_have_text(number(before[0, 0]))
+    page.get_by_role("tab", name="Proposal").click()
+    include.check()
+    page.get_by_role("tab", name="Matrix").click()
+    expect(cell(2, 4)).to_contain_text("7.000")
+    # By hand: half of the matrix, and a weight.
+    box = page.locator("#panel details.by-hand")
+    box.locator("summary").click()
+    box.get_by_label("Value").fill("0.5")
+    box.get_by_role("button", name="Add to the patch").click()
+    expect(cell(2, 4)).to_contain_text("3.500")
+    cell(0, 0).dblclick()
+    cell(0, 0).locator("input").fill("2")
+    cell(0, 0).locator("input").press("Enter")
+    expect(cell(0, 0)).to_contain_text("2.000")
+
+    bar = page.locator("footer.bar")
+    bar.get_by_role("button", name=re.compile("^Evaluate 5 changes")).click()
+    expect(bar).to_contain_text("Patch evaluated:")
+    bar.get_by_label("Version name").fill(f"Matrix {width}")
+    page.route("**/api/models/mlp-2d/versions", lambda r: r.continue_(post_data=json.dumps({**r.request.post_data_json, "proposals": []})))
+    bar.get_by_role("button", name=re.compile("^Save the version")).click()
+    expect(bar).to_contain_text(f"Matrix {width} saved.")
+    page.get_by_role("tab", name="Proposal").click()
+    expect(page.locator(".history")).to_contain_text("Layer 2, all weights: new values (LLM)")
+    page.get_by_role("tab", name="Matrix").click()
+    expect(cell(2, 4)).to_have_text("3.500")
+
+
 def edit_evaluate_save(page, expect):
     """The main path with the example: a weight by hand, its effect, a new version, and undoing a draft."""
     page.goto(BASE)
     expect(page.locator("svg.net")).to_be_visible()
     page.locator(".model select").select_option("mlp-2d")
+    expect(page.locator(".model select")).to_have_value("mlp-2d")  # Loaded.
     page.get_by_role("tab", name="Matrix").click()
     cell = page.locator(".matrix table").first.locator("tbody tr").first.locator("td").first
 

@@ -1,21 +1,21 @@
 import { useEffect, useState, type FocusEvent } from 'react'
-import { call, type Layer, type Model, type Slice } from './api'
+import { call, matrixSlice, type Layer, type Model, type Slice } from './api'
 import { grouped, t } from './i18n'
-import { fmt, inputName, key, valueAt, type Changed, type Draft } from './model'
+import { fmt, inputName, key, matrixOf, valueAt, type Changed, type Draft } from './model'
 
 /** A layer, or the piece of it between `rows` (its neurons) and `cols` (its inputs). */
 export interface Part { l: Layer; rows: [number, number]; cols: [number, number] }
 export const whole = (l: Layer): Part => ({ l, rows: [0, l.outputs], cols: [0, l.inputs] })
 
 /** A rectangle of a matrix, asked for in the windows the backend serves. */
-async function piece(url: string, [r0, r1]: [number, number], [c0, c1]: [number, number]) {
+async function piece(get: (row: number, col: number) => Promise<Slice>, [r0, r1]: [number, number], [c0, c1]: [number, number]) {
   const values: number[][] = []
   let max = 0
   for (let r = r0; r < r1;) {
     const band: number[][] = []
     let step = r1 - r
     for (let c = c0; c < c1;) {
-      const s = await call<Slice>(`${url}?row=${r}&col=${c}`)
+      const s = await get(r, c)
       step = Math.min(s.window, r1 - r); max = s.max
       s.values.slice(0, step).forEach((row, i) => (band[i] ??= []).push(...row.slice(0, c1 - c)))
       c += s.window
@@ -50,12 +50,24 @@ export default function Network({ model, version, draft, changed, layer, onOpen,
   useEffect(() => {
     let live = true
     setError(''); setHot(null)
-    Promise.all(parts.map(p => piece(`/models/${model.name}/versions/${version}/params/${p.l.weight}`, p.rows, p.cols)))
+    Promise.all(parts.map(p => piece((r, c) => call(`/models/${model.name}/versions/${version}/params/${p.l.weight}?row=${r}&col=${c}`), p.rows, p.cols)))
       .then(w => live && setGot({ of: wanted, w }), e => live && setError(e.message))
     return () => { live = false }
   }, [wanted, layers])
-  if (error) return <p className="error" role="alert">{error}</p>
-  if (got?.of !== wanted) return <div className="skeleton net" aria-hidden />
+  // The values of the proposed matrices, if there are any: without them there is nothing true to draw.
+  const refs = parts.map(p => matrixOf(draft.ops, p.l.weight))
+  const needed = refs.some(Boolean) ? `${wanted}|${refs}` : ''
+  const [swapped, setSwapped] = useState<{ of: string; max: number; error?: string } | null>(null)
+  useEffect(() => {
+    if (!needed) return
+    let live = true
+    Promise.all(parts.flatMap((p, k) => refs[k] ? [piece((r, c) => matrixSlice(model.name, refs[k]!, r, c), p.rows, p.cols)] : []))
+      .then(w => live && setSwapped({ of: needed, max: Math.max(...w.map(p => p.max)) }), e => live && setSwapped({ of: needed, max: 0, error: e.message }))
+    return () => { live = false }
+  }, [needed])
+  const wrong = error || (needed && swapped?.of === needed && swapped.error)
+  if (wrong) return <p className="error" role="alert">{wrong}</p>
+  if (got?.of !== wanted || (needed && swapped?.of !== needed)) return <div className="skeleton net" aria-hidden />
 
   const sizes = [parts[0].cols[1] - parts[0].cols[0], ...parts.map(p => p.rows[1] - p.rows[0])]
   const first = [parts[0].cols[0], ...parts.map(p => p.rows[0])]
@@ -63,7 +75,7 @@ export default function Network({ model, version, draft, changed, layer, onOpen,
   const x = (c: number) => (c + 0.5) * W / sizes.length
   const y = (c: number, i: number) => H / 2 + (i - (sizes[c] - 1) / 2) * gap
   const drafted = new Map(draft.changes.map(c => [key(c), c]))
-  const max = Math.max(...got.w.map(p => p.max), 0.001)
+  const max = Math.max(...got.w.map(p => p.max), needed ? swapped!.max : 0, 0.001)
   const edges = parts.flatMap(({ l, rows, cols }, k) => got.w[k].values.flatMap((r, i) => r.map((v0, j) => {
     const index = [rows[0] + i, cols[0] + j], id = key({ param: l.weight, index }), c = drafted.get(id)
     // A discarded weight keeps its value: no operation touches it.

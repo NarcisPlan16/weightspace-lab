@@ -9,12 +9,16 @@ title: "Iterate with an LLM"
 
 In automatic mode you confirm the first request and the limits. The others can be inspected.
 
+## Protocols
+
+What the LLM receives and how its reply is read is decided by a [protocol](/weightspace-lab/docs/protocols/), chosen under **Protocol**. The one called **Default** sends the weights as integers and reads statements. You can make your own, for example to get whole matrices back. This page describes the default one where they differ. Protocols apply to weight proposals, not to architectures.
+
 ## Query and try
 
-With **Can query and try**, the LLM does not have to propose blindly. During a round it can read pieces of the weights and their figures, find the most influential neurons, look at activations and try changes before proposing. You set the most queries (20) and trials (5) of each round. The box is ticked by default when the weights of the model take more than 50,000 tokens.
+With **Can query and try**, the LLM does not have to propose blindly. During a round it can read pieces of the weights and their figures, find the most influential neurons, look at activations and try changes before proposing. You set the most queries (20) and trials (5) of each round. The box is ticked by default when the weights of the model take more than 50,000 tokens. A protocol can require it or not use it.
 
 - **Two halves.** The LLM only sees one half of the validation points, also in the history. The other half, confirmation, decides the criteria and the best round. The interface shows both figures. With 100 points in each half, the margin of error is still considerable: a difference of a few points may be chance.
-- **Large networks.** If the weights take more tokens than the threshold under **Reply options**, they are not all sent: the LLM gets the structure, figures for each matrix and the 20 most influential neurons, and asks for what it needs.
+- **Large networks.** With the default protocol, or a template that uses `{{weights}}`, if the weights take more tokens than the threshold under **Reply options**, they are not all sent: the LLM gets the structure, figures for each matrix and the 20 most influential neurons, and asks for what it needs.
 - **What you authorise.** You see the first request and the budget, and that authorises the whole round: the answers to its queries are sent without asking again. They appear as they happen, **Stop** ends the iteration keeping the best confirmed round, and every step is saved with the proposal.
 - **Cost.** Each step is one more request that carries the conversation so far. With Claude, prompt caching makes the repeated part cheaper, and the estimate counts it at its price.
 
@@ -53,10 +57,37 @@ At least rounds, time or cost must be set. If you tolerate more than one API err
 Tokens, maximum changes and the model's context are under **Reply options**.
 
 - Max tokens per reply: with Claude, 64,000 by default, or the model's maximum if lower. Reasoning uses them too.
-- Max changes per proposal: 64 statements by default, up to 256. One statement can change a whole matrix.
-- The weights are sent as whole numbers with one scale per matrix, with an error below 0.5 % of the largest value in each.
+- Max changes per proposal, when the reply is read as statements: 64 by default, up to 256 with the default protocol. One statement can change a whole matrix. Each protocol sets its own maximum.
+- With the default protocol, the weights are sent as whole numbers with one scale per matrix, with an error below 0.5 % of the largest value in each.
 - A request is rejected if its estimate, on the high side, does not fit the model's context. Claude's API reports it; for other providers you enter it, 200,000 tokens by default. Large networks cost a lot: a model with 132,609 weights is a few hundred thousand tokens per request.
 - With a high effort, raise the wait per reply too.
+
+## Space on disk
+
+When an LLM proposes whole matrices, they wait in `data/drafts` until you save them in a version. **Settings**, the gear at the top, decides what happens to them:
+
+- **Keep them on disk**, the default: they are still there if the app stops.
+- **Only in memory**: they take no disk space, but are lost when the app stops. The text of each request and reply is still written to `data/proposals`.
+- **Limit**: 2 GB by default. Above it, those not used for longest are deleted. An empty field is no limit. It also applies in memory.
+- **Free up space**: deletes now everything that can be deleted, after asking you.
+
+Neither the limit nor that button deletes the matrices of saved versions, those in your current drafts, or the best and last ones of the latest iteration of each model. Those that have just been proposed or evaluated are also kept for two minutes. For this reason they can take more than the limit. The drafts of a browser that has not opened the model for 30 days are no longer protected, and neither are those of a tab that has been open but asleep for more than a day, if another tab has replaced them.
+
+A round whose matrices were deleted stays in the list with its results, but it can no longer be restored: ask for the proposal again.
+
+The log in `data/proposals` has no limit unless you set one. Above it, the oldest entries are deleted.
+
+### Delete by hand
+
+**Settings › Manage what is stored** lists the log, the saved versions and the unsaved matrices, with what each one takes. Delete one, several or all those of a model.
+
+- **Log**: saved versions keep their own copy of the proposals they come from. Unsaved rounds lose that record.
+- **Versions**: they are lost with their evaluation. Export them first if you may need them. The original cannot be deleted.
+- **Unsaved matrices**: the rounds that used them cannot be restored.
+
+What a current draft or an iteration in progress uses is locked. Discard the draft to free it.
+
+Each version keeps every change since the original, so you can delete the one it comes from. It still says which one it was, marked as deleted. The inherited changes stay in it, and so do the matrices it needs: deleting a version may free less than it takes. The number of a deleted version is not used again.
 
 ## Cost
 

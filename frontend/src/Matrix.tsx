@@ -1,9 +1,9 @@
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { call, type DraftOp, type Layer, type Model, type Slice } from './api'
+import { call, matrixSlice, type DraftOp, type Layer, type Model, type Slice } from './api'
 import ByHand, { layerTargets } from './ByHand'
 import { decimal, t } from './i18n'
-import { fmt, inputName, key, parseNumber, valueAt, type Draft } from './model'
+import { fmt, inputName, key, matrixOf, parseNumber, valueAt, type Draft } from './model'
 import { range } from './Network'
 
 interface Props {
@@ -49,6 +49,17 @@ function Grid({ model, version, layer, draft, focusRow, onEdit, param, title, co
       .then(r => { if (live) { setS(r); setError('') } }, e => live && setError(e.message))
     return () => { live = false }
   }, [model.name, version, param, at])
+  // The values of a proposed matrix come apart. Until then its cells show no number.
+  const ref = matrixOf(draft.ops, param)
+  const [, redraw] = useState(0)
+  const [missing, setMissing] = useState('')
+  useEffect(() => {
+    if (!ref || !s) return
+    let live = true
+    setMissing('')
+    matrixSlice(model.name, ref, s.row, s.col).then(() => live && redraw(n => n + 1), e => live && setMissing(e.message))
+    return () => { live = false }
+  }, [model.name, ref, s])
   useEffect(() => {
     if (focusRow === null || !s) return
     if (focusRow < s.row || focusRow >= s.row + s.window) { setAt([Math.floor(focusRow / s.window) * s.window, 0]); return }
@@ -73,15 +84,18 @@ function Grid({ model, version, layer, draft, focusRow, onEdit, param, title, co
   const index = (i: number, j: number) => bias ? [s.row + i] : [s.row + i, s.col + j]
   const move = (i: number, j: number) => { refocus.current = true; setCur([Math.max(0, Math.min(nr - 1, i)), Math.max(0, Math.min(nc - 1, j))]) }
   const begin = (i: number, j: number, text?: string) => {
+    if (Number.isNaN(patched(i, j))) return
     setCur([i, j]); setBad(false); setWhole(text === undefined)
     setEdit(text ?? decimal(String(Number((byKey.get(key({ param, index: index(i, j) }))?.after ?? patched(i, j)).toFixed(5)))))
   }
   const commit = (viaKey: boolean) => {
     if (edit === null) return
-    const n = parseNumber(edit)
-    if (n === null) { if (viaKey) setBad(true); else { setEdit(null); setBad(false) } return }
     const [i, j] = cur, c = byKey.get(key({ param, index: index(i, j) }))
     const shown = c?.after ?? patched(i, j)
+    // A matrix may have values beyond what can be typed: leaving one as it was is not an error.
+    if (edit === decimal(String(Number(shown.toFixed(5))))) { setEdit(null); setBad(false); refocus.current = viaKey; return }
+    const n = parseNumber(edit)
+    if (n === null) { if (viaKey) setBad(true); else { setEdit(null); setBad(false) } return }
     if (n !== Number(shown.toFixed(5))) onEdit({ param, index: index(i, j), before: s.values[i][j] }, n)
     setEdit(null); setBad(false); refocus.current = viaKey
   }
@@ -98,6 +112,7 @@ function Grid({ model, version, layer, draft, focusRow, onEdit, param, title, co
           <button className="icon" aria-label={t('Next columns', 'Columnes següents')} disabled={s.col + nc >= C} onClick={() => setAt([s.row, s.col + s.window])}><ChevronRight size={16} /></button>
         </div>
       )}
+      {ref && missing && <p className="error" role="alert">{missing}</p>}
       <div className="scroll">
         <table ref={table} role="grid" aria-label={t(`${title} of ${layer.name}`, `${title} de ${layer.name}`)}>
           <thead><tr><th scope="col">{t('Neuron', 'Neurona')}</th>{s.values[0].map((_, j) => <th scope="col" key={j}>{cols(s.col + j)}</th>)}</tr></thead>
@@ -107,7 +122,7 @@ function Grid({ model, version, layer, draft, focusRow, onEdit, param, title, co
                 <th scope="row">{s.row + i + 1}</th>
                 {row.map((v0, j) => {
                   const c = byKey.get(key({ param, index: index(i, j) }))
-                  const v = patched(i, j), byOp = !c && v !== v0, here = cur[0] === i && cur[1] === j, editing = here && edit !== null
+                  const v = patched(i, j), waiting = Number.isNaN(v), byOp = !c && !waiting && v !== v0, here = cur[0] === i && cur[1] === j, editing = here && edit !== null
                   const tint = Math.round(34 * Math.abs(v0) / (s.max || 1))
                   return (
                     <td key={j} tabIndex={here && !editing ? 0 : -1} data-state={c ? (c.on ? 'on' : 'off') : byOp ? 'on' : undefined}
@@ -130,7 +145,7 @@ function Grid({ model, version, layer, draft, focusRow, onEdit, param, title, co
                               if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); commit(true) }
                               if (e.key === 'Escape') { e.stopPropagation(); refocus.current = true; setEdit(null); setBad(false) }
                             }} />
-                        : <>{fmt(v)}{byOp && <small><span className="sr">{t('before', 'abans')} </span><s>{fmt(v0)}</s></small>}{c && <small>{c.on ? <><span className="sr">{t('before', 'abans')} </span><s>{fmt(v0)}</s></> : `${t('out', 'fora')}: ${fmt(c.after)}`}</small>}</>}
+                        : <>{waiting ? '…' : fmt(v)}{byOp && <small><span className="sr">{t('before', 'abans')} </span><s>{fmt(v0)}</s></small>}{c && <small>{c.on ? <><span className="sr">{t('before', 'abans')} </span><s>{fmt(v0)}</s></> : `${t('out', 'fora')}: ${fmt(c.after)}`}</small>}</>}
                     </td>
                   )
                 })}

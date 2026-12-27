@@ -11,7 +11,7 @@ from test_architecture import T
 from weightspace.activations import canonical, resolve
 from weightspace.adapters import MLP2D
 from weightspace.architecture import CEILING, Size, check
-from weightspace.llm import Reply
+from weightspace.llm import parse
 from weightspace.problem import Problem
 from weightspace.training import Recipe
 
@@ -64,7 +64,7 @@ def test_text_that_cannot_be_written_in_utf8(api, fake):
     fake.replies = [raw]
     j = propose(api, ref, arch={"objective": "new"})
     assert j["status"] == "done" and j["result"]["layers"][0]["reason"] == "b?"
-    out = Reply('{"summary": "\\ud83d", "edits": [{"statement": "\\ud83d", "reason": "\\ud83d"}]}', None, None).proposal()
+    out = parse('{"summary": "\\ud83d", "edits": [{"statement": "\\ud83d", "reason": "\\ud83d"}]}')
     json.dumps(out, ensure_ascii=False).encode()
 
 

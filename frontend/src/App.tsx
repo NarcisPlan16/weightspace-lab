@@ -4,15 +4,17 @@ import { LANGUAGES, lang, setLang, t, type Lang } from './i18n'
 import { call, run, type Author, type DraftOp, type Layer, type Model, type AutoRound, type Parts, type Result, type Run, type Version } from './api'
 import Evaluation from './Evaluation'
 import { familyOf } from './families'
+import { hold } from './hold'
 import Matrix from './Matrix'
 import { addArchRun, propose, recoverArch, recipeKey, parseSettings } from './arch'
 import { OriginPanel } from './Architecture'
 import Patch, { type Mode } from './Patch'
 import { Provenance } from './Provenance'
 import { everyNeuron, LayerList, placeOf, TOP, type At } from './Blocks'
+import SettingsButton from './Settings'
 import Structure from './Structure'
 import { useArch } from './useArch'
-import { addOp, addRound, addRun, chainOps, counted, differing, editByHand, EMPTY, fromDiff, items, key, makeRound, mergeProposal, opLabel, plural, readDrafts, recover, signature, writeDrafts, type Draft } from './model'
+import { addOp, addRound, addRun, chainOps, counted, differing, editByHand, EMPTY, fromDiff, items, key, makeRound, mergeProposal, opLabel, plural, parentOf, readDrafts, recover, refsOf, signature, writeDrafts, type Draft, type Round } from './model'
 
 const MOD = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl'
 
@@ -65,9 +67,9 @@ export default function App() {
   const [, setPicked] = useState(lang)
   useEffect(() => { document.documentElement.lang = lang })
   /** Layer names, metrics and notes come from the backend: the open models are asked again in the new language. */
-  const pickLanguage = (l: Lang) => {
-    setLang(l); setPicked(l); setError('')
-    for (const name of Object.keys(opened)) void call<Model>(`/models/${name}`).then(
+  const pickLanguage = (l: Lang) => { setLang(l); setPicked(l); setError(''); reload(Object.keys(opened)) }
+  const reload = (which: string[]) => {
+    for (const name of which) if (opened[name]) void call<Model>(`/models/${name}`).then(
       m => setOpened(o => o[name] ? { ...o, [name]: { model: m, hello: o[name].hello } } : o), e => setError((e as Error).message))
   }
   /** A model just saved: refreshes the list and opens it. */
@@ -81,7 +83,7 @@ export default function App() {
     setBusy(false)
   }
 
-  const explorers = Object.values(opened).map(({ model: m, hello }) => <Explorer key={m.name + m.sha256} active={m.name === model} model={m} names={names ?? []} hello={hello} picker={<LanguagePicker onPick={pickLanguage} />} onModel={open} onCreated={created}
+  const explorers = Object.values(opened).map(({ model: m, hello }) => <Explorer key={m.name + m.sha256} active={m.name === model} model={m} names={names ?? []} hello={hello} picker={<><LanguagePicker onPick={pickLanguage} /><SettingsButton onVersions={reload} /></>} onModel={open} onCreated={created}
     onVersion={v => setOpened(o => ({ ...o, [m.name]: { ...o[m.name], model: { ...o[m.name].model, versions: [...o[m.name].model.versions, v] } } }))} />)
   return <>{explorers}{!model && (
     <main className="welcome">
@@ -109,19 +111,22 @@ function Explorer({ active, model, names, hello, picker, onModel, onCreated, onV
   const store = `weightspace-drafts-${model.sha256}`
   const { layers } = model.structure
   const family = familyOf(model)
-  const [sel, setSel] = useState('original')
+  const [picked, setSel] = useState('original')
+  /** The open version may have been deleted in the settings. */
+  const sel = model.versions.some(v => v.id === picked) ? picked : 'original'
   const [tab, setTab] = useState<Tab>(hello ? 'patch' : 'structure')
   const [layerId, setLayerId] = useState(layers[0].id)
   const [row, setRow] = useState<number | null>(null)
   const [at, setAt] = useState<At>(TOP)
-  const [choice, setChoice] = useState('auto')
+  const [chosen, setChoice] = useState('auto')
+  const choice = model.versions.some(v => v.id === chosen) ? chosen : 'auto'
   const [drafts, setDrafts] = useState<Record<string, Draft>>(() => readDrafts(localStorage.getItem(store)))
   const [auto, setAuto] = useState<Run | null>(null)
   const [job, setJob] = useState<{ base: string; id: string; progress: number } | null>(null)
   const [name, setName] = useState('')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
-  const [notice, setNotice] = useState<{ text: string; undo?: () => void } | null>(hello ? { text: hello } : null)
+  const [notice, setNotice] = useState<{ text: string; undo?: () => void; holds?: string[] } | null>(hello ? { text: hello } : null)
   const [mode, setMode] = useState<Mode>('weights')
   const arch = useArch(model)
   // Messages already on screen were written in the previous language.
@@ -131,6 +136,17 @@ function Explorer({ active, model, names, hello, picker, onModel, onCreated, onV
   useEffect(() => {
     try { localStorage.setItem(store, writeDrafts(drafts)) } catch { /* no storage */ }
   }, [drafts, store])
+
+  /** What the drafts use, and what can still be undone, is not deleted: matrices, the version they start from and their entries in the log. */
+  const held = useMemo(() => JSON.stringify([...new Set([
+    ...Object.entries(drafts).flatMap(([base, d]) => items(d).length ? inUse(model.name, base, d) : []),
+    ...Object.entries(arch.drafts).flatMap(([base, d]) => d.proposal ? inUse(model.name, base, { ops: [], chain: d.chain }) : [])])].sort()), [drafts, arch.drafts, model.name])
+  const undoable = JSON.stringify(notice?.holds ?? [])
+  useEffect(() => hold(model.name, JSON.parse(held), true), [held, model.name])
+  useEffect(() => { if (undoable !== '[]') hold(model.name, [...JSON.parse(held), ...JSON.parse(undoable)], false); else hold(model.name, JSON.parse(held), false) }, [undoable, held, model.name])
+
+  // A reply may arrive for a version deleted in another tab: nobody could reach it, and it would hold its entries for ever.
+  useEffect(() => { setDrafts(ds => still(model, ds)); arch.setDrafts(ds => still(model, ds)) }, [model, drafts, arch.drafts])
 
   const version = model.versions.find(v => v.id === sel)!
   const sketch = arch.drafts[sel] ?? arch.empty
@@ -170,7 +186,8 @@ function Explorer({ active, model, names, hello, picker, onModel, onCreated, onV
     if (following.current === first.id) return
     following.current = first.id
     const seen = `weightspace-run-${first.id}`
-    const base = model.versions.find(v => v.id === first.base)!
+    const base = model.versions.find(v => v.id === first.base)
+    if (!base) return  // Deleted after the iteration ended.
     const figures = (val: Result) => familyOf(model).round?.(val, base.evaluation.val, model) ?? {}
     let all: AutoRound[] = [], now = first, before = ''
     setDrafts(ds => { before = signature(ds[first.base] ?? EMPTY); return ds })
@@ -269,24 +286,32 @@ function Explorer({ active, model, names, hello, picker, onModel, onCreated, onV
   const discardArch = () => {
     const base = sel, old = sketch
     arch.update(base, d => ({ ...d, proposal: null, trained: undefined, reference: undefined, chain: [] })); setError('')
-    setNotice({ text: t('Proposal discarded. The rounds are kept.', 'Proposta descartada. Les rondes es conserven.'), undo: () => { arch.update(base, () => old); setNotice(null) } })
+    setNotice({ text: t('Proposal discarded. The rounds are kept.', 'Proposta descartada. Les rondes es conserven.'), holds: inUse(model.name, base, { ops: [], chain: old.chain }), undo: () => { arch.update(base, () => old); setNotice(null) } })
+  }
+  /** If its matrices were deleted, the present draft stays as it was. */
+  const restore = async (r: Round) => {
+    const base = sel
+    setError('')
+    try { await Promise.all(refsOf(r).map(ref => call(`/models/${model.name}/matrices/${ref}/map?rows=1&cols=1`))) } catch (e) { setNotice(null); setError((e as Error).message); return }
+    update(base, d => recover(d, r))
+    setNotice({ text: r.evaluation ? t('Round restored.', 'Ronda recuperada.') : t('Round restored. Evaluate it again to save it.', 'Ronda recuperada. Torna-la a avaluar per desar-la.') })
   }
   const discard = () => {
     const base = sel, old = draft
     update(base, () => EMPTY); setError('')
-    setNotice({ text: t('Patch discarded.', 'Millora descartada.'), undo: () => { update(base, () => old); setNotice(null) } })
+    setNotice({ text: t('Patch discarded.', 'Millora descartada.'), holds: inUse(model.name, base, old), undo: () => { update(base, () => old); setNotice(null) } })
   }
   const canSave = !!ev && !stale && on > 0 && !saving
   const canEvaluate = listed > 0 && on > 0 && !job && !canSave
   const addByHand = (ops: DraftOp[]) => {
     const base = sel, old = draft
     update(base, d => ops.reduce(addOp, d)); setError('')
-    setNotice({ text: t('Added to the patch.', 'Afegit a la millora.'), undo: () => { update(base, () => old); setNotice(null) } })
+    setNotice({ text: t('Added to the patch.', 'Afegit a la millora.'), holds: inUse(model.name, base, old), undo: () => { update(base, () => old); setNotice(null) } })
   }
   /** Ctrl or ⌘ with Enter evaluates and with S saves. Enter does nothing inside a field, so typing is not overridden. */
   const keys = useRef<(e: globalThis.KeyboardEvent) => void>(() => {})
   keys.current = e => {
-    if (!active || design || !(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.repeat) return
+    if (!active || design || document.querySelector('dialog[open]') || !(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.repeat) return
     const field = (e.target as HTMLElement).closest('textarea, input:not([type=checkbox]), select')
     if (e.key === 'Enter' && canEvaluate && !field) { e.preventDefault(); void evaluate() }
     if (e.key.toLowerCase() === 's' && canSave) { e.preventDefault(); void save() }
@@ -327,11 +352,11 @@ function Explorer({ active, model, names, hello, picker, onModel, onCreated, onV
           <h2>{t('Versions', 'Versions')}</h2>
           <ul className="versions">
             {[...model.versions].reverse().map(v => {
-              const parent = model.versions.find(p => p.id === v.parent)
+              const from = v.parent ? parentOf(model.versions, v) : null, parent = from?.there
               const score = family.score(v.evaluation.val)
               return <li key={v.id}><button aria-current={sel === v.id || undefined} onClick={() => pick(v.id)}>
                 <span className="vname">{v.name}</span>
-                <span className="vmeta">{parent ? t(`${plural(size(v), 'change', 'changes')} on ${parent.name}`, `${plural(size(v), 'canvi', 'canvis')} sobre ${parent.name}`) : t('Never modified', 'No es modifica mai')}</span>
+                <span className="vmeta">{from ? t(`${plural(size(v), 'change', 'changes')} on ${from.name}`, `${plural(size(v), 'canvi', 'canvis')} sobre ${from.name}`) : t('Never modified', 'No es modifica mai')}</span>
                 {score && <span className="vscore">{score}{parent && family.delta(v.evaluation.val, parent.evaluation.val)}</span>}
                 {!!drafts[v.id] && items(drafts[v.id]).length > 0 && <span className="vdraft">{t('Patch in draft', 'Millora en esborrany')}</span>}
               </button></li>
@@ -354,7 +379,7 @@ function Explorer({ active, model, names, hello, picker, onModel, onCreated, onV
               onArchProposal={(b, p, about) => { arch.update(b, d => propose(d, p, about)); setNotice({ text: t('Architecture proposed. Review it and train it.', 'Arquitectura proposada. Revisa-la i entrena-la.') }) }}
               model={model} base={sel} baseName={version.name} draft={draft} fresh={!!ev && !stale && on > 0} run={auto}
               onRun={r => void follow(r)} onError={setError}
-              onRecover={r => { update(sel, d => recover(d, r)); setError(''); setNotice({ text: r.evaluation ? t('Round restored.', 'Ronda recuperada.') : t('Round restored. Evaluate it again to save it.', 'Ronda recuperada. Torna-la a avaluar per desar-la.') }) }}
+              onRecover={r => void restore(r)}
               onProposal={(b, p) => { update(b, d => mergeProposal(d, p)); setNotice({ text: t(`${plural(size(p), 'change proposed', 'changes proposed')}. Review them and evaluate the patch.`, `${plural(size(p), 'canvi proposat', 'canvis proposats')}. Revisa'ls i avalua la millora.`) }) }}
               onToggle={(ks, v) => { setNotice(null); update(sel, d => ({ ...d, changes: d.changes.map(c => ks.includes(key(c)) ? { ...c, on: v } : c), ops: d.ops.map((o, i) => ks.includes(`op#${i}`) ? { ...o, on: v } : o) })) }}
               onRemove={k => { setNotice(null); update(sel, d => ({ ...d, changes: d.changes.filter(c => key(c) !== k), ops: d.ops.filter((_, i) => `op#${i}` !== k) })) }} />
@@ -363,6 +388,8 @@ function Explorer({ active, model, names, hello, picker, onModel, onCreated, onV
               <h3>{t(`How ${version.name} was made`, `Com es va fer ${version.name}`)}</h3>
               <p className="muted">{t(plural(by(version, 'llm'), 'change by the LLM', 'changes by the LLM'), plural(by(version, 'llm'), "canvi de l'LLM", "canvis de l'LLM"))} {t('and', 'i')} {t(plural(by(version, 'manual'), 'change made by hand', 'changes made by hand'), plural(by(version, 'manual'), 'canvi fet a mà', 'canvis fets a mà'))}.</p>
               {!!version.ops?.length && <ul className="note">{version.ops.map((o, i) => <li key={i}>{opLabel(model, o).text} ({o.author === 'llm' ? 'LLM' : t('by hand', 'a mà')})</li>)}</ul>}
+              {!!version.trace?.length && <><p className="muted">{t('It starts from these changes, which it keeps even if the versions are deleted:', "Parteix d'aquests canvis, que conserva encara que s'esborrin les versions:")}</p>
+                <ol className="trace">{version.trace.map(s => <li key={s.id}>{s.name}{!model.versions.some(v => v.id === s.id) && ` ${t('(deleted)', '(esborrada)')}`}: {t(plural(size(s), 'change', 'changes'), plural(size(s), 'canvi', 'canvis'))}</li>)}</ol></>}
               {version.provenance?.map((p, i) => <Provenance key={i} p={p} />)}
             </div>}
           </div>
@@ -405,6 +432,14 @@ function Explorer({ active, model, names, hello, picker, onModel, onCreated, onV
     </div>
   )
 }
+
+/** Without those of versions that are no longer there. */
+function still<T>(model: Model, drafts: Record<string, T>) {
+  const there = Object.entries(drafts).filter(([base]) => model.versions.some(v => v.id === base))
+  return there.length === Object.keys(drafts).length ? drafts : Object.fromEntries(there)
+}
+/** What a draft needs that somebody could delete. */
+const inUse = (model: string, base: string, d: Pick<Draft, 'ops' | 'chain'>) => [...refsOf(d), `base:${model}/${base}`, ...d.chain.map(id => `log:${id}`)]
 
 /** What a request carries of a change or an operation: the backend reads the previous values from the model. */
 const plain = <T extends { on?: boolean; before?: number }>({ on: _, before: __, ...c }: T) => c

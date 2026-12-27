@@ -69,3 +69,5 @@ Tot es desa a `data/` (no es puja a Git). La variable `WEIGHTSPACE_DATA` permet 
 | `data/models` | Models `.pt`. |
 | `data/versions` | Versions desades de cada model, en JSON. |
 | `data/proposals` | Què s'ha enviat a cada LLM, què ha respost i què se n'ha mesurat. |
+| `data/drafts` | Matrius senceres que ha proposat un LLM i que no són a cap versió. |
+| `data/settings.json` | El que has triat a **Configuració**. |
