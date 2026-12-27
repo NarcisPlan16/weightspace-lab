@@ -11,7 +11,7 @@ import torch
 
 from .adapters import Adapter, Inspectable
 from .compact import compact
-from .edits import MAX_STATEMENTS, Op, State, apply_ops, parse_statement, size, statement
+from .edits import LIMITS, Limits, Op, State, apply_ops, parse_statement, size, statement
 from .i18n import speak
 from .problem import Problem
 
@@ -42,8 +42,8 @@ class Tools:
     """The tools on one model. `finalize(ops)` gives the weights to measure: the caller uses it to keep what the user
     set by hand or discarded. `read`, `stats` and the neuron tools look at `finalize([])`, and `try` compares with it."""
 
-    def __init__(self, adapter: Adapter, base: State, finalize: Finalize | None = None):
-        self.adapter, self.base = adapter, base
+    def __init__(self, adapter: Adapter, base: State, finalize: Finalize | None = None, limits: Limits = LIMITS):
+        self.adapter, self.base, self.limits = adapter, base, limits
         self.finalize = finalize or (lambda ops: apply_ops(base, ops))
         self.state = self.finalize([])
         # A family without halves of validation has no confirmation points to hide.
@@ -230,10 +230,11 @@ class Tools:
                 return end.value
 
     def _try(self, statements: list[str]) -> str:
-        if not (isinstance(statements, list) and 1 <= len(statements) <= MAX_STATEMENTS):
-            raise _bad(f"`statements` is a list of 1 to {MAX_STATEMENTS} statements.")
-        ops = [parse_statement(s, self.base, n) for n, s in enumerate(statements, 1)]
-        asked = apply_ops(self.base, ops)
+        most = self.limits.statements
+        if not (isinstance(statements, list) and statements and (most is None or len(statements) <= most)):
+            raise _bad(f"`statements` is a list of 1 to {most} statements." if most else "`statements` is a list of statements.")
+        ops = [parse_statement(s, self.base, n, self.limits) for n, s in enumerate(statements, 1)]
+        asked = apply_ops(self.base, ops, self.limits)
         after = self.finalize(ops)
         lines = ["Statements tried (not kept):",
                  *(f"{n}. {statement(op, self.base)[:120]} ({size(op)} weight{'s' if size(op) > 1 else ''})" for n, op in enumerate(ops[:LISTED], 1))]

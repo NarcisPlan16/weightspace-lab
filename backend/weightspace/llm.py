@@ -51,53 +51,6 @@ DEFAULTS = [
     {"id": "ollama", "label": "Ollama", "kind": "openai", "base_url": "http://localhost:11434/v1"},
 ]
 
-SCHEMA = {
-    "type": "object", "additionalProperties": False, "required": ["summary", "edits"],
-    "properties": {
-        "summary": {"type": "string"},
-        "edits": {"type": "array", "items": {
-            "type": "object", "additionalProperties": False, "required": ["statement", "reason"],
-            "properties": {"statement": {"type": "string"}, "reason": {"type": "string"}}}}},
-}
-
-SYSTEM = """You are the weight editor of WeightSpace Lab. You propose a patch for a neural network: a list of statements that change its weights.
-Reply only with a JSON: {"summary": text, "edits": [{"statement": text, "reason": text}]}.
-A statement is a parameter name, a range in brackets, one of =, *=, += or -=, and a number or a list of numbers:
-  capa2.weight[6:9, :] = 0
-  capa2.weight[:, 3] *= 0.5
-  capa2.bias[0:3] = [0.5, 2, -1]
-  capa1.weight[0, 1] += 0.25
-- A matrix takes two ranges, [rows, columns], and a bias takes one. Ranges start at 0 and leave out the end.
-- = sets the new value, *= multiplies the current one, += and -= add to it or subtract from it.
-- A list fits only part of one row, one column or a bias, with one value per weight and at most 64.
-- Every resulting value must be between -100 and 100.
-- Statements are applied in order. At most MAX_CHANGES statements. Prefer a few well-justified ones.
-- The current weights are written as integers with one scale per matrix: value = integer × scale.
-- reason explains in one short sentence what the statement is meant to do.
-- summary and reason are read by the user: write them in LANGUAGE.
-- If you get the result of an earlier patch, learn from what it fixed and what it broke. Always return the whole patch
-  on top of the starting weights: whatever is not in it goes back to its starting value.
-- Do not claim that the proposal works: the evaluation will measure that."""
-
-
-TOOL_SCHEMA = {
-    "type": "object", "additionalProperties": False, "required": ["action", "tool", "args", "summary", "edits"],
-    "properties": {"action": {"type": "string", "enum": ["look", "try", "propose"]}, "tool": {"type": "string"},
-                   "args": {"type": "string"}, "summary": {"type": "string"}, "edits": SCHEMA["properties"]["edits"]},
-}
-
-TOOL_REPLY = """Before proposing you can look at the network and try statements. This is a conversation: reply each time with one
-JSON {"action": "look" | "try" | "propose", "tool": text, "args": text, "summary": text, "edits": [{"statement": text, "reason": text}]}.
-- "look": "tool" is the name of a tool and "args" its arguments as a JSON object written in a string. Leave "edits" empty.
-- "try": the statements in "edits" are applied to the starting weights and measured, without keeping them.
-- "propose": your final answer. "edits" is the whole patch and "summary" explains it. It ends the conversation.
-- You only see the exploration half of validation. The other half confirms your proposal and you never see it, so do not
-  fit single points: prefer changes that should work on points you have not seen.
-- You have QUERIES queries and TRIALS trials. A query that fails also counts.
-Tools for "look":
-TOOLS
-"try" reports: DESCRIPTION"""
-
 ARCH_SCHEMA = {
     "type": "object", "additionalProperties": False, "required": ["summary", "layers"],
     "properties": {
@@ -127,25 +80,8 @@ Reply only with a JSON: {"summary": text, "layers": [{"units": integer, "activat
 class Task:
     """What the LLM is asked: the instructions and the shape of the reply."""
     system: str
-    schema: dict[str, Any]
+    schema: dict[str, Any] | None  # None: the shape of the reply is not enforced.
     name: str
-
-
-def weights_task(max_changes: int) -> Task:
-    """The instructions are in English; the user's language only decides how the LLM explains itself."""
-    return Task(SYSTEM.replace("MAX_CHANGES", str(max_changes)).replace("LANGUAGE", LANGUAGES[lang()]), SCHEMA, "patch")
-
-
-def tools_task(max_changes: int, tools: list[dict[str, Any]], queries: int, trials: int) -> Task:
-    """The instructions of a round in which the LLM can query and try before proposing."""
-    first, rest = SYSTEM.split("\n", 1)
-    rest = rest.split("\n", 1)[1]  # Without the line that asks for a single JSON.
-    looks = "\n".join(f"- {t['name']}: {t['description']} Arguments: {json.dumps(t['args'])}" for t in tools if t["name"] != "try")
-    trial = next((t["description"] for t in tools if t["name"] == "try"), "")
-    reply = (TOOL_REPLY.replace("QUERIES", str(queries)).replace("TRIALS", str(trials))
-             .replace("TOOLS", looks).replace("DESCRIPTION", trial))
-    system = "\n".join([first, reply, rest]).replace("MAX_CHANGES", str(max_changes)).replace("LANGUAGE", LANGUAGES[lang()])
-    return Task(system, TOOL_SCHEMA, "step")
 
 
 def architecture_task(size: Size, max_edits: int | None) -> Task:
@@ -329,23 +265,23 @@ class LLM:
         return out
 
     def body(self, p: dict[str, Any], model: str, user: str | list[dict[str, str]], max_tokens: int | None = None,
-             effort: str | None = None, max_changes: int = MAX_CHANGES, task: Task | None = None) -> dict[str, Any]:
+             effort: str | None = None, *, task: Task) -> dict[str, Any]:
         """What is not chosen is not sent. Only Claude requires a token maximum."""
-        task = task or weights_task(max_changes)
         talk = not isinstance(user, str)
         messages = list(user) if talk else [{"role": "user", "content": user}]
         if p["kind"] == "claude":
             # In a conversation every step sends the previous ones again, so they are cached.
-            return {"model": model, "max_tokens": max_tokens or MAX_TOKENS, "stream": True, "system": task.system,
+            config = {**({"format": {"type": "json_schema", "schema": task.schema}} if task.schema else {}),
+                      **({"effort": effort} if effort else {})}
+            return {"model": model, "max_tokens": max_tokens or MAX_TOKENS, "stream": True, **({"system": task.system} if task.system else {}),
                     **({"cache_control": {"type": "ephemeral"}} if talk else {}), "messages": messages,
-                    "output_config": {"format": {"type": "json_schema", "schema": task.schema},
-                                      **({"effort": effort} if effort else {})}}
+                    **({"output_config": config} if config else {})}
         # OpenAI renamed the field; other compatible servers use the old name.
         cap = "max_completion_tokens" if urlsplit(p["base_url"]).hostname == "api.openai.com" else "max_tokens"
         return {"model": model, **({"reasoning_effort": effort} if effort else {}), **({cap: max_tokens} if max_tokens else {}),
-                "messages": [{"role": "system", "content": task.system}, *messages],
-                "response_format": {"type": "json_schema",
-                                    "json_schema": {"name": task.name, "strict": True, "schema": task.schema}}}
+                "messages": [*([{"role": "system", "content": task.system}] if task.system else []), *messages],
+                **({"response_format": {"type": "json_schema", "json_schema": {"name": task.name, "strict": True, "schema": task.schema}}}
+                   if task.schema else {})}
 
     def ask(self, p: dict[str, Any], body: dict[str, Any], wait: float | None = None,
             check: Callable[[], None] = lambda: None) -> Reply:
@@ -408,11 +344,12 @@ class Reply:
     text: str
     usage: dict[str, int] | None
     error: Problem | None
+    out: Any = None  # What the protocol read in it.
 
-    def proposal(self, max_changes: int = MAX_CHANGES) -> dict[str, Any]:
+    def proposal(self) -> Any:
         if self.error:
             raise self.error
-        return parse(self.text, max_changes)
+        return self.out
 
     def architecture(self) -> dict[str, Any]:
         if self.error:
@@ -440,7 +377,7 @@ def name(value: Any) -> Any:
     return clean(value, 10_000) if isinstance(value, str) else value
 
 
-def parse(text: str, max_changes: int = MAX_CHANGES) -> dict[str, Any]:
+def parse(text: str, max_changes: int | None = MAX_CHANGES) -> dict[str, Any]:
     def bad(en: str, ca: str) -> Problem:
         return Problem(f"Invalid proposal: {en}. Nothing was added to the patch.",
                        f"Proposta no vàlida: {ca}. No s'ha afegit res a la millora.", 502)
@@ -455,7 +392,7 @@ def parse(text: str, max_changes: int = MAX_CHANGES) -> dict[str, Any]:
     if not edits:
         raise Problem("The LLM proposed no change. Try writing a more specific goal.",
                       "L'LLM no ha proposat cap canvi. Prova d'escriure un objectiu més concret.", 502)
-    if len(edits) > max_changes:
+    if max_changes is not None and len(edits) > max_changes:
         raise bad(f"it has {len(edits)} statements and the maximum is {max_changes}",
                   f"té {len(edits)} sentències i el màxim és {max_changes}")
     return {"summary": clean(data.get("summary", ""), 600),

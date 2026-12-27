@@ -37,6 +37,7 @@ export default defineConfig({
             'docs/installation',
             'docs/weight-explorer',
             'docs/iterate-with-llm',
+            'docs/protocols',
             'docs/architectures',
             'docs/releases',
           ],

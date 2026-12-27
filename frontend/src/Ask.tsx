@@ -1,12 +1,13 @@
 import { Minimize2, Plus, RefreshCw, Send, Sparkles, TriangleAlert, X } from 'lucide-react'
-import { Fragment, useEffect, useRef, useState } from 'react'
-import { call, run, type ArchProposal, type Budget, type Change, type Step, type Op, type Effort, type Limits, type Model, type Preview, type Proposal, type Provider, type Run, type Trained } from './api'
+import { Fragment, useEffect, useRef, useState, type RefObject } from 'react'
+import { call, run, type ArchProposal, type Budget, type Change, type Step, type Op, type Effort, type Limits, type Model, type Preview, type Proposal, type Protocol, type Provider, type Run, type Trained } from './api'
 import ArchFields from './ArchFields'
 import { familyOf } from './families'
 import { decimal, grouped, lang, quoted, t } from './i18n'
 import { emptyArch, HAND, parseSettings, propose, recipeKey, sigOf, type ArchDraft } from './arch'
 import { items, plural, sign, signature } from './model'
 import type { Props } from './Patch'
+import { kindOf } from './Protocols'
 import { effortName } from './Provenance'
 import { Steps } from './Steps'
 
@@ -14,15 +15,14 @@ import { Steps } from './Steps'
 type Meta = Parameters<typeof propose>[2]
 
 const PREF = 'weightspace-llm'
-interface Pref { provider?: string; model?: string; effort?: Effort | '' }
-const pref = (): Pref => { try { return JSON.parse(localStorage.getItem(PREF) ?? '{}') } catch { return {} } }
-
+interface Pref { provider?: string; model?: string; effort?: Effort | ''; protocol?: string }
+export const pref = (): Pref => { try { return JSON.parse(localStorage.getItem(PREF) ?? '{}') } catch { return {} } }
+export const setPref = (p: Pref) => { try { localStorage.setItem(PREF, JSON.stringify({ ...pref(), ...p })) } catch { /* no storage */ } }
 
 const TOKENS = 64000
 /** Above these many tokens of weights, querying and trying is proposed. */
 const LARGE = 50000
 const CONTEXT = 200000  // Used when the provider does not say what the model's context is.
-const STATEMENTS = 256  // The most one proposal can have.
 /** The stop controls. All can be left empty, and then they stop nothing. */
 const STOPS = [
   { id: 'rounds', text: () => t('Rounds', 'Rondes'), unit: () => t('rounds', 'rondes'), int: true, max: 1e6, start: '10' },
@@ -37,7 +37,14 @@ const START = Object.fromEntries(STOPS.map(s => [s.id, s.start])) as Record<keyo
 
 const dec = (s: string) => { const n = Number(s.trim().replace(',', '.')); return s.trim() && Number.isFinite(n) ? n : null }
 
-export default function Ask({ model, base, draft, fresh, mode, names, arch, onMode, onProposal, onArchProposal, onRun, onError }: Props) {
+interface AskProps extends Props {
+  goal: string; setGoal: (s: string) => void
+  /** `protocol` is the one in use. Null or undefined while they load. */
+  protocols: Protocol[] | null; protocol?: Protocol; failed: string; opener: RefObject<HTMLButtonElement | null>
+  onProtocol: (id: string) => void; onReload: () => Promise<void>; onManage: () => void
+}
+
+export default function Ask({ model, base, draft, fresh, mode, names, arch, goal, setGoal, protocols, protocol, failed, opener, onProtocol, onReload, onManage, onMode, onProposal, onArchProposal, onRun, onError }: AskProps) {
   const design = mode === 'architecture', metrics = design ? model.arch_metrics : model.metrics
   const sketch = arch.drafts[base] ?? emptyArch(model)
   const [providers, setProviders] = useState<Provider[] | null>(null)
@@ -45,8 +52,9 @@ export default function Ask({ model, base, draft, fresh, mode, names, arch, onMo
   const [mid, setMid] = useState(pref().model ?? '')
   const [effort, setEffort] = useState<Effort | ''>(pref().effort ?? '')
   const [auto, setAuto] = useState(false)
-  const [goal, setGoal] = useState('')
-  const [f, setF] = useState({ ...START, input: '', output: '', tokens: '', context: String(CONTEXT), edits: String(Math.min(64, model.structure.params)) })
+  const [f, setF] = useState({ ...START, input: '', output: '', tokens: '', context: String(CONTEXT) })
+  /** Null until the user writes it: then it fits what the protocol accepts. */
+  const [maxEdits, setMaxEdits] = useState<string | null>(null)
   const [crit, setCrit] = useState([{ metric: model.metrics[0].id, target: '' }])
   /** `on` is null until the user chooses: then it depends on the size of the model. */
   const [tools, setTools] = useState({ on: null as boolean | null, queries: '20', trials: '5', threshold: String(LARGE) })
@@ -76,7 +84,7 @@ export default function Ask({ model, base, draft, fresh, mode, names, arch, onMo
   // Provider errors come from the backend, so they are asked again in the new language.
   useEffect(load, [lang])
   useEffect(() => setError(''), [lang])
-  useEffect(() => setPreview(null), [base, goal, mid, effort, auto, f, crit, sig, fresh, mode, arch.settings, sketch.trained, tools, lang])
+  useEffect(() => setPreview(null), [base, goal, mid, effort, auto, f, crit, sig, fresh, mode, arch.settings, sketch.trained, tools, maxEdits, protocol?.id, lang])
   useEffect(() => setCrit(cs => { const ok = cs.filter(c => metrics.some(m => m.id === c.metric)); return ok.length === cs.length ? cs : ok.length ? ok : [{ metric: metrics[0].id, target: '' }] }), [mode])
   const onScreen = useRef(base)
   onScreen.current = base
@@ -89,7 +97,10 @@ export default function Ask({ model, base, draft, fresh, mode, names, arch, onMo
   // A level the chosen model does not accept is not sent.
   const level = effort && efforts.includes(effort) ? effort : ''
   const on = items(draft).filter(c => c.on).length
-  const useTools = !design && (tools.on ?? model.weight_tokens > (dec(tools.threshold) ?? LARGE))
+  const statements = !design && protocol?.reply === 'statements'
+  const most = Math.min(protocol?.max_statements ?? Infinity, model.structure.params)
+  const edits = maxEdits ?? String(Math.min(64, most))
+  const useTools = !design && protocol?.tools !== 'no' && (protocol?.tools === 'always' || (tools.on ?? model.weight_tokens > (dec(tools.threshold) ?? LARGE)))
   const known = provider?.models.find(m => m.id === mid)?.context
   /** The proposal on screen answers the same request as the form, so the next round can start from it. */
   const { objective, source } = arch.settings
@@ -171,9 +182,9 @@ export default function Ask({ model, base, draft, fresh, mode, names, arch, onMo
   const prepare = async () => {
     setError('')
     if (!design && !auto && !goal.trim()) { setError(t('Write what you want the LLM to try.', "Escriu què vols que intenti l'LLM.")); return }
-    const tokens = dec(f.tokens), edits = dec(f.edits), most = provider?.models.find(m => m.id === mid)?.max_tokens
-    if (f.tokens.trim() ? tokens === null || !Number.isInteger(tokens) || tokens < 1 || tokens > (most ?? 1e7) : pid === 'claude') { setMore(m => ({ ...m, reply: true })); setError(t(`“Max tokens”: enter an integer between 1 and ${grouped(most ?? 1e7)}.`, `«Tokens màxims»: escriu un enter entre 1 i ${grouped(most ?? 1e7)}.`)); return }
-    if (!design && (edits === null || !Number.isInteger(edits) || edits < 1 || edits > Math.min(STATEMENTS, model.structure.params))) { setMore(m => ({ ...m, reply: true })); setError(t(`“Max changes per proposal”: enter an integer between 1 and ${Math.min(STATEMENTS, model.structure.params)}.`, `«Canvis màxims per proposta»: escriu un enter entre 1 i ${Math.min(STATEMENTS, model.structure.params)}.`)); return }
+    const tokens = dec(f.tokens), changes = dec(edits), longest = provider?.models.find(m => m.id === mid)?.max_tokens
+    if (f.tokens.trim() ? tokens === null || !Number.isInteger(tokens) || tokens < 1 || tokens > (longest ?? 1e7) : pid === 'claude') { setMore(m => ({ ...m, reply: true })); setError(t(`“Max tokens”: enter an integer between 1 and ${grouped(longest ?? 1e7)}.`, `«Tokens màxims»: escriu un enter entre 1 i ${grouped(longest ?? 1e7)}.`)); return }
+    if (statements && (changes === null || !Number.isInteger(changes) || changes < 1 || changes > most)) { setMore(m => ({ ...m, reply: true })); setError(t(`“Max changes per proposal”: enter an integer between 1 and ${grouped(most)}.`, `«Canvis màxims per proposta»: escriu un enter entre 1 i ${grouped(most)}.`)); return }
     const context = known ?? dec(f.context)
     if (!design && (context === null || !Number.isInteger(context) || context < 1)) { setMore(m => ({ ...m, reply: true })); setError(t('“Model context”: enter an integer greater than 0.', '«Context del model»: escriu un enter més gran que 0.')); return }
     const budget = { queries: dec(tools.queries), trials: dec(tools.trials), threshold: dec(tools.threshold) }
@@ -187,12 +198,12 @@ export default function Ask({ model, base, draft, fresh, mode, names, arch, onMo
     }
     setBusy('prep')
     try {
-      try { localStorage.setItem(PREF, JSON.stringify({ provider: pid, model: mid, effort })) } catch { /* no storage */ }
+      setPref({ provider: pid, model: mid, effort })
       const common = { mode, provider: pid, model: mid, effort: level || null, max_tokens: tokens, base, goal, auto: spec }
       const ready = design ? await prepareArch() : null
       if (design && !ready) { setBusy(''); return }
       const pre = await call<Preview>(`/models/${model.name}/preview`, ready ? { ...common, arch: ready.arch } : {
-        ...common, max_changes: edits, context, tools: useTools ? budget : null,
+        ...common, protocol: protocol!.id, max_changes: statements ? changes : Math.min(64, model.structure.params), context, tools: useTools ? budget : null,
         evaluation: fresh ? draft.evaluation!.id : null,
         excluded: draft.changes.filter(c => !c.on).map(({ on: _, before: __, ...c }) => c),
         // The round on screen already goes in `evaluation`, if it does.
@@ -215,6 +226,9 @@ export default function Ask({ model, base, draft, fresh, mode, names, arch, onMo
   const bounds = [f.rounds.trim() && t(plural(rounds, 'round', 'rounds'), plural(rounds, 'ronda', 'rondes')), f.seconds.trim() && `${f.seconds.trim()} min`, f.usd.trim() && t(`$${f.usd.trim()}`, `${f.usd.trim()} $`)].filter(Boolean).join(', ')
   const host = preview && new URL(preview.url).host
   const dead = provider?.error
+  /** What a protocol of one's own sends is only known by reading the request. */
+  const own = protocol && !protocol.builtin ? protocol : null
+  const later = own ? t(`what the protocol ${quoted(own.name)} writes after each round`, `el que el protocol ${quoted(own.name)} escrigui després de cada ronda`) : familyOf(model).later(useTools)
   return (
     <form className="ask" onSubmit={e => { e.preventDefault(); void prepare() }}>
       <div className="ask-modes">
@@ -292,8 +306,21 @@ export default function Ask({ model, base, draft, fresh, mode, names, arch, onMo
           </select>
         </label>
       </div>
-      {!design && <div className="tools">
-        <label className="check"><input type="checkbox" checked={useTools} disabled={busy !== ''} onChange={e => { setTools({ ...tools, on: e.target.checked }); setError('') }} />{t('Can query and try', 'Pot consultar i provar')}</label>
+      {!design && <div className="protocol">
+        <div className="ask-row">
+          <label>Protocol
+            <select value={protocol?.id ?? ''} disabled={!protocol || busy !== ''} aria-describedby="protocol-about" onChange={e => { setError(''); onProtocol(e.target.value) }}>
+              {!protocol && <option value="">{failed ? t('None available', 'Cap de disponible') : t('Loading…', 'Carregant…')}</option>}
+              {protocols?.map(x => <option key={x.id} value={x.id}>{x.name}{x.error ? t(' (with an error)', ' (amb un error)') : ''}</option>)}
+            </select>
+          </label>
+          <button type="button" className="link" ref={opener} disabled={!protocol || busy !== ''} onClick={onManage}>{t('View and manage', 'Veure i gestionar')}<span className="sr"> {t('protocols', 'protocols')}</span></button>
+        </div>
+        <p id="protocol-about" className="muted small">{protocol && `${protocol.description}${protocol.builtin ? '' : ` ${kindOf(protocol)}.`}`}</p>
+        {(protocol?.error || failed) && <p className="note"><span className="error">{protocol?.error || failed}</span> <button type="button" className="link" onClick={() => void onReload()}><RefreshCw size={14} aria-hidden />{t('Check again', 'Torna-ho a comprovar')}</button></p>}
+      </div>}
+      {!design && protocol?.tools !== 'no' && <div className="tools">
+        <label className="check"><input type="checkbox" checked={useTools} disabled={busy !== '' || protocol?.tools === 'always'} onChange={e => { setTools({ ...tools, on: e.target.checked }); setError('') }} />{t('Can query and try', 'Pot consultar i provar')}</label>
         {useTools && <div className="ask-row fields">
           {([['queries', t('Max queries per round', 'Consultes màximes per ronda'), t('queries', 'consultes')], ['trials', t('Max trials per round', 'Proves màximes per ronda'), t('trials', 'proves')]] as const).map(([k, text, unit]) =>
             <label key={k}>{text}<span className="unit"><input inputMode="numeric" value={tools[k]} onChange={e => { setTools({ ...tools, [k]: e.target.value }); setError('') }} />{unit}</span></label>)}
@@ -302,10 +329,10 @@ export default function Ask({ model, base, draft, fresh, mode, names, arch, onMo
         </div>}
       </div>}
       <details className="settings" open={more.reply} onToggle={e => { const reply = e.currentTarget.open; setMore(m => ({ ...m, reply })) }}>
-        <summary>{t('Reply options', 'Opcions de la resposta')} <span className="muted small">{f.tokens.trim() || t('unlimited', 'sense límit de')} tokens{!design && `, ${f.edits} ${t('changes', 'canvis')}`}</span></summary>
+        <summary>{t('Reply options', 'Opcions de la resposta')} <span className="muted small">{f.tokens.trim() || t('unlimited', 'sense límit de')} tokens{statements && `, ${edits} ${t('changes', 'canvis')}`}</span></summary>
         <div className="ask-row fields">
           {field('tokens', t('Max tokens per reply', 'Tokens màxims per resposta'), 'tokens', t('No limit', 'Sense límit'))}
-          {!design && field('edits', t('Max changes per proposal', 'Canvis màxims per proposta'), t('changes', 'canvis'))}
+          {statements && <label>{t('Max changes per proposal', 'Canvis màxims per proposta')}<span className="unit"><input inputMode="numeric" value={edits} onChange={e => { setMaxEdits(e.target.value); setError('') }} />{t('changes', 'canvis')}</span></label>}
           {!design && !known && field('context', t('Model context', 'Context del model'), 'tokens')}
           {useTools && <label>{t('Send all the weights up to', 'Envia tots els pesos fins a')}<span className="unit"><input inputMode="numeric" value={tools.threshold} onChange={e => { setTools({ ...tools, threshold: e.target.value }); setError('') }} />tokens</span></label>}
           <p className="muted small">{t('Reasoning uses tokens too. If replies come out cut off, raise them or lower the effort.', "El raonament també gasta tokens. Si les respostes surten tallades, apuja'ls o baixa l'effort.")}</p>
@@ -323,18 +350,18 @@ export default function Ask({ model, base, draft, fresh, mode, names, arch, onMo
       <div className="actions">
         {busy === 'send'
           ? <button type="button" className="btn" disabled={!job} onClick={() => job && void call(`/jobs/${job}/cancel`, undefined, 'POST').catch(e => setError(e.message))}><X size={16} aria-hidden />{t('Stop waiting', "Deixa d'esperar")}</button>
-          : <button className={on && !design ? 'btn' : 'btn primary'} disabled={!mid || busy !== '' || !!preview || !!arch.job}><Sparkles size={16} aria-hidden />{provider && !provider.local ? (auto ? t('Review and start', 'Revisa i engega') : again ? t('Review another round', 'Revisa una altra ronda') : t('Review the request', 'Revisa la petició'))
+          : <button className={on && !design ? 'btn' : 'btn primary'} disabled={!mid || busy !== '' || !!preview || !!arch.job || (!design && (!protocol || !!protocol.error))}><Sparkles size={16} aria-hidden />{provider && !provider.local ? (auto ? t('Review and start', 'Revisa i engega') : again ? t('Review another round', 'Revisa una altra ronda') : t('Review the request', 'Revisa la petició'))
             : auto ? t('Start', 'Engega') : again ? t('Ask for another round', 'Demana una altra ronda') : design ? t('Ask for an architecture', 'Demana una arquitectura') : t('Ask for a patch', 'Demana una millora')}</button>}
       </div>
       {preview && (
         <div className="preview">
           <h3>{t('This will leave your computer for', 'Això sortirà del teu ordinador cap a')} {host}</h3>
           {design ? <p>{arch.settings.objective === 'new' && !arch.settings.source ? t("The reference's result, without saying which architecture it is", "El resultat de la referència, sense dir quina arquitectura és") : t('The architecture and its results', "L'arquitectura i els seus resultats")}{t(', the validation points fixed, broken or misclassified, and your instruction. There are no weights, training points or test points.', ", els punts de validació arreglats, espatllats o mal classificats i la teva indicació. No hi ha pesos, ni punts d'entrenament, ni de prova.")}</p>
-            : <p>{familyOf(model).sent(fresh, useTools)}</p>}
+            : <p>{own ? t(`What the protocol ${quoted(own.name)} writes. All of it is in the request below: check it before sending.`, `El que escriu el protocol ${quoted(own.name)}. És tot a la petició de sota: revisa-la abans d'enviar-la.`) : familyOf(model).sent(fresh, useTools)}</p>}
           {useTools && <p className="warn"><TriangleAlert size={16} aria-hidden />{t(`You authorize the whole round: after this first request, up to ${tools.queries} queries and ${tools.trials} trials are answered and sent without asking you again. You can stop it at any time, and everything sent is saved.`,
             `Autoritzes la ronda sencera: després d'aquesta primera petició, es responen i s'envien fins a ${tools.queries} consultes i ${tools.trials} proves sense tornar-te a preguntar. La pots aturar quan vulguis, i tot el que s'envia queda desat.`)}</p>}
-          {auto && <p className="warn"><TriangleAlert size={16} aria-hidden />{t(`You authorize every request needed up to the first limit: ${bounds}. This is the first one. The next ones will be sent without asking you and will add ${design ? 'the architectures tried, their results and the validation points they fixed or broke' : familyOf(model).later(useTools)}. If you close the page, the iteration goes on.`,
-            `Autoritzes totes les peticions que calguin fins al primer límit: ${bounds}. Aquesta és la primera. Les següents s'enviaran sense preguntar-te res i hi afegiran ${design ? 'les arquitectures provades, els seus resultats i els punts de validació que han arreglat o espatllat' : familyOf(model).later(useTools)}. Si tanques la pàgina, la iteració continua.`)}</p>}
+          {auto && <p className="warn"><TriangleAlert size={16} aria-hidden />{t(`You authorize every request needed up to the first limit: ${bounds}. This is the first one. The next ones will be sent without asking you and will add ${design ? 'the architectures tried, their results and the validation points they fixed or broke' : later}. If you close the page, the iteration goes on.`,
+            `Autoritzes totes les peticions que calguin fins al primer límit: ${bounds}. Aquesta és la primera. Les següents s'enviaran sense preguntar-te res i hi afegiran ${design ? 'les arquitectures provades, els seus resultats i els punts de validació que han arreglat o espatllat' : later}. Si tanques la pàgina, la iteració continua.`)}</p>}
           <pre tabIndex={0} aria-label={t('Full content of the request', 'Contingut complet de la petició')}>{JSON.stringify(preview.request, null, 2).replaceAll('\\n', '\n')}</pre>
           <div className="actions">
             <button type="button" className="btn primary" onClick={() => void send(preview, meta)}><Send size={16} aria-hidden />{auto ? t(`Authorize and start with ${host}`, `Autoritza i engega amb ${host}`) : t(`Send to ${host}`, `Envia a ${host}`)}</button>

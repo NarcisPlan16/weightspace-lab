@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import hashlib
-import inspect
 import threading
 import time
 import uuid
@@ -12,34 +11,20 @@ from typing import Any
 
 import torch
 
-from .adapters import Inspectable, State
-from .compact import compact, estimate_tokens
-from .edits import apply_ops, covers, parse_statement, split, statement
+from .adapters import State
+from .context import HISTORY, Changes, Context, manual, measure_part, num, place  # noqa: F401  `num` is also imported from here.
+from .edits import covers
 from .i18n import both, speak, tr
-from .llm import CACHE_WRITE, LLM, MAX_TOKENS, Failure, Reply, Task, check_fits, tools_task, weights_task
-from .session import converse
-from .store import Problem, Workspace, check_changes, drain, resolve
-from .tools import Tools
+from .llm import CACHE_WRITE, LLM, MAX_TOKENS, Failure, Reply, Task, check_fits
+from .protocol import Request, converse, read_proposal
+from .store import Problem, Workspace, drain, resolve
 
-HISTORY = 20
-LISTED = 12  # Changes and statements detailed on each history line.
 PAUSE = 5  # Seconds before retrying a failed request. Doubles with each consecutive error, up to a minute.
 MIN_TOKENS = 4000  # Below this, the reply would almost always be cut off.
-INFLUENTIAL = 20  # Neurons listed when the network is too large to send every weight.
-
-Changes = list[dict[str, Any]]
 
 
 class Halt(Exception):
     """The run was stopped while a reply was arriving."""
-
-
-def place(c: dict[str, Any]) -> tuple:
-    return (c["param"], *c["index"])
-
-
-def num(x: float) -> str:
-    return f"{x:.6g}"
 
 
 def patch_key(base: State, new: State) -> str:
@@ -66,14 +51,6 @@ def check_new(key: str, tried: list[str]) -> None:
         raise Problem("These changes have already been tried.", "Aquests canvis ja s'han provat.", 422)
 
 
-def read_edits(state: State, edits: list[dict[str, Any]]) -> tuple[Changes, Changes]:
-    """The LLM's statements as operations and changes weight by weight. One that is not valid rejects them all."""
-    ops = [{**parse_statement(e["statement"], state, n), "author": "llm", "reason": e["reason"]} for n, e in enumerate(edits, 1)]
-    apply_ops(state, ops)  # The range of the results, naming the statement.
-    ops, changes = split(ops)
-    return ops, [{**c, "proposed": None} for c in check_changes(state, changes)]
-
-
 def admit(state: State, ops: Changes, changes: Changes, fixed_ops: Changes, fixed: Changes, excluded: Changes,
           tried: list[str]) -> tuple[Changes, Changes]:
     """The operations and changes to evaluate, from the LLM's proposal: without what would replace something
@@ -87,123 +64,15 @@ def admit(state: State, ops: Changes, changes: Changes, fixed_ops: Changes, fixe
     return ops, changes
 
 
-def manual(items: Changes) -> Changes:
-    return [c for c in items if c["author"] == "manual"]
-
-
-def listed(changes: Changes, ops: Changes = (), state: State | None = None) -> str:
-    items = [statement(o, state) for o in ops] + [f"{c['param']}{c['index']} = {num(c['after'])}" for c in changes[:LISTED]]
-    more = len(ops) + len(changes) - LISTED
-    return ", ".join(items[:LISTED]) + (f" and {more} more" if more > 0 else "")
-
-
 def measured(changes: Changes, figures: dict[str, Any], ops: Changes = ()) -> dict[str, Any]:
     """What the proposal log keeps of an evaluated patch. Always in the same order, so none is repeated."""
     return {"changes": [{k: c[k] for k in ("param", "index", "before", "after", "author")} for c in sorted(changes, key=place)],
-            **({"ops": [{k: o[k] for k in ("param", "rows", "cols", "op", "value", "author")} for o in ops]} if ops else {}),
+            **({"ops": [{k: o[k] for k in ("param", "rows", "cols", "op", "value", "ref", "author") if k in o} for o in ops]} if ops else {}),
             **figures}
-
-
-def measure_part(w: Workspace, state: State, part: str) -> dict[str, Any]:
-    """The result on one half of validation. A family that does not split it is measured on all of it."""
-    split = "part" in inspect.signature(w.adapter.evaluate).parameters
-    return drain(w.adapter.evaluate(state, "val", **({"part": part} if split else {})))
 
 
 def parts_of(w: Workspace, state: State) -> dict[str, dict[str, Any]]:
     return {part: measure_part(w, state, part) for part in ("explore", "confirm")}
-
-
-def with_hand(state: State, ops: Changes, fixed_ops: Changes, fixed: Changes, excluded: Changes) -> State:
-    """What a trial gives: the statements, keeping what was set by hand or discarded, as `admit` would."""
-    ops, changes = split([{**o, "author": "llm"} for o in ops])
-    changes = [{**c, "before": float(state[c["param"]][tuple(c["index"])])} for c in changes]
-    skip = {place(c) for c in [*fixed, *excluded]}
-    kept = [c for c in changes if place(c) not in skip and not any(covers(o, c["param"], c["index"]) for o in fixed_ops)]
-    return resolve(state, [*ops, *fixed_ops], [*kept, *fixed], excluded)
-
-
-def tools_for(w: Workspace, base: str, start: dict[str, Any] | None, excluded: Changes) -> Tools:
-    state = w.state(base)
-    fixed_ops, fixed = manual((start or {}).get("ops", [])), manual((start or {}).get("changes", []))
-    return Tools(w.adapter, state, lambda ops: with_hand(state, ops, fixed_ops, fixed, excluded))
-
-
-def overview(w: Workspace, state: State) -> str:
-    """The network in figures, for when its weights are too many to send."""
-    tools = Tools(w.adapter, state)
-    layers = w.adapter.structure()["layers"]
-    lines = ["The weights are too many to send them all: query what you need.", "Layers, from input to output:",
-             *(f"- {x['id']}: {x['type']} {x['inputs']} -> {x['outputs']}, {x['activation']}" for x in layers),
-             "Each parameter:", *(tools.run("stats", {"target": name}) for name in state)]
-    if isinstance(w.adapter, Inspectable):
-        found = []
-        for x in layers[:-1]:
-            try:
-                values = w.adapter.influence(state, x["id"])
-            except Problem:
-                continue
-            found += [(abs(v), x["id"], i, v) for i, v in enumerate(values.tolist())]
-        top = sorted(found, reverse=True)[:INFLUENTIAL]
-        lines.append("Most influential neurons on the misclassified exploration points (first-order estimate):")
-        lines += [f"- {layer} neuron {i}: {num(v)}" for _, layer, i, v in top]
-    return "\n".join(lines)
-
-
-def brief(w: Workspace, base: str, goal: str, best: dict[str, Any] | None = None, last: dict[str, Any] | None = None,
-          excluded: Changes = (), history: list[dict[str, Any]] = (), error: Problem | None = None,
-          judge: Callable[[dict[str, Any]], str] | None = None, tools: dict[str, int] | None = None) -> str:
-    """The text the LLM gets, in English. `best` and `last` are evaluations: {"changes", "val"} and, if any, "ops".
-    `judge` states the criteria. With `tools`, the LLM only gets exploration results, and the weights only if they are
-    at most `tools["threshold"]` tokens."""
-    with speak("en"):
-        return _brief(w, base, goal, best, last, excluded, history, error, judge, tools)
-
-
-def _brief(w, base, goal, best, last, excluded, history, error, judge, tools) -> str:
-    state = w.state(base)
-    if tools:
-        ref = measure_part(w, state, "explore")
-
-        def seen(e: dict[str, Any]) -> dict[str, Any]:
-            val = e.get("explore") or measure_part(w, resolve(state, e.get("ops", []), e["changes"], e.get("excluded", [])),
-                                                   "explore")
-            return {**e, "val": val, "explore": val}
-
-        best, last = best and seen(best), last and seen(last)
-        history = [seen(e) for e in history[-HISTORY:]]
-    else:
-        ref = w.version(base)["evaluation"]["val"]
-    weights = "\n".join(["Current weights, as integers with one scale per matrix (value = integer × scale):",
-                         *(compact(name, t) for name, t in state.items())])
-    if tools and estimate_tokens(weights) > tools["threshold"]:
-        weights = overview(w, state)
-    parts = [w.adapter.llm_task(), weights, w.adapter.llm_examples(ref)]
-
-    def show(title: str, e: dict[str, Any]) -> None:
-        by = lambda c: " (made by hand)" if c["author"] == "manual" else ""
-        lines = [statement(o, state) + by(o) for o in e.get("ops", [])]
-        lines += [f"{c['param']}{c['index']}: {num(c['before'])} -> {num(c['after'])}{by(c)}" for c in e["changes"]]
-        parts.append("\n".join([title, *lines, w.adapter.llm_effect(ref, e["val"]),
-                                *([f"Criteria: {judge(e)}."] if judge else [])]))
-
-    if best:
-        show("Evaluated patch you must start from, on top of the weights above:", best)
-        if manual([*best["changes"], *best.get("ops", [])]):
-            parts.append("Changes made by hand are kept as they are. Do not propose another value for those weights.")
-    if last:
-        show("Last attempt, which did not improve the result:", last)
-    if excluded:
-        parts.append("The user discarded changes to these weights. Do not touch them: "
-                     + ", ".join(f"{c['param']}{c['index']}" for c in excluded))
-    if history:
-        parts.append("\n".join(["Results of earlier rounds:",
-                                *(f"- {w.adapter.llm_line(ref, e['val'])}" + (f"; {judge(e)}" if judge else "")
-                                  + f"; changes: {listed(e['changes'], e.get('ops', []), state)}" for e in history[-HISTORY:])]))
-    if error:
-        parts.append(f"Your last reply was not valid: {error.message}")
-    parts.append(f"User's goal: {goal}")
-    return "\n\n".join(parts)
 
 
 def figures(e: dict[str, Any]) -> dict[str, dict[str, int]]:
@@ -259,7 +128,9 @@ class Run:
         self.warning = ""
         self.tokens = {"input": 0, "output": 0}
         self.status, self.reason, self.message = "running", None, ""
+        self.opening: str | list[dict[str, str]] = ""  # What the first request of the round says.
         self.start = self.end = time.monotonic()
+        self.launched = False
         self.lock, self.halt = threading.Lock(), threading.Event()
         if self.done(self.best):
             raise Problem("The starting point already meets every criterion. Make them stricter or add one.",
@@ -301,25 +172,35 @@ class Run:
         self.tried = [key_of(state, e) for e in (self.best, *s["history"])]
 
     def task(self) -> Task:
-        t = self.spec.get("tools")
-        if not t:
-            return weights_task(self.spec["max_changes"])
-        available = Tools(self.w.adapter, self.w.state(self.spec["base"])).available()
-        return tools_task(self.spec["max_changes"], available, t["queries"], t["trials"])
+        return self.asked.task(bool(self.spec.get("tools")))
 
     def compose(self, goal: str) -> str:
         s = self.spec
         best = self.best if self.best["changes"] or self.best.get("ops") else None
-        return brief(self.w, s["base"], goal, best, self.last,
-                     s["excluded"], [*s["history"], *self.evals], self.error, self.judge, s.get("tools"))
+
+        def ask() -> tuple[Context, Request]:
+            with speak("en"):
+                criteria = "; ".join(self.aim(c) for c in self.criteria)
+            ctx = Context(self.w, s["base"], goal, best=best, last=self.last, excluded=s["excluded"], history=[*s["history"], *self.evals],
+                          error=self.error, judge=self.judge, criteria=criteria, budget=s.get("tools"), max_statements=s["max_changes"],
+                          limits=s["protocol"].limits, check=self.on_time)
+            return ctx, s["protocol"].request(ctx)
+
+        self.ctx, self.asked = self.context.copy().run(ask)
+        s["system"] = self.asked.system
+        self.opening = self.asked.messages if s.get("tools") or len(self.asked.messages) > 1 else self.asked.text
+        return self.asked.text
 
     def read(self, reply: Reply) -> dict[str, Any]:
-        return reply.proposal(self.spec["max_changes"])
+        out = reply.proposal()
+        return {"summary": out.summary, "proposal": out}
 
     def attempt(self, out: dict[str, Any]) -> dict[str, Any]:
         """Validates the proposal and measures it. The result always has `val`."""
-        state, excluded = self.w.state(self.spec["base"]), self.spec["excluded"]
-        ops, changes = admit(state, *read_edits(state, out["edits"]), self.fixed_ops, self.fixed, excluded, self.tried)
+        s = self.spec
+        state, excluded = self.w.state(s["base"]), s["excluded"]
+        found = read_proposal(state, out["proposal"], s["protocol"].limits, self.w.matrices, s["max_changes"])
+        ops, changes = admit(state, *found, self.fixed_ops, self.fixed, excluded, self.tried)
         e = {"changes": changes, "ops": ops, "excluded": excluded}
         self.tried.append(key_of(state, e))
         new = resolve(state, ops, changes, excluded)
@@ -395,7 +276,7 @@ class Run:
             if s["goal"]:
                 goal += f" Hint: {s['goal']}"
             text = self.compose(goal)
-        body = self.fit([{"role": "user", "content": text}] if s.get("tools") else text)
+        body = self.fit(self.opening)
         return body and (text, body)
 
     def fit(self, user: str | list[dict[str, str]]) -> dict[str, Any] | None:
@@ -415,12 +296,10 @@ class Run:
             return None
         return self.llm.body(s["provider"], s["model"], user, min(cap, room) if cap else None, s["effort"], task=task)
 
-    def again(self, body: dict[str, Any], user: str) -> Callable[[], dict[str, Any] | None]:
+    def again(self, body: dict[str, Any]) -> Callable[[], dict[str, Any] | None]:
         """For a request already built: a repetition is built again, as a failed one may have cost something."""
         ready = [body]
-        if self.spec.get("tools"):
-            return lambda: ready.pop() if ready else self.fit([{"role": "user", "content": user}])
-        return lambda: ready.pop() if ready else self.fit(user)
+        return lambda: ready.pop() if ready else self.fit(self.opening)
 
     def input_cost(self, body: dict[str, Any]) -> float:
         """On the high side: 2 characters per token, because digits use many, and everything written to the cache."""
@@ -441,6 +320,12 @@ class Run:
         if self.status != "running":
             raise Halt
 
+    def on_time(self) -> None:
+        """For the protocol's code, which may take long."""
+        self.check()
+        if self.launched and (left := self.remaining()) is not None and left <= 0:
+            raise Late
+
     def launch(self) -> None:
         def work() -> None:
             try:
@@ -452,7 +337,7 @@ class Run:
             except Exception as e:
                 self.finish("error", f"Unexpected error: {type(e).__name__}.", f"Error inesperat: {type(e).__name__}.")
 
-        self.start = time.monotonic()
+        self.start, self.launched = time.monotonic(), True
         threading.Thread(target=copy_context().run, args=(work,), name=f"run-{self.id}", daemon=True).start()
 
     def loop(self) -> None:
@@ -474,13 +359,16 @@ class Run:
             if limits["usd"] is not None and self.rounds and self.cost is None:
                 return self.finish("cost", "The provider does not report tokens, so the cost cannot be controlled.",
                                    "El proveïdor no informa dels tokens i no es pot controlar el cost.")
-            nxt = nxt or self.request()
+            try:
+                nxt = nxt or self.request()
+            except Late:
+                return self.finish("time", "Time ran out.", "S'ha acabat el temps.")
             if not nxt:
                 return self.finish("cost", "Another round could exceed the cost limit.",
                                    "Una altra ronda podria superar el límit de cost.")
             (text, body), nxt = nxt, None
             self.steps = []
-            reply = self.converse(text, body) if s.get("tools") else self.send(self.again(body, text))
+            reply = self.converse(body)
             if reply is None:
                 return
             entry = {"n": len(self.rounds) + 1, "error": None, "changes": [], "ops": [], "evaluation": None, "val": None, "trained": None, "scores": None}
@@ -514,25 +402,29 @@ class Run:
                 return self.finish("target", f"Round {entry['n']} meets every criterion on validation.",
                                    f"La ronda {entry['n']} compleix tots els criteris a validació.")
 
-    def converse(self, text: str, first: dict[str, Any]) -> Reply | None:
-        """A round as a conversation. None if the run ended in the middle of it."""
-        s = self.spec
-        ready = [first]
-        best = self.best if self.best["changes"] or self.best.get("ops") else None
-        tools = tools_for(self.w, s["base"], best, s["excluded"])
+    def converse(self, first: dict[str, Any]) -> Reply | None:
+        """A whole round. None if the run ended in the middle of it."""
+        ready, said = [first], [""]
 
         class Ended(Exception):
             pass
 
-        def ask(messages: list[dict[str, str]], _: bool) -> Reply:
-            reply = self.send(self.again(ready.pop(), text) if ready else lambda: self.fit(messages))
+        def ask(messages: list[dict[str, str]]) -> Reply:
+            reply = self.send(self.again(ready.pop()) if ready else lambda: self.fit(messages))
             if reply is None:
                 raise Ended
+            said.append(reply.text)
             return reply
 
         try:
-            return converse(tools, text, s["tools"], ask, self.steps.append)
+            return converse(self.spec["protocol"], self.ctx, self.asked, ask, self.steps.append)
         except Ended:
+            return None
+        except Late:
+            # The reply is paid for: it is kept even if there was no time to read it.
+            self.record(self.spec, self.asked.text, said[-1], "", tr("Time ran out.", "S'ha acabat el temps."), steps=self.steps)
+            self.finish("time", "Time ran out while the protocol was reading the reply.",
+                        "S'ha acabat el temps mentre el protocol llegia la resposta.")
             return None
 
     def send(self, make: Callable[[], dict[str, Any] | None]) -> Reply | None:

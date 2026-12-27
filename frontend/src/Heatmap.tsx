@@ -8,6 +8,40 @@ const STRONGEST = 80  // Percent of the data colour. Up to here the dark ink kee
 
 interface MapData { shape: [number, number]; rows: number[]; cols: number[]; mean: number[][]; peak: number[][]; max: number }
 
+/** The colour of a zone. Its sign is also written. */
+const shade = (v: number, strongest: number) => `color-mix(in oklab, var(${v < 0 ? '--c0' : '--c1'}) ${Math.round(STRONGEST * Math.abs(v) / strongest)}%, var(--surface))`
+const top = (...ms: MapData[]) => Math.max(...ms.flatMap(m => m.mean.flat()).map(Math.abs)) || 1
+
+/** A parameter of a version next to the matrix that would replace it, with the same colours for the same values. */
+export function BeforeAfter({ model, version, param, matrix, bias }: { model: string; version: string; param: string; matrix: string; bias: boolean }) {
+  const [maps, setMaps] = useState<MapData[] | null>(null)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    let live = true
+    setMaps(null); setError('')
+    Promise.all([`versions/${version}/params/${param}`, `matrices/${matrix}`].map(x => call<MapData>(`/models/${model}/${x}/map?rows=16&cols=16`)))
+      .then(ms => live && setMaps(ms), e => live && setError(e.message))
+    return () => { live = false }
+  }, [model, version, param, matrix])
+  if (error) return <p className="error" role="alert">{error}</p>
+  if (!maps) return <p className="muted" role="status">{t('Loading…', 'Carregant…')}</p>
+  const strongest = top(...maps), [m] = maps, zones = m.rows.length <= m.shape[0] || m.cols.length <= m.shape[1]
+  return <div className="twin">
+    {maps.map((x, k) => {
+      const name = k ? t('After', 'Després') : t('Before', 'Abans')
+      return <figure key={k}>
+        <figcaption>{name}</figcaption>
+        <div className="cells" role="img" aria-label={`${t(`Map of ${param}`, `Mapa de ${param}`)}, ${name.toLowerCase()}. ${t('Largest absolute value', 'Màxim absolut')}: ${fmt(x.max)}.`}
+          style={{ gridTemplateColumns: `repeat(${x.cols.length - 1}, minmax(11px, 26px))` }}>
+          {x.mean.flat().map((v, i) => <span key={i} style={{ background: shade(v, strongest) }}>{v < 0 ? '−' : ''}</span>)}
+        </div>
+      </figure>
+    })}
+    <p className="muted small">{bias ? t('Rows: neurons.', 'Files: neurones.') : t('Rows: neurons. Columns: inputs.', 'Files: neurones. Columnes: entrades.')} {t('Orange, positive; teal with “−”, negative. The darker, the further from zero.', 'Taronja, positiu; verd blavós amb «−», negatiu. Com més fosc, més lluny de zero.')}
+      {zones && ` ${t('Each cell is the mean of a zone.', "Cada casella és la mitjana d'una zona.")}`} {t(`Strongest colour: ±${fmt(strongest)}.`, `Color més intens: ±${fmt(strongest)}.`)}</p>
+  </div>
+}
+
 interface Props {
   model: string; version: string; param: string; bias?: boolean; title: string; changed: Changed; draft: Draft
   /** The cell to come back to, as `data-cell`. */
@@ -41,7 +75,7 @@ export default function Heatmap({ model, version, param, bias, title, changed, d
     const id = `${zone(m.rows, i)},${zone(m.cols, j)}`
     marks.set(id, (marks.get(id) ?? 0) + 1)
   }
-  const strongest = Math.max(...m.mean.flat().map(Math.abs)) || 1
+  const strongest = top(m)
   const where = (i: number, j: number) => `${range('row', m.rows[i], m.rows[i + 1])}, ${bias ? t('bias', 'biaix') : range('col', m.cols[j], m.cols[j + 1]).toLowerCase()}`
   const text = (i: number, j: number) => {
     const n = marks.get(`${i},${j}`)
@@ -73,7 +107,7 @@ export default function Heatmap({ model, version, param, bias, title, changed, d
                 const n = marks.get(`${i},${j}`), here = at[0] === i && at[1] === j
                 return <button key={j} role="gridcell" data-cell={`${param}:${i},${j}`} data-mod={!!n} aria-selected={here} tabIndex={here ? 0 : -1}
                   aria-label={text(i, j)} title={text(i, j)} onClick={() => setCur([i, j])} onFocus={() => setCur([i, j])} onDoubleClick={() => open(i, j)} onKeyDown={e => keys(e, i, j)}
-                  style={n ? undefined : { background: `color-mix(in oklab, var(${v < 0 ? '--c0' : '--c1'}) ${Math.round(STRONGEST * Math.abs(v) / strongest)}%, var(--surface))` }}>
+                  style={n ? undefined : { background: shade(v, strongest) }}>
                   {n ?? (v < 0 ? '−' : '')}
                 </button>
               })}

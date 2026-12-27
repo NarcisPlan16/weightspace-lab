@@ -6,7 +6,7 @@ import Mermaid from '../../../components/Mermaid.astro';
 
 Frontend in React and TypeScript (Vite). Backend in Python with FastAPI and PyTorch. The computation happens in the backend.
 
-<Mermaid label="Component diagram" code={"flowchart LR\n  UI[React interface] -->|/api| APP[app.py]\n  APP --> STORE[store.py: patches and versions]\n  APP --> ROUNDS[rounds.py / arch_rounds.py]\n  STORE --> ADAPT[adapters.py]\n  ROUNDS --> ADAPT\n  ROUNDS --> LLM[llm.py]\n  ADAPT --> TRAIN[training.py / activations.py]\n  STORE --> DATA[(data/)]\n  LLM --> EXT[Claude, Ollama or OpenAI-compatible]"} />
+<Mermaid label="Component diagram" code={"flowchart LR\n  UI[React interface] -->|/api| APP[app.py]\n  APP --> STORE[store.py: patches and versions]\n  APP --> ROUNDS[rounds.py / arch_rounds.py]\n  APP --> LIB[library.py]\n  LIB --> PROTO[protocol.py / template.py / worker.py]\n  ROUNDS --> PROTO\n  STORE --> ADAPT[adapters.py]\n  ROUNDS --> ADAPT\n  ROUNDS --> LLM[llm.py]\n  ADAPT --> TRAIN[training.py / activations.py]\n  STORE --> DATA[(data/)]\n  LLM --> EXT[Claude, Ollama or OpenAI-compatible]"} />
 
 ## Backend modules (`backend/weightspace`)
 
@@ -16,10 +16,15 @@ Frontend in React and TypeScript (Vite). Backend in Python with FastAPI and PyTo
 | `store.py` | Shared core: validate patches, versions, save and export models. |
 | `adapters.py` | What is specific to each family of models, and the registry of families. For now, `MLP2D`. |
 | `blocks.py` | The model as nested blocks: groups the layers and folds the repeated ones. |
-| `llm.py` | Connection to the LLMs, instructions and reply format. |
+| `llm.py` | Connection to the LLMs, and the instructions and reply format of architectures. |
+| `protocol.py` | What a protocol is, the conversation of a round, and the validation of a proposal. |
+| `context.py` | What a protocol can know of a round, and the template fields. |
+| `template.py` | Protocols written as `protocol.md`. |
+| `worker.py`, `child.py` | Run each function of a `protocol.py` in a process of its own, with a time limit. It is not a sandbox. |
+| `library.py` | The protocols there are: the default one (`protocols/default`) and those in `data/protocols`. Duplicate, download and upload. |
+| `matrices.py` | Whole matrices proposed by a protocol, saved in files named by their digest. |
 | `rounds.py` | Weight rounds and automatic iteration, and the check for repeated proposals. |
 | `arch_rounds.py` | The same for architectures. |
-| `session.py` | A round as a conversation: runs what the LLM asks and charges it to the budget until it proposes. |
 | `tools.py` | The queries and trials: read, stats, top neurons, activations and try. |
 | `architecture.py` | Validation and size of the layers. |
 | `maps.py` | Summary of a large matrix by zones, and the zones where two matrices differ. |
@@ -39,7 +44,9 @@ Each text carries both versions in the same place: `tr(en, ca)` in the backend a
 
 A model is a `.pt` whose `format` says which family opens it. The 2D MLP uses `weightspace-mlp-2d-1` or `weightspace-mlp-2d-2` (one activation per layer, and the origin), with weights and data. Every file is loaded with `weights_only=True`.
 
-A version only stores the changes and its parent. The weights are rebuilt by applying the chain on top of the original. A version with operations also stores `ops`, the discarded weights and `"format": 2`; in each link the order is operations, discarded weights back to the parent's value, then single changes. Statements are read with `ast.parse` and a closed list of nodes: nothing is run. Each version records the model's SHA-256: if the file changes, it is not loaded. It also records the app that saved it, in `app_version`; older files do not have it.
+A version only stores the changes and its parent. The weights are rebuilt by applying the chain on top of the original. A version with operations also stores `ops`, the discarded weights and `"format": 2`; in each link the order is operations, discarded weights back to the parent's value, then single changes. Statements are read with `ast.parse` and a closed list of nodes: nothing is run.
+
+A whole matrix is an operation with `"op": "matrix"`: it has no `value`, and `ref` is the SHA-256 digest of the matrix, which names its file in `data/versions/<model>/matrices`. Keep that folder next to the versions. A version with such an operation has `"format": 3`. An older app does not check the format of what it opens, so do not open these versions with it. From 0.3.0 the app refuses formats newer than the ones it knows. Each version records the model's SHA-256: if the file changes, it is not loaded. It also records the app that saved it, in `app_version`; older files do not have it.
 
 Each family decides what an exported file carries. The 2D MLP exports in format 2, with its data. Every export adds `exported`: the model, SHA-256, version and date it comes from, and `app_version`. An export without data can only be reopened if the family's loader accepts it. The origin of an architecture (`origin`) is only kept when exporting the original, because its results do not hold for other weights.
 
@@ -54,13 +61,14 @@ Every LLM reply, valid or not, is a JSON file in `data/proposals`:
 | `app_version` | Version of the app that asked. |
 | `error` | Why it is invalid, or `null`. |
 | `results` | Every measurement on validation: the changes or layers evaluated and the result. |
+| `protocol`, `system` | Weights only: a copy of the protocol (`id`, `name`, `sha256` and `files`) and the system text sent. |
 | `tools`, `steps` | Only in rounds with queries and trials: the budget, and each step with what was asked, the answer and the literal reply. |
 
 Nothing from the test set is ever stored there. Old proposals, without these fields, can still be read. The API does not return `reply` during rounds: it only appears in saved versions and models.
 
 ## Adding a family of models
 
-The core (`app.py`, `store.py`, `rounds.py`) only knows the protocols in `adapters.py`. An adapter is built from the dictionary saved in the file.
+The core (`app.py`, `store.py`, `rounds.py`) only knows the interfaces in `adapters.py`. An adapter is built from the dictionary saved in the file.
 
 | `Adapter` member | What it is |
 |---|---|
@@ -100,6 +108,15 @@ To add a family:
 | `POST /api/models/{name}/versions` | Saves a version. |
 | `POST /api/models/{name}/train` | Trains an architecture. |
 | `POST /api/models/{name}/architectures` | Saves an architecture as a model. |
+| `GET /api/models/{name}/matrices/{ref}` | Piece of a proposed matrix. |
+| `GET /api/models/{name}/matrices/{ref}/map` | The same matrix by zones. |
+| `GET /api/protocols` | List of protocols. |
+| `POST /api/protocols/inspect` | What an uploaded file contains. Saves and runs nothing. |
+| `POST /api/protocols` | Uploads a protocol. |
+| `POST /api/protocols/{pid}/duplicate` | Duplicates it. |
+| `GET /api/protocols/{pid}/download` | Downloads it, as `.md` or `.zip`. |
+| `POST /api/models/{name}/protocols/{pid}/preview` | The exact request, without sending it. |
+| `POST /api/models/{name}/protocols/{pid}/read` | Reading test of a reply. |
 | `GET /api/llm` | Available providers and models. |
 | `POST /api/models/{name}/preview` | Prepares the request to the LLM without sending it. |
 | `POST /api/previews/{pid}/send` | Sends a request. |
@@ -109,5 +126,7 @@ To add a family:
 | `POST /api/runs/{rid}/stop` | Stops it. |
 | `GET /api/jobs/{jid}` | State of a job. |
 | `POST /api/jobs/{jid}/cancel` | Cancels it. |
+
+Requests that change something are refused with a 403 when they come from another web page's origin: only `localhost` and `127.0.0.1` pass, and requests without an `Origin`.
 
 With the backend running, FastAPI publishes the schema at http://localhost:8000/docs.

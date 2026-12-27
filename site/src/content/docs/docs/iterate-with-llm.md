@@ -9,12 +9,16 @@ title: "Iterate with an LLM"
 
 In automatic mode you confirm the first request and the limits. The others can be inspected.
 
+## Protocols
+
+What the LLM receives and how its reply is read is decided by a [protocol](/weightspace-lab/docs/protocols/), chosen under **Protocol**. The one called **Default** sends the weights as integers and reads statements. You can make your own, for example to get whole matrices back. This page describes the default one where they differ. Protocols apply to weight proposals, not to architectures.
+
 ## Query and try
 
-With **Can query and try**, the LLM does not have to propose blindly. During a round it can read pieces of the weights and their figures, find the most influential neurons, look at activations and try changes before proposing. You set the most queries (20) and trials (5) of each round. The box is ticked by default when the weights of the model take more than 50,000 tokens.
+With **Can query and try**, the LLM does not have to propose blindly. During a round it can read pieces of the weights and their figures, find the most influential neurons, look at activations and try changes before proposing. You set the most queries (20) and trials (5) of each round. The box is ticked by default when the weights of the model take more than 50,000 tokens. A protocol can require it or not use it.
 
 - **Two halves.** The LLM only sees one half of the validation points, also in the history. The other half, confirmation, decides the criteria and the best round. The interface shows both figures. With 100 points in each half, the margin of error is still considerable: a difference of a few points may be chance.
-- **Large networks.** If the weights take more tokens than the threshold under **Reply options**, they are not all sent: the LLM gets the structure, figures for each matrix and the 20 most influential neurons, and asks for what it needs.
+- **Large networks.** With the default protocol, or a template that uses `{{weights}}`, if the weights take more tokens than the threshold under **Reply options**, they are not all sent: the LLM gets the structure, figures for each matrix and the 20 most influential neurons, and asks for what it needs.
 - **What you authorise.** You see the first request and the budget, and that authorises the whole round: the answers to its queries are sent without asking again. They appear as they happen, **Stop** ends the iteration keeping the best confirmed round, and every step is saved with the proposal.
 - **Cost.** Each step is one more request that carries the conversation so far. With Claude, prompt caching makes the repeated part cheaper, and the estimate counts it at its price.
 
@@ -53,8 +57,8 @@ At least rounds, time or cost must be set. If you tolerate more than one API err
 Tokens, maximum changes and the model's context are under **Reply options**.
 
 - Max tokens per reply: with Claude, 64,000 by default, or the model's maximum if lower. Reasoning uses them too.
-- Max changes per proposal: 64 statements by default, up to 256. One statement can change a whole matrix.
-- The weights are sent as whole numbers with one scale per matrix, with an error below 0.5 % of the largest value in each.
+- Max changes per proposal, when the reply is read as statements: 64 by default, up to 256 with the default protocol. One statement can change a whole matrix. Each protocol sets its own maximum.
+- With the default protocol, the weights are sent as whole numbers with one scale per matrix, with an error below 0.5 % of the largest value in each.
 - A request is rejected if its estimate, on the high side, does not fit the model's context. Claude's API reports it; for other providers you enter it, 200,000 tokens by default. Large networks cost a lot: a model with 132,609 weights is a few hundred thousand tokens per request.
 - With a high effort, raise the wait per reply too.
 
