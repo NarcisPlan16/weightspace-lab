@@ -35,6 +35,7 @@ from .maps import differences, summarise
 from .protocol import Answer, Ask, converse, read_proposal
 from .rounds import Run, admit, figures, key_of, manual, measured
 from .settings import Settings, Store
+from .storage import DRAFT, RUNNING, Log, seal
 from .store import ORIGINAL, Problem, Workspace, check_changes, check_ops, drain, resolve, save_model
 from .training import Recipe
 
@@ -191,6 +192,11 @@ class AddIn(UploadIn):
     target: str | None = Field(None, max_length=200)
 
 
+class DeleteIn(BaseModel):
+    ids: list[str] = Field(max_length=100_000)
+    dry: bool = False  # Only says what would happen.
+
+
 class HeldIn(BaseModel):
     browser: str = Field(min_length=1, max_length=200)
     page: str = Field(min_length=1, max_length=200)
@@ -256,6 +262,11 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
         matrices.register(folder)
     app.state.drafts = drafts
 
+    def running(name: str) -> bool:
+        return name in runs and runs[name].status == "running"
+
+    log = Log(proposals, lambda x: RUNNING if running(x["model"]) else DRAFT if f"log:{x['id']}" in drafts.protected() else None, recording)
+
     @app.exception_handler(Problem)
     async def problem(_: Request, e: Problem):
         return JSONResponse({"error": e.message}, e.status)
@@ -311,11 +322,73 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
             drafts.configure(old.matrices == "memory", old.limit)
             raise
         drafts.prune()
+        log.prune(body.log_limit)
         return configured()
 
     @app.post("/api/drafts/free")
     def free_drafts():
         return {"freed": drafts.prune(limit=0), **configured()}
+
+    def saved_versions() -> list[dict[str, Any]]:
+        """Those of the models there are, read from their files: a model does not have to be opened to see them."""
+        out = []
+        for name in list_models():
+            folder, found = data / "versions" / name, []
+            for path in folder.glob("v*.json"):
+                try:
+                    found.append((path, json.loads(path.read_text("utf-8"))))
+                except (OSError, ValueError):
+                    continue
+            names = {v["id"]: v["name"] for _, v in found}
+            for path, v in found:
+                size = path.stat().st_size + weight(folder / "matrices" / f"{ref}.pt" for ref in matrices.refs_of(v.get("ops", [])))
+                out.append({"id": f"{name}/{v['id']}", "model": name, "version": v["id"], "name": v["name"], "created": v["created"], "bytes": size,
+                            "parent": None if v["parent"] == ORIGINAL else named(v, names),
+                            "locked": RUNNING if running(name) and runs[name].spec["base"] == v["id"]
+                            else DRAFT if f"base:{name}/{v['id']}" in drafts.protected() else None,
+                            "seals": [seal(p) for p in v.get("provenance", [])]})
+        return out
+
+    def named(v: dict[str, Any], names: dict[str, str]) -> dict[str, Any]:
+        """The parent of a version, which may have been deleted."""
+        old = next((s["name"] for s in v.get("trace", []) if s["id"] == v["parent"]), v["parent"])
+        return {"name": names.get(v["parent"], old), "deleted": v["parent"] not in names}
+
+    @app.get("/api/storage/{kind}")
+    def stored(kind: Literal["log", "versions", "matrices"]):
+        if kind == "matrices":
+            return drafts.items(running)
+        found = saved_versions()
+        if kind == "versions":
+            return [{k: x for k, x in v.items() if k != "seals"} for v in found]
+        used = {}
+        for v in found:
+            for mark in v["seals"]:
+                used.setdefault(mark, []).append(v["name"])
+        return [{**{k: v for k, v in x.items() if k != "seal"}, "used": used.get(x["seal"], [])} for x in log.items()]
+
+    @app.post("/api/storage/{kind}/delete")
+    def delete_stored(kind: Literal["log", "versions", "matrices"], body: DeleteIn):
+        """`count` and `bytes` are what is, or would be, deleted. What is locked stays."""
+        wanted = set(body.ids)
+        if kind != "versions":
+            if not body.dry:
+                return log.delete(body.ids) if kind == "log" else drafts.delete(wanted, running)
+            free = [x for x in (log.items() if kind == "log" else drafts.items(running)) if x["id"] in wanted and not x["locked"]]
+            return {"count": len(free), "bytes": sum(x["bytes"] for x in free)}
+        by: dict[str, set[str]] = {}
+        for v in saved_versions():
+            if v["id"] in wanted and not v["locked"]:
+                by.setdefault(v["model"], set()).add(v["version"])
+        out = {"count": 0, "bytes": 0, "kept_bytes": 0, "children": []}
+        for name, ids in by.items():
+            w = space(name)
+            with starting:  # So that no iteration starts from one meanwhile.
+                if running(name) and runs[name].spec["base"] in ids:
+                    continue
+                one = w.deletion(ids) if body.dry else w.delete(ids)
+            out = {k: out[k] + one[k] for k in out}
+        return {**out, "models": sorted(by)}
 
     @app.put("/api/drafts/held")
     def hold_drafts(body: HeldIn):
@@ -349,6 +422,7 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
     def shown(v: dict[str, Any]) -> dict[str, Any]:
         # The original is not a saved file: its name follows the language.
         return v if v["id"] != ORIGINAL else {**v, "name": "Original"}
+
 
     @app.get("/api/models/{name}/versions/{vid}/params/{param}")
     def param(name: str, vid: str, param: str, row: int = 0, col: int = 0):
@@ -710,6 +784,7 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
         rid = uuid.uuid4().hex
         proposals.mkdir(parents=True, exist_ok=True)
         write(proposals / f"{rid}.json", {**r, "reply": clean(reply, MAX_REPLY)})
+        log.prune(settings.now.log_limit)
         return {**r, "id": rid}
 
     def write(path: Path, r: dict[str, Any]) -> None:
@@ -761,7 +836,7 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
                 out = reply.proposal()
                 summary = out.summary
                 try:
-                    ops, changes = read_proposal(state, out, pre["protocol"].limits, drafts, pre["max_changes"])
+                    ops, changes = read_proposal(state, out, pre["protocol"].limits, drafts, pre["max_changes"], pre["name"])
                     start = pre["start"] or {}
                     admit(state, ops, changes, manual(start.get("ops", [])), manual(start.get("changes", [])),
                           pre["excluded"], pre["tried"])

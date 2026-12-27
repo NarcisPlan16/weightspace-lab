@@ -1,4 +1,4 @@
-import { matrixValue, type AutoRound, type Change, type DraftChange, type DraftOp, type Layer, type Metric, type Model, type Op, type Parts, type Proposal, type Result, type Run, type Version } from './api'
+import { matrixValue, type AutoRound, type Change, type DraftChange, type DraftOp, type Layer, type Metric, type Model, type Op, type Parts, type Proposal, type Result, type Run, type TraceStep, type Version } from './api'
 import { decimal, t } from './i18n'
 
 export interface Draft {
@@ -100,13 +100,21 @@ export function label(m: Model, c: { param: string; index: number[] }) {
     : t(`weight from ${from()}`, `pes de ${l === m.structure.layers[0] ? '' : 'la '}${from()}`) }
 }
 
+/** The steps from the original to a version, with it. Those from before the trace follow the versions they come from. */
+export function traceOf(versions: Version[], id: string): TraceStep[] {
+  const v = versions.find(x => x.id === id)
+  return !v?.parent ? [] : [...v.trace ?? traceOf(versions, v.parent), v]
+}
+/** The version another one comes from. It may have been deleted. */
+export function parentOf(versions: Version[], v: Version) {
+  const there = versions.find(p => p.id === v.parent)
+  return { there, name: there?.name ?? `${v.trace?.at(-1)?.name ?? v.parent} ${t('(deleted)', '(esborrada)')}` }
+}
+
 /** Values that differ from the original in a version, with the original value. */
 function overrides(versions: Version[], id: string) {
-  const byId = new Map(versions.map(v => [v.id, v]))
-  const chain: Change[][] = []
-  for (let v = byId.get(id); v?.parent; v = byId.get(v.parent)) chain.unshift(v.changes)
   const out = new Map<string, { param: string; original: number; value: number }>()
-  for (const c of chain.flat()) {
+  for (const c of traceOf(versions, id).flatMap(s => s.changes)) {
     const k = key(c)
     out.set(k, { param: c.param, original: out.get(k)?.original ?? c.before, value: c.after })
   }
@@ -159,10 +167,9 @@ export function fromDiff(diff: Record<string, { count: number; zones: number[][]
 
 /** The operations of one version's chain that the other's does not share. */
 export function chainOps(versions: Version[], a: string, b: string) {
-  const byId = new Map(versions.map(v => [v.id, v]))
-  const chain = (id: string) => { const out: Version[] = []; for (let v = byId.get(id); v?.parent; v = byId.get(v.parent)) out.push(v); return out }
-  const A = chain(a), B = chain(b)
-  return [...A.filter(v => !B.includes(v)), ...B.filter(v => !A.includes(v))].flatMap(v => v.ops ?? [])
+  const A = traceOf(versions, a).reverse(), B = traceOf(versions, b).reverse()
+  const apart = (x: TraceStep[], y: TraceStep[]) => x.filter(v => !y.some(w => w.id === v.id))
+  return [...apart(A, B), ...apart(B, A)].flatMap(v => v.ops ?? [])
 }
 
 /** A change by hand to a block: it goes after the rest, and the changes it covers follow it. */

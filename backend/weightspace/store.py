@@ -20,7 +20,8 @@ from .i18n import tr
 from .problem import Problem
 
 ORIGINAL = "original"
-FORMAT = 3  # Of a saved version: 2 has operations and 3, whole matrices.
+FORMAT = 4  # Of a saved version: 2 has operations, 3 whole matrices and 4 its trace.
+STEP = ("id", "name", "created", "changes", "ops", "excluded")  # What the trace keeps of each earlier version.
 
 
 def drain(steps) -> dict[str, Any]:
@@ -133,15 +134,90 @@ class Workspace:
             raise Problem(f"There is no version “{vid}”.", f"No existeix la versió «{vid}».", 404)
         return self.versions[vid]
 
-    def state(self, vid: str) -> State:
-        chain, v = [], self.version(vid)
-        while v["parent"]:
-            chain.append(v)
-            v = self.version(v["parent"])
+    def trace(self, vid: str) -> list[dict[str, Any]]:
+        """Every step from the original to a version, with it. Versions from before the trace follow their parents."""
+        v = self.version(vid)
+        if v["parent"] is None:
+            return []
+        return [*(v["trace"] if "trace" in v else self.trace(v["parent"])), {k: v[k] for k in STEP if k in v}]
+
+    def _rebuild(self, steps: list[dict[str, Any]]) -> State:
         state = self.adapter.state
-        for v in reversed(chain):
-            state = resolve(state, v.get("ops", []), v["changes"], v.get("excluded", []))
+        for s in steps:
+            state = resolve(state, s.get("ops", []), s["changes"], s.get("excluded", []))
         return state
+
+    def state(self, vid: str) -> State:
+        return self._rebuild(self.trace(vid))
+
+    def _write(self, v: dict[str, Any]) -> None:
+        tmp = self.dir / f"{v['id']}.tmp"
+        tmp.write_text(json.dumps(v, ensure_ascii=False), "utf-8")
+        matrices.replace(tmp, self.dir / f"{v['id']}.json")
+        self.versions[v["id"]] = v
+
+    def _last(self) -> int:
+        """The highest number ever used: the one of a deleted version is not given to another."""
+        try:
+            last = int(json.loads((self.dir / "last.json").read_text("utf-8"))["last"])
+        except (OSError, ValueError, TypeError, KeyError):
+            last = 0
+        return max([last, *(int(s["id"][1:]) for v in list(self.versions.values()) if v["parent"] for s in (v, *v.get("trace", [])))])
+
+    def _files(self) -> dict[str, int]:
+        return {p.stem: p.stat().st_size for p in self.matrices.glob("*.pt")} if self.matrices.is_dir() else {}
+
+    def _needed(self, ids: set[str]) -> set[str]:
+        """The matrices of these versions, with those of the steps they come from."""
+        return {r for k in ids for s in self._steps(k) for r in matrices.refs_of(s.get("ops", []))}
+
+    def _steps(self, vid: str) -> list[dict[str, Any]]:
+        """The trace, or what there is of it if somebody took away the file of an earlier version."""
+        try:
+            return self.trace(vid)
+        except Problem:
+            return [self.versions[vid]]
+
+    def deletion(self, ids: set[str]) -> dict[str, Any]:
+        """What deleting these versions would free, and what would stay because of others."""
+        ids = {k for k in ids if k in self.versions and k != ORIGINAL}
+        left = set(self.versions) - ids
+        files, kept = self._files(), self._needed(left)
+        own = self._needed(ids)
+        size = sum((self.dir / f"{k}.json").stat().st_size for k in ids)
+        return {"count": len(ids), "bytes": size + sum(n for r, n in files.items() if r in own - kept),
+                "kept_bytes": sum(n for r, n in files.items() if r in own & kept),
+                "children": [self.versions[k]["name"] for k in self.versions if k in left and any(s["id"] in ids for s in self._steps(k))]}
+
+    def delete(self, ids: set[str]) -> dict[str, Any]:
+        """Deletes versions. Those that come from them stay whole: they get their trace first, if they did not have it."""
+        with self.lock:
+            ids = {k for k in ids if k in self.versions and k != ORIGINAL}
+            plan, own = self.deletion(ids), self._needed(ids)
+            try:
+                for k in [k for k in self.versions if k not in ids and k != ORIGINAL and "trace" not in self.versions[k]]:
+                    steps = self._steps(k)
+                    if not any(s["id"] in ids for s in steps):
+                        continue
+                    # Nothing else in the file changes, and nothing is deleted if the weights are not exactly the same.
+                    new = {**self.versions[k], "trace": steps[:-1], "format": FORMAT}
+                    before, after = self.state(k), self._rebuild([*json.loads(json.dumps(new["trace"])), steps[-1]])
+                    if not all(torch.equal(before[p], after[p]) for p in before):
+                        raise Problem(f"“{new['name']}” would change without the version it comes from. Nothing was deleted.",
+                                      f"«{new['name']}» canviaria sense la versió d'on ve. No s'ha esborrat res.", 409)
+                    self._write(new)
+                last = self.dir / "last.tmp"
+                last.write_text(json.dumps({"last": self._last()}), "utf-8")
+                matrices.replace(last, self.dir / "last.json")
+                for k in sorted(ids, key=lambda k: -int(k[1:])):
+                    (self.dir / f"{k}.json").unlink()
+                    del self.versions[k]
+            except OSError:
+                raise Problem("Some version could not be deleted: its file is in use or cannot be changed. Those that are still in the list are whole.",
+                              "Alguna versió no s'ha pogut esborrar: el fitxer està en ús o no es pot canviar. Les que continuen a la llista estan senceres.", 409) from None
+            for ref in own - self._needed(set(self.versions)):
+                self.drafts.take(ref, self.matrices)
+        return plan
 
     def save(self, base: str, changes: list[dict[str, Any]], name: str, val: dict[str, Any],
              provenance: list[dict[str, Any]], ops: list[dict[str, Any]] = (),
@@ -153,7 +229,8 @@ class Workspace:
                 if any(covers(op, c["param"], c["index"]) for op in ops)]
         test = drain(self.adapter.evaluate(state, "test"))
         with self.lock:
-            n = max((int(k[1:]) for k in self.versions if k != ORIGINAL), default=0) + 1
+            n = self._last() + 1
+            before = self.trace(base)
             v = {"id": f"v{n}", "name": name.strip() or tr(f"Version {n}", f"Versió {n}"), "parent": base,
                  "changes": changes, "created": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                  "model_sha256": self.sha, "app_version": __version__, "provenance": provenance,
@@ -162,10 +239,9 @@ class Workspace:
                 matrices.write(self.matrices, ref, t)
             if ops:  # Without them the file is as it always was, and older applications read it right.
                 v.update(ops=list(ops), excluded=held, format=3 if any(o["op"] == "matrix" for o in ops) else 2)
-            tmp = self.dir / f"v{n}.tmp"
-            tmp.write_text(json.dumps(v, ensure_ascii=False), "utf-8")
-            os.replace(tmp, self.dir / f"v{n}.json")
-            self.versions[v["id"]] = v
+            if before:
+                v.update(trace=before, format=4)
+            self._write(v)
         for ref in whole:
             self.drafts.drop(ref)
         return v

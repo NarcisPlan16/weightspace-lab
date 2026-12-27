@@ -11,7 +11,7 @@ import time
 import uuid
 import weakref
 from collections import OrderedDict
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
@@ -114,6 +114,7 @@ class Drafts:
         self.memory, self.limit = False, None
         self.kept: OrderedDict[str, torch.Tensor] = OrderedDict()
         self.leases: dict[str, float] = {}
+        self.notes_of: dict[str, dict[str, Any]] = {}
         self.lock = threading.RLock()
         self.held: dict[str, dict[str, Any]] = {}
         try:
@@ -136,7 +137,8 @@ class Drafts:
                     del self.kept[ref]
             self.memory, self.limit = memory, limit
 
-    def put(self, t: torch.Tensor) -> str:
+    def put(self, t: torch.Tensor, note: dict[str, Any] | None = None) -> str:
+        """`note` says where it is from, only to tell the user."""
         t = t.detach().clone()
         ref = digest(t)
         with self.lock:
@@ -146,6 +148,12 @@ class Drafts:
             else:
                 write(self.folder, ref, t)
                 touch(self.folder / f"{ref}.pt")
+                if note:
+                    try:
+                        (self.folder / f"{ref}.json").write_text(json.dumps({**note, "shape": list(t.shape)}), "utf-8")
+                    except OSError:
+                        pass
+            self.notes_of[ref] = {**(note or {}), "shape": list(t.shape)}
             self.lease([ref])
         _remember(ref, t)
         return ref
@@ -170,7 +178,17 @@ class Drafts:
         """One that a version has now."""
         with self.lock:
             self.kept.pop(ref, None)
-            _remove(self.folder / f"{ref}.pt")
+            self._delete(self.folder / f"{ref}.pt")
+
+    def take(self, ref: str, folder: Path) -> None:
+        """One that no version of that folder needs any more. If a draft uses it, it waits here again; if not, it goes."""
+        with self.lock:
+            if ref in self.protected() and (t := read(folder, ref)) is not None:
+                self.put(t)
+            elif not (self.folder / f"{ref}.pt").exists():
+                with _lock:
+                    _recent.pop(ref, None)
+            _remove(folder / f"{ref}.pt")
 
     def hold(self, holder: str, refs: Iterable[str], seconds: float = HELD, turn: int = 0) -> None:
         """What `holder` has now, in place of what it had."""
@@ -237,12 +255,55 @@ class Drafts:
                     continue
                 if path is None:
                     del self.kept[ref]
-                elif not _remove(path):
+                elif not self._delete(path):
                     continue
                 with _lock:
                     _recent.pop(ref, None)
                 total -= size
                 out = {"count": out["count"] + 1, "bytes": out["bytes"] + size}
+        return out
+
+    def _delete(self, path: Path) -> bool:
+        gone = _remove(path)
+        if gone:
+            self.notes_of.pop(path.stem, None)
+            _remove(path.with_suffix(".json"))
+        return gone
+
+    def items(self, running: Callable[[str], bool]) -> list[dict[str, Any]]:
+        """Each one with where it is from and why it cannot be deleted now, if so. `running(model)`: it has an iteration in progress."""
+        out = []
+        with self.lock:
+            now, tick = time.time(), time.monotonic()
+            holders = {k: set(h["refs"]) for k, h in self.held.items() if h["until"] > now}
+            for ref, size, path in self._found():
+                if ref not in self.notes_of:
+                    try:
+                        self.notes_of[ref] = dict(json.loads((self.folder / f"{ref}.json").read_text("utf-8")))
+                    except (OSError, ValueError, TypeError):
+                        self.notes_of[ref] = {}
+                mine = [k for k, refs in holders.items() if ref in refs]
+                locked = ("draft" if any(not k.startswith("run ") for k in mine)
+                          else "running" if any(k.startswith("run ") and running(k[4:]) for k in mine)
+                          else "new" if self.leases.get(ref, 0) > tick else None)
+                out.append({"model": "", "param": "", "shape": None, **self.notes_of[ref], "id": ref, "bytes": size, "memory": path is None,
+                            "time": path.stat().st_mtime if path else None, "last_run": any(k.startswith("run ") for k in mine), "locked": locked})
+        return out
+
+    def delete(self, refs: Iterable[str], running: Callable[[str], bool]) -> dict[str, int]:
+        """Those chosen by hand. The ones of an iteration that ended can go too."""
+        wanted, out = set(refs), {"count": 0, "bytes": 0}
+        with self.lock:
+            for x in self.items(running):
+                if x["id"] not in wanted or x["locked"]:
+                    continue
+                if x["memory"]:
+                    del self.kept[x["id"]]
+                elif not self._delete(self.folder / f"{x['id']}.pt"):
+                    continue
+                with _lock:
+                    _recent.pop(x["id"], None)
+                out = {"count": out["count"] + 1, "bytes": out["bytes"] + x["bytes"]}
         return out
 
     def usage(self) -> dict[str, int]:

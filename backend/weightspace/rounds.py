@@ -200,7 +200,7 @@ class Run:
         """Validates the proposal and measures it. The result always has `val`."""
         s = self.spec
         state, excluded = self.w.state(s["base"]), s["excluded"]
-        found = read_proposal(state, out["proposal"], s["protocol"].limits, self.w.drafts, s["max_changes"])
+        found = read_proposal(state, out["proposal"], s["protocol"].limits, self.w.drafts, s["max_changes"], self.w.name)
         ops, changes = admit(state, *found, self.fixed_ops, self.fixed, excluded, self.tried)
         e = {"changes": changes, "ops": ops, "excluded": excluded}
         self.tried.append(key_of(state, e))

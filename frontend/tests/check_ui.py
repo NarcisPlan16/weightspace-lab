@@ -6,6 +6,7 @@
 import copy
 import io
 import json
+import os
 import re
 import sys
 import tempfile
@@ -47,6 +48,13 @@ def make_data(data):
     for name in PROPOSED:  # The matrices a reply of the LLM would have left.
         drafts.put(proposed(base.state[name]))
     drafts.put(torch.ones(600, 500))  # One of a round that nobody has any more.
+    drafts.hold("nobody", [])  # Without notes, everything would be kept for a day.
+    (data / "proposals").mkdir(exist_ok=True)
+    for i in range(130):  # A log longer than what the list shows at first.
+        f = data / "proposals" / f"{i:032x}.json"
+        f.write_text(json.dumps({"model_name": "mlp-2d", "provider": "Claude", "model": "haiku", "goal": f"Goal {i}", "sent": "x" * 40 * i, "reply": "y",
+                                 "created": f"2026-12-2{i % 6}T10:00:{i % 60:02d}+0100", "mode": "weights", "error": "bad" if i % 9 == 0 else None, "results": []}), "utf-8")
+        os.utime(f, (1.7e9 + i, 1.7e9 + i))
     for name, hidden in (("medium", [64, 32]), ("wide", [256, 256, 256])):
         layers = [{"units": n, "activation": "tanh"} for n in hidden]
         torch.save(base.with_network(layers, initial([2, *hidden, 1], 3), f"Test MLP {name}.", None), data / "models" / f"{name}.pt")
@@ -129,7 +137,7 @@ def checks(base):
             flow(page, expect, width)
             assert not errors, errors
             page.close()
-            for review in (focus_while_loading, ranges, contrast, unknown_flow, sidebar_reveals, edit_evaluate_save, blocks_by_hand, query_and_try, protocols, whole_matrices, settings):
+            for review in (focus_while_loading, ranges, contrast, unknown_flow, sidebar_reveals, edit_evaluate_save, blocks_by_hand, query_and_try, protocols, whole_matrices, settings, manage):
                 page = browser.new_page(viewport={"width": width, "height": height}, locale="en-US")
                 errors = []
                 page.on("pageerror", lambda e: errors.append(str(e)))
@@ -871,7 +879,7 @@ def settings(page, expect):
     page.keyboard.press("Enter")
     dialog = page.get_by_role("dialog", name="Settings")
     save = dialog.get_by_role("button", name="Save", exact=True)
-    limit = dialog.get_by_label("Limit")
+    limit = dialog.locator("[aria-describedby=limit-hint]")
     expect(limit).to_have_value("2")
     expect(save).to_be_disabled()
     shot("settings")
@@ -894,7 +902,7 @@ def settings(page, expect):
     save.click()
     expect(dialog.get_by_role("status")).to_have_text("Settings saved.")
     free = dialog.get_by_role("button", name="Free up space")
-    if free.is_enabled():  # The first time: then there is nothing left to delete.
+    if width == 1400:  # Then there is nothing left to delete.
         free.click()
         delete = dialog.get_by_role("button", name="Delete them")
         expect(dialog.get_by_role("button", name="Cancel")).to_be_focused()  # What cannot be undone needs a second decision.
@@ -912,6 +920,83 @@ def settings(page, expect):
     page.get_by_role("button", name="Configuració").click()
     expect(page.get_by_role("dialog")).to_contain_text("Matrius sense desar")
     shot("settings-catalan")
+
+
+def manage(page, expect):
+    """The list of what is stored: delete some, all of a filter, and versions that others come from."""
+    width = page.viewport_size["width"]
+
+    def shot(name):
+        page.wait_for_timeout(350)
+        assert page.locator("dialog").evaluate("e => e.scrollWidth <= e.clientWidth"), f"{name}: the dialog scrolls sideways"
+        page.screenshot(path=str(SHOTS / f"{name}-{width}.png"))
+
+    def version(base, index, name):
+        change = {"param": "capa1.bias", "index": [index], "after": 1.5, "author": "manual"}
+        job = page.request.post(f"{BASE}/api/models/mlp-2d/evaluate", data={"base": base, "changes": [change]}).json()
+        while job["status"] == "running":
+            job = page.request.get(f"{BASE}/api/jobs/{job['id']}").json()
+        return page.request.post(f"{BASE}/api/models/mlp-2d/versions", data={"evaluation": job["result"]["evaluation"], "name": name}).json()["id"]
+
+    version(version("original", 0, f"Mother {width}"), 1, f"Daughter {width}")
+    page.goto(BASE)
+    expect(page.locator("svg.net")).to_be_visible()
+    page.locator(".model select").select_option("mlp-2d")
+    expect(page.locator(".model select")).to_have_value("mlp-2d")  # Loaded.
+    toggle = page.locator(".side-toggle")
+    if toggle.is_visible():
+        toggle.click()
+    page.locator(".versions button").filter(has_text=f"Daughter {width}").click()
+    expect(page.locator(".current")).to_contain_text("Daughter")
+    page.get_by_role("button", name="Settings").click()
+    dialog = page.get_by_role("dialog")
+    dialog.get_by_role("button", name="Manage what is stored").click()
+    expect(dialog.get_by_role("heading", name="What is stored")).to_be_focused()
+    rows, status = dialog.locator(".stored li"), dialog.get_by_role("status")
+    delete, sure = dialog.get_by_role("button", name="Delete", exact=True), dialog.get_by_role("button", name="Delete them")
+    expect(delete).to_be_disabled()
+    before = int(re.search(r"\d+", dialog.get_by_role("button", name="Log (").inner_text())[0])
+    expect(rows).to_have_count(min(before, 100))
+    dialog.get_by_label("Order").select_option("big")
+    rows.first.locator("input").check()
+    rows.nth(1).locator("input").focus()
+    page.keyboard.press("Space")
+    expect(dialog.locator(".manage-bar")).to_contain_text("2 entries selected")
+    shot("manage-log")
+    delete.click()
+    expect(dialog.get_by_role("button", name="Cancel")).to_be_focused()
+    expect(dialog.locator(".sure")).to_contain_text("2 entries will be deleted")
+    sure.click()
+    expect(status).to_contain_text("2 entries deleted")
+    expect(dialog.get_by_role("button", name=f"Log ({before - 2})")).to_be_visible()
+
+    dialog.get_by_role("button", name=re.compile(r"^Versions \(")).click()
+    mother = rows.filter(has=page.locator("strong", has_text=f"Mother {width}"))
+    mother.locator("input").check()
+    delete.click()
+    expect(dialog.locator(".sure")).to_contain_text(f"“Daughter {width}” will still work")
+    shot("manage-versions")
+    sure.click()
+    expect(status).to_contain_text("1 version deleted")
+    expect(rows.filter(has_text=f"Daughter {width}")).to_contain_text(f"from Mother {width} (deleted)")
+    page.keyboard.press("Escape")
+    expect(page.locator(".versions button").filter(has_text=f"Daughter {width}")).to_contain_text(f"1 change on Mother {width} (deleted)")
+    expect(page.locator(".current")).to_contain_text("Daughter")
+    page.get_by_role("tab", name="Proposal").click()
+    expect(page.locator(".trace")).to_contain_text(f"Mother {width} (deleted): 1 change")
+
+    # The open one: the original takes its place.
+    page.get_by_role("button", name="Settings").click()
+    dialog.get_by_role("button", name="Manage what is stored").click()
+    dialog.get_by_role("button", name=re.compile(r"^Versions \(")).click()
+    rows.filter(has_text=f"Daughter {width}").locator("input").check()
+    delete.click()
+    sure.click()
+    expect(status).to_contain_text("1 version deleted")
+    dialog.get_by_role("button", name="Storage").click()
+    expect(dialog.get_by_role("button", name="Manage what is stored")).to_be_focused()
+    page.keyboard.press("Escape")
+    expect(page.locator(".current")).to_contain_text("Original")
 
 
 def whole_matrices(page, expect):
