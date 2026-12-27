@@ -41,7 +41,7 @@ Vite forwards `/api` to the backend.
 .venv\Scripts\python backend\scripts\llm_trial.py --max-usd 20
 ```
 
-It reads the key from `.secrets`, writes to `data/trial/` and can be run again without repeating what is done.
+It reads the key from `.secrets`, writes to `data/trial/` and can be run again without repeating what is done. With `--protocol name` it uses the [protocol](/weightspace-lab/docs/protocols/) in `data/protocols/name`, to compare it with the default one.
 
 ## Versions and releases
 

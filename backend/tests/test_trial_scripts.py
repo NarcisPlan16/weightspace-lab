@@ -12,6 +12,7 @@ from test_rounds import FakeLLM
 
 from weightspace import rounds
 from weightspace.adapters import load_model
+from weightspace.library import Library
 from weightspace.llm import DEFAULTS, LLM
 from weightspace.store import drain
 
@@ -172,3 +173,75 @@ def test_another_model_or_effort_is_another_trial(made, fake, tmp_path):
     rows = go("claude-sonnet-5-6")
     assert len(fake.sent) == 6 and len(rows) == 6
     assert "| claude-haiku-5-5 low |" in llm_trial.table(rows) and "| claude-sonnet-5-6 |" in llm_trial.table(rows)
+
+
+# ---- protocols
+
+HEAD = "---\nname: Mine\n{}\n---\n# System\nEdit it. {{{{reply_format}}}}\n\n# User\nMY OWN WORDS\n{{{{weights}}}}\n"
+
+
+def write_protocol(root, name, options="reply: statements", code=None):
+    folder = root / name
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "protocol.md").write_text(HEAD.format(options), "utf-8")
+    if code:
+        (folder / "protocol.py").write_text(code, "utf-8")
+    return Library(root)
+
+
+def trial(made, fake, results, **options):
+    return llm_trial.run(made, results, client(fake), model="claude-sonnet-5-6", attempts=1, max_usd=50, only=["broken-1"], **options)
+
+
+def test_a_protocol_decides_what_is_sent_and_is_written_down(made, fake, tmp_path):
+    library = write_protocol(tmp_path / "protocols", "mine")
+    rows = trial(made, fake, tmp_path / "r", library=library, protocol="mine")
+    assert [r["arm"] for r in rows] == ["full", "tools"] and all(r["error"] is None for r in rows)
+    assert all("MY OWN WORDS" in str(b["messages"]) for b in fake.sent)
+    assert all(r["protocol"].startswith("mine ") for r in rows) and "| mine " in llm_trial.table(rows)
+    kept = [json.loads(p.read_text("utf-8")) for p in (tmp_path / "r" / "proposals").glob("*.json")]
+    assert len(kept) == 2 and all("MY OWN WORDS" in k["protocol"]["files"]["protocol.md"] for k in kept)
+
+
+def test_another_protocol_or_an_edited_one_is_another_trial(made, fake, tmp_path):
+    library = write_protocol(tmp_path / "protocols", "mine")
+    go = lambda protocol: len(trial(made, fake, tmp_path / "r", library=library, protocol=protocol))
+    assert [go("default"), go("mine"), go("mine")] == [2, 4, 4]
+    write_protocol(tmp_path / "protocols", "mine", "reply: statements\ndescription: edited")
+    assert go("mine") == 6
+
+
+def test_results_from_before_the_protocols_are_of_the_default_one(made, fake, tmp_path):
+    rows = trial(made, fake, tmp_path)
+    old = [{k: v for k, v in r.items() if k != "protocol"} for r in rows]
+    (tmp_path / "results.jsonl").write_text("".join(json.dumps(r) + "\n" for r in old), "utf-8")
+    sent = len(fake.sent)
+    again = trial(made, fake, tmp_path)
+    assert len(fake.sent) == sent and "| default |" in llm_trial.table(again)
+
+
+@pytest.mark.parametrize("tools, arms", [("no", ["full"]), ("always", ["tools"])])
+def test_only_the_arms_that_the_protocol_allows_are_run(made, fake, tmp_path, tools, arms):
+    library = write_protocol(tmp_path / "protocols", "mine", f"tools: {tools}")
+    assert {r["arm"] for r in llm_trial.estimate(made, client(fake), "claude-sonnet-5-6", library, "mine")} == set(arms)
+    assert [r["arm"] for r in trial(made, fake, tmp_path / "r", library=library, protocol="mine")] == arms
+
+
+def test_a_protocol_of_whole_matrices_is_measured(made, fake, tmp_path):
+    library = write_protocol(tmp_path / "protocols", "mine", "reply: matrices\ntools: no")
+    bias = load_model(made / "models" / "broken-1.pt").state["capa4.bias"]
+    fake.replies = [lambda n: {"summary": "s", "matrices": [{"param": "capa4.bias", "values": (bias + 0.5).tolist(), "reason": "r"}]}]
+    row, = trial(made, fake, tmp_path / "r", library=library, protocol="mine")
+    assert row["error"] is None and row["zone"]["changed"] == 1
+
+
+def test_a_fault_of_the_protocol_is_not_taken_for_lack_of_money(made, fake, tmp_path):
+    library = write_protocol(tmp_path / "protocols", "mine", code="def request(ctx):\n    raise ValueError('over the limit')\n")
+    with pytest.raises(SystemExit, match="over the limit"):
+        trial(made, fake, tmp_path / "r", library=library, protocol="mine")
+    assert not fake.sent
+
+
+def test_a_protocol_that_does_not_exist_is_said(made, fake, tmp_path):
+    with pytest.raises(SystemExit, match="no protocol"):
+        trial(made, fake, tmp_path, library=Library(tmp_path / "protocols"), protocol="nope")

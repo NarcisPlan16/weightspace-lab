@@ -41,7 +41,7 @@ Vite redirigeix `/api` al backend.
 .venv\Scripts\python backend\scripts\llm_trial.py --max-usd 20
 ```
 
-Llegeix la clau de `.secrets`, escriu a `data/trial/` i es pot tornar a executar sense repetir el que ja està fet.
+Llegeix la clau de `.secrets`, escriu a `data/trial/` i es pot tornar a executar sense repetir el que ja està fet. Amb `--protocol nom` fa servir el [protocol](/weightspace-lab/ca/docs/protocols/) de `data/protocols/nom`, per comparar-lo amb el per defecte.
 
 ## Versions i releases
 
