@@ -118,14 +118,15 @@ function Explorer({ active, model, names, hello, picker, onModel, onCreated, onV
   const [layerId, setLayerId] = useState(layers[0].id)
   const [row, setRow] = useState<number | null>(null)
   const [at, setAt] = useState<At>(TOP)
-  const [choice, setChoice] = useState('auto')
+  const [chosen, setChoice] = useState('auto')
+  const choice = model.versions.some(v => v.id === chosen) ? chosen : 'auto'
   const [drafts, setDrafts] = useState<Record<string, Draft>>(() => readDrafts(localStorage.getItem(store)))
   const [auto, setAuto] = useState<Run | null>(null)
   const [job, setJob] = useState<{ base: string; id: string; progress: number } | null>(null)
   const [name, setName] = useState('')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
-  const [notice, setNotice] = useState<{ text: string; undo?: () => void; was?: Draft } | null>(hello ? { text: hello } : null)
+  const [notice, setNotice] = useState<{ text: string; undo?: () => void; holds?: string[] } | null>(hello ? { text: hello } : null)
   const [mode, setMode] = useState<Mode>('weights')
   const arch = useArch(model)
   // Messages already on screen were written in the previous language.
@@ -140,14 +141,12 @@ function Explorer({ active, model, names, hello, picker, onModel, onCreated, onV
   const held = useMemo(() => JSON.stringify([...new Set([
     ...Object.entries(drafts).flatMap(([base, d]) => items(d).length ? inUse(model.name, base, d) : []),
     ...Object.entries(arch.drafts).flatMap(([base, d]) => d.proposal ? inUse(model.name, base, { ops: [], chain: d.chain }) : [])])].sort()), [drafts, arch.drafts, model.name])
-  const undoable = JSON.stringify(notice?.was ? inUse(model.name, sel, notice.was) : [])
+  const undoable = JSON.stringify(notice?.holds ?? [])
   useEffect(() => hold(model.name, JSON.parse(held), true), [held, model.name])
   useEffect(() => { if (undoable !== '[]') hold(model.name, [...JSON.parse(held), ...JSON.parse(undoable)], false); else hold(model.name, JSON.parse(held), false) }, [undoable, held, model.name])
 
-  useEffect(() => setDrafts(ds => {
-    const there = Object.entries(ds).filter(([base]) => model.versions.some(v => v.id === base))
-    return there.length === Object.keys(ds).length ? ds : Object.fromEntries(there)
-  }), [model.versions])
+  // A reply may arrive for a version deleted in another tab: nobody could reach it, and it would hold its entries for ever.
+  useEffect(() => { setDrafts(ds => still(model, ds)); arch.setDrafts(ds => still(model, ds)) }, [model, drafts, arch.drafts])
 
   const version = model.versions.find(v => v.id === sel)!
   const sketch = arch.drafts[sel] ?? arch.empty
@@ -287,7 +286,7 @@ function Explorer({ active, model, names, hello, picker, onModel, onCreated, onV
   const discardArch = () => {
     const base = sel, old = sketch
     arch.update(base, d => ({ ...d, proposal: null, trained: undefined, reference: undefined, chain: [] })); setError('')
-    setNotice({ text: t('Proposal discarded. The rounds are kept.', 'Proposta descartada. Les rondes es conserven.'), undo: () => { arch.update(base, () => old); setNotice(null) } })
+    setNotice({ text: t('Proposal discarded. The rounds are kept.', 'Proposta descartada. Les rondes es conserven.'), holds: inUse(model.name, base, { ops: [], chain: old.chain }), undo: () => { arch.update(base, () => old); setNotice(null) } })
   }
   /** If its matrices were deleted, the present draft stays as it was. */
   const restore = async (r: Round) => {
@@ -300,14 +299,14 @@ function Explorer({ active, model, names, hello, picker, onModel, onCreated, onV
   const discard = () => {
     const base = sel, old = draft
     update(base, () => EMPTY); setError('')
-    setNotice({ text: t('Patch discarded.', 'Millora descartada.'), was: old, undo: () => { update(base, () => old); setNotice(null) } })
+    setNotice({ text: t('Patch discarded.', 'Millora descartada.'), holds: inUse(model.name, base, old), undo: () => { update(base, () => old); setNotice(null) } })
   }
   const canSave = !!ev && !stale && on > 0 && !saving
   const canEvaluate = listed > 0 && on > 0 && !job && !canSave
   const addByHand = (ops: DraftOp[]) => {
     const base = sel, old = draft
     update(base, d => ops.reduce(addOp, d)); setError('')
-    setNotice({ text: t('Added to the patch.', 'Afegit a la millora.'), was: old, undo: () => { update(base, () => old); setNotice(null) } })
+    setNotice({ text: t('Added to the patch.', 'Afegit a la millora.'), holds: inUse(model.name, base, old), undo: () => { update(base, () => old); setNotice(null) } })
   }
   /** Ctrl or ⌘ with Enter evaluates and with S saves. Enter does nothing inside a field, so typing is not overridden. */
   const keys = useRef<(e: globalThis.KeyboardEvent) => void>(() => {})
@@ -434,6 +433,11 @@ function Explorer({ active, model, names, hello, picker, onModel, onCreated, onV
   )
 }
 
+/** Without those of versions that are no longer there. */
+function still<T>(model: Model, drafts: Record<string, T>) {
+  const there = Object.entries(drafts).filter(([base]) => model.versions.some(v => v.id === base))
+  return there.length === Object.keys(drafts).length ? drafts : Object.fromEntries(there)
+}
 /** What a draft needs that somebody could delete. */
 const inUse = (model: string, base: string, d: Pick<Draft, 'ops' | 'chain'>) => [...refsOf(d), `base:${model}/${base}`, ...d.chain.map(id => `log:${id}`)]
 

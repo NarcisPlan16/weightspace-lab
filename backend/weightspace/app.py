@@ -8,6 +8,7 @@ import threading
 import time
 import uuid
 from collections import OrderedDict
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
@@ -265,7 +266,34 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
     def running(name: str) -> bool:
         return name in runs and runs[name].status == "running"
 
-    log = Log(proposals, lambda x: RUNNING if running(x["model"]) else DRAFT if f"log:{x['id']}" in drafts.protected() else None, recording)
+    log = Log(proposals, lambda x: RUNNING if running(x["model"]) else DRAFT if drafts.is_blind() or f"log:{x['id']}" in drafts.protected() else None, recording)
+    flying: dict[tuple[str, str], int] = {}
+
+    def lock_of(name: str, vid: str) -> str | None:
+        """Why a version cannot be deleted now."""
+        if flying.get((name, vid)) or running(name) and runs[name].spec["base"] == vid:
+            return RUNNING
+        return DRAFT if drafts.is_blind() or f"base:{name}/{vid}" in drafts.protected() else None
+
+    def start_on(name: str, base: str, work: Callable[[Job], Any], new: bool = True) -> Job:
+        """A job on a version, which cannot be deleted until it ends. If it brings something `new`, nor until the page
+        has had time to say that it uses it."""
+        key = (name, base)
+        with starting:
+            space(name).version(base)
+            flying[key] = flying.get(key, 0) + 1
+
+        def guarded(job: Job) -> Any:
+            try:
+                return work(job)
+            finally:
+                if new:
+                    drafts.lease([f"base:{name}/{base}"])
+                with starting:
+                    flying[key] -= 1
+
+        return jobs.start(guarded)
+
 
     @app.exception_handler(Problem)
     async def problem(_: Request, e: Problem):
@@ -339,14 +367,16 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
                     found.append((path, json.loads(path.read_text("utf-8"))))
                 except (OSError, ValueError):
                     continue
+            found = [(p, v) for p, v in found if isinstance(v, dict) and v.get("id") == p.stem and {"name", "parent", "created", "changes"} <= set(v)]
             names = {v["id"]: v["name"] for _, v in found}
             for path, v in found:
-                size = path.stat().st_size + weight(folder / "matrices" / f"{ref}.pt" for ref in matrices.refs_of(v.get("ops", [])))
-                out.append({"id": f"{name}/{v['id']}", "model": name, "version": v["id"], "name": v["name"], "created": v["created"], "bytes": size,
-                            "parent": None if v["parent"] == ORIGINAL else named(v, names),
-                            "locked": RUNNING if running(name) and runs[name].spec["base"] == v["id"]
-                            else DRAFT if f"base:{name}/{v['id']}" in drafts.protected() else None,
-                            "seals": [seal(p) for p in v.get("provenance", [])]})
+                try:
+                    size = path.stat().st_size + weight(folder / "matrices" / f"{ref}.pt" for ref in matrices.refs_of(v.get("ops", [])))
+                    out.append({"id": f"{name}/{v['id']}", "model": name, "version": v["id"], "name": v["name"], "created": v["created"], "bytes": size,
+                                "parent": None if v["parent"] == ORIGINAL else named(v, names), "locked": lock_of(name, v["id"]),
+                                "seals": [seal(p) for p in v.get("provenance") or []]})
+                except (OSError, TypeError, AttributeError, KeyError):
+                    continue  # Not one of ours.
         return out
 
     def named(v: dict[str, Any], names: dict[str, str]) -> dict[str, Any]:
@@ -380,15 +410,20 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
         for v in saved_versions():
             if v["id"] in wanted and not v["locked"]:
                 by.setdefault(v["model"], set()).add(v["version"])
-        out = {"count": 0, "bytes": 0, "kept_bytes": 0, "children": []}
+        out, failed = {"count": 0, "bytes": 0, "kept_bytes": 0, "children": []}, []
         for name, ids in by.items():
-            w = space(name)
-            with starting:  # So that no iteration starts from one meanwhile.
-                if running(name) and runs[name].spec["base"] in ids:
-                    continue
-                one = w.deletion(ids) if body.dry else w.delete(ids)
+            try:
+                w = space(name)
+                with starting:  # So that nothing starts from one meanwhile.
+                    ids = {k for k in ids if not lock_of(name, k)}
+                    one = w.deletion(ids) if body.dry else w.delete(ids)
+            except Problem as e:  # The other models go on.
+                failed.append(f"{name}: {e.message}")
+                continue
             out = {k: out[k] + one[k] for k in out}
-        return {**out, "models": sorted(by)}
+        if failed and not out["count"]:
+            raise Problem(" ".join(failed), " ".join(failed), 409)
+        return {**out, "failed": failed}
 
     @app.put("/api/drafts/held")
     def hold_drafts(body: HeldIn):
@@ -517,7 +552,7 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
                     **({"parts": figures({p: drain(w.adapter.evaluate(state, "val", part=p)) for p in ("explore", "confirm")})}
                        if halves else {})}
 
-        return jobs.start(work).view()
+        return start_on(name, body.base, work, new=False).view()
 
     @app.post("/api/models/{name}/versions")
     def save(name: str, body: SaveIn):
@@ -784,7 +819,10 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
         rid = uuid.uuid4().hex
         proposals.mkdir(parents=True, exist_ok=True)
         write(proposals / f"{rid}.json", {**r, "reply": clean(reply, MAX_REPLY)})
-        log.prune(settings.now.log_limit)
+        try:
+            log.prune(settings.now.log_limit)
+        except (OSError, LookupError):
+            pass  # The reply is already paid for: what was not deleted now will be later.
         return {**r, "id": rid}
 
     def write(path: Path, r: dict[str, Any]) -> None:
@@ -818,7 +856,7 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
     def send(pid: str):
         pre = take(pid, auto=False)
         if "accept" in pre:
-            return jobs.start(lambda job: propose_architecture(job, pre)).view()
+            return start_on(pre["name"], pre["base"], lambda job: propose_architecture(job, pre)).view()
         state = space(pre["name"]).state(pre["base"])
 
         def work(job: Job):
@@ -848,7 +886,7 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
                 raise
             return {**record(pre, pre["text"], reply.text, summary, steps=steps), "changes": changes, "ops": ops}
 
-        return jobs.start(work).view()
+        return start_on(pre["name"], pre["base"], work).view()
 
     def converse_by_hand(job: Job, pre: dict[str, Any], steps: list[dict[str, Any]]):
         """The round of a request sent by hand."""
@@ -893,6 +931,7 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
         name = run.spec["name"]
         with starting:
             idle(name)
+            space(name).version(run.spec["base"])  # It may have been deleted since the request was prepared.
             runs[name] = run
             run.launch()
         return run.view()

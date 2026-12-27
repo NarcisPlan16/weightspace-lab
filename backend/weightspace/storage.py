@@ -38,21 +38,23 @@ class Log:
             try:
                 info = path.stat()
                 mark = (info.st_mtime_ns, info.st_size)
-                if self.known.get(path.stem, (None,))[0] != mark:
+                old, found = self.known.get(path.stem, (None, {}))
+                if old != mark:
                     p = json.loads(path.read_text("utf-8"))
-                    self.known[path.stem] = mark, {
+                    found = {
                         "id": path.stem, "model": p.get("model_name", ""), "provider": p.get("provider", ""), "llm": p.get("model", ""),
                         "mode": p.get("mode", "weights"), "goal": str(p.get("goal", ""))[:300], "created": p.get("created"),
                         "error": bool(p.get("error")), "seal": seal(p)}
+                    self.known[path.stem] = mark, found
             except (OSError, ValueError, AttributeError):
                 # A damaged one can also be deleted.
-                self.known[path.stem] = (0, 0), {"id": path.stem, "model": "", "provider": "", "llm": "", "mode": "weights", "goal": "",
-                                                 "created": None, "error": True, "seal": ""}
+                found = {"id": path.stem, "model": "", "provider": "", "llm": "", "mode": "weights", "goal": "",
+                         "created": None, "error": True, "seal": ""}
                 try:
                     info = path.stat()
                 except OSError:
                     continue
-            item = {**self.known[path.stem][1], "bytes": info.st_size, "time": info.st_mtime}
+            item = {**found, "bytes": info.st_size, "time": info.st_mtime}
             out.append({**item, "locked": NEW if 0 <= time.time() - info.st_mtime < LEASE else self.lock_of(item)})
         return sorted(out, key=lambda x: (x["time"], x["id"]))
 

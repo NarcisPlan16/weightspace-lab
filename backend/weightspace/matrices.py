@@ -95,6 +95,17 @@ def replace(tmp: Path, path: Path) -> None:
             time.sleep(wait)
 
 
+def remove(path: Path) -> None:
+    """Like `replace`: on Windows, a file that somebody is reading can be deleted a moment later."""
+    for wait in (0.05, 0.2, 0.5, None):
+        try:
+            return path.unlink(missing_ok=True)
+        except PermissionError:
+            if wait is None:
+                raise
+            time.sleep(wait)
+
+
 def _remove(path: Path) -> bool:
     try:
         path.unlink(missing_ok=True)
@@ -117,11 +128,14 @@ class Drafts:
         self.notes_of: dict[str, dict[str, Any]] = {}
         self.lock = threading.RLock()
         self.held: dict[str, dict[str, Any]] = {}
+        # With damaged notes nobody knows what the pages use. They get a day to say so.
+        self.blind = 0.0
         try:
             self.held = {str(k): {"refs": [str(r) for r in v["refs"]], "until": float(v["until"]), "turn": int(v["turn"])}
                          for k, v in json.loads(self.notes.read_text("utf-8")).items()}
         except (OSError, ValueError, TypeError, KeyError, AttributeError):
-            # Nobody knows whose they are: the pages get a day to say so.
+            if self.notes.exists():
+                self.blind = time.monotonic() + OPEN
             self.lease([p.stem for p in self.folder.glob("*.pt")] if self.folder.is_dir() else [], OPEN)
         register(self.folder)
         with _lock:
@@ -180,15 +194,22 @@ class Drafts:
             self.kept.pop(ref, None)
             self._delete(self.folder / f"{ref}.pt")
 
+    def is_blind(self) -> bool:
+        return self.blind > time.monotonic()
+
     def take(self, ref: str, folder: Path) -> None:
-        """One that no version of that folder needs any more. If a draft uses it, it waits here again; if not, it goes."""
+        """One that no version of that folder needs any more. If a draft uses it, it waits here again; if not, it goes.
+        One that cannot be deleted now is found again the next time."""
         with self.lock:
             if ref in self.protected() and (t := read(folder, ref)) is not None:
                 self.put(t)
             elif not (self.folder / f"{ref}.pt").exists():
                 with _lock:
                     _recent.pop(ref, None)
-            _remove(folder / f"{ref}.pt")
+            try:
+                remove(folder / f"{ref}.pt")
+            except OSError:
+                pass
 
     def hold(self, holder: str, refs: Iterable[str], seconds: float = HELD, turn: int = 0) -> None:
         """What `holder` has now, in place of what it had."""

@@ -15,7 +15,7 @@ interface Item {
   /** Of the matrices. */
   param?: string; shape?: number[] | null; memory?: boolean; last_run?: boolean
 }
-interface Plan { count: number; bytes: number; kept_bytes?: number; children?: string[]; models?: string[] }
+interface Plan { count: number; bytes: number; kept_bytes?: number; children?: string[]; failed?: string[] }
 
 const KINDS: Kind[] = ['log', 'versions', 'matrices']
 const SHOWN = 100
@@ -23,7 +23,7 @@ const title = (k: Kind) => k === 'log' ? t('Log', 'Registre') : k === 'versions'
 const count = (k: Kind, n: number) => k === 'log' ? t(`${grouped(n)} ${n === 1 ? 'entry' : 'entries'}`, `${grouped(n)} ${n === 1 ? 'entrada' : 'entrades'}`)
   : k === 'versions' ? t(`${grouped(n)} ${n === 1 ? 'version' : 'versions'}`, `${grouped(n)} ${n === 1 ? 'versió' : 'versions'}`)
   : t(`${grouped(n)} ${n === 1 ? 'matrix' : 'matrices'}`, `${grouped(n)} ${n === 1 ? 'matriu' : 'matrius'}`)
-const why = (l: Locked) => l === 'draft' ? t('In a draft', 'En un esborrany') : l === 'running' ? t('Iteration in progress', 'Iteració en marxa') : t('Just arrived', 'Acabada d\'arribar')
+const why = (l: Locked) => l === 'draft' ? t('In a draft', 'En un esborrany') : l === 'running' ? t('Request or iteration in progress', 'Petició o iteració en marxa') : t('Just arrived', 'Acabada d\'arribar')
 const when = (x: Item) => x.created ? Date.parse(x.created) : (x.time ?? 0) * 1000
 const date = (x: Item) => when(x) ? new Date(when(x)).toLocaleString(lang, { dateStyle: 'medium', timeStyle: 'short' }) : t('No date', 'Sense data')
 
@@ -68,6 +68,7 @@ export default function Manage({ onBack, onVersions }: { onBack: () => void; onV
     try {
       const done = await call<Plan>(`/storage/${kind}/delete`, { ids })
       setSaid(t(`${count(kind, done.count)} deleted: ${size(done.bytes)} freed.`, `${count(kind, done.count)} ${done.count === 1 ? 'esborrada' : 'esborrades'}: ${size(done.bytes)} alliberats.`))
+      if (done.failed?.length) setError(done.failed.join(' '))
       setTimeout(() => status.current?.focus())
     } finally {
       // Also after an error, as some may have gone.
@@ -111,7 +112,7 @@ export default function Manage({ onBack, onVersions }: { onBack: () => void; onV
         {listed.length > most && <button type="button" className="link more" onClick={() => setMost(most + SHOWN)}>{t(`Show more (${grouped(listed.length - most)} left)`, `Mostra'n més (en queden ${grouped(listed.length - most)})`)}</button>}
       </>}
       {plan && <div className="sure" role="group" aria-label={t('Confirm', 'Confirma')}>
-        <p>{t(`${count(kind, plan.count)} will be deleted and ${size(plan.bytes)} freed.`, `S'${plan.count === 1 ? 'esborrarà' : 'esborraran'} ${count(kind, plan.count)} i s'alliberaran ${size(plan.bytes)}.`)} {lost(plan)} {t('This cannot be undone.', 'No es pot desfer.')}</p>
+        <p>{t(`${count(kind, plan.count)} will be deleted and ${size(plan.bytes)} freed.`, `S'${plan.count === 1 ? 'esborrarà' : 'esborraran'} ${count(kind, plan.count)} i s'alliberaran ${size(plan.bytes)}.`)} {lost(plan)} {plan.failed?.join(' ')} {t('This cannot be undone.', 'No es pot desfer.')}</p>
         <div className="actions"><button type="button" className="btn" disabled={busy || !plan.count} onClick={() => void remove()}><Trash2 size={16} aria-hidden />{t('Delete them', 'Esborra-les')}</button>
           <button ref={cancel} type="button" className="btn" disabled={busy} onClick={() => { setPlan(null); setTimeout(() => erase.current?.focus()) }}>{t('Cancel', 'Cancel·la')}</button></div>
       </div>}

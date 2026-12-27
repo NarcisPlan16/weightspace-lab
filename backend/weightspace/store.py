@@ -109,7 +109,7 @@ class Workspace:
         self.matrices = self.dir / "matrices"
         matrices.register(self.matrices)
         self.drafts = drafts or matrices.Drafts(root.parent / "drafts")
-        self.lock = threading.Lock()
+        self.lock, self.top = threading.Lock(), 0
         self.versions: dict[str, dict[str, Any]] = {ORIGINAL: {
             "id": ORIGINAL, "name": "Original", "parent": None, "changes": [], "created": None,
             "evaluation": self._both(self.adapter.state)}}
@@ -159,50 +159,77 @@ class Workspace:
     def _last(self) -> int:
         """The highest number ever used: the one of a deleted version is not given to another."""
         try:
-            last = int(json.loads((self.dir / "last.json").read_text("utf-8"))["last"])
-        except (OSError, ValueError, TypeError, KeyError):
-            last = 0
-        return max([last, *(int(s["id"][1:]) for v in list(self.versions.values()) if v["parent"] for s in (v, *v.get("trace", [])))])
+            self.top = max(self.top, int(json.loads((self.dir / "last.json").read_text("utf-8"))["last"]))
+        except (FileNotFoundError, ValueError, TypeError, KeyError):
+            pass
+        except OSError:
+            raise Problem("The file last.json of the versions could not be read. Try again.",
+                          "No s'ha pogut llegir el fitxer last.json de les versions. Torna-ho a provar.", 409) from None
+        self.top = max([self.top, *(int(s["id"][1:]) for v in list(self.versions.values()) if v["parent"] for s in (v, *v.get("trace", [])))])
+        return self.top
 
     def _files(self) -> dict[str, int]:
         return {p.stem: p.stat().st_size for p in self.matrices.glob("*.pt")} if self.matrices.is_dir() else {}
 
+    def _chain(self, vid: str) -> tuple[list[dict[str, Any]], bool]:
+        """The trace as far as it can be followed, and whether it is whole: somebody may have taken away an earlier file."""
+        out, v = [], self.versions[vid]
+        while v["parent"] is not None:
+            out.insert(0, {k: v[k] for k in STEP if k in v})
+            if "trace" in v:
+                return [*v["trace"], *out], True
+            if v["parent"] not in self.versions:
+                return out, False
+            v = self.versions[v["parent"]]
+        return out, True
+
     def _needed(self, ids: set[str]) -> set[str]:
         """The matrices of these versions, with those of the steps they come from."""
-        return {r for k in ids for s in self._steps(k) for r in matrices.refs_of(s.get("ops", []))}
+        return {r for k in ids for s in self._chain(k)[0] for r in matrices.refs_of(s.get("ops", []))}
 
-    def _steps(self, vid: str) -> list[dict[str, Any]]:
-        """The trace, or what there is of it if somebody took away the file of an earlier version."""
-        try:
-            return self.trace(vid)
-        except Problem:
-            return [self.versions[vid]]
+    def _heirs(self, ids: set[str]) -> dict[str, dict[str, Any]]:
+        """The versions that come from these and stay, as they will be: with their trace, if they did not have it."""
+        out = {}
+        for k, v in self.versions.items():
+            steps, complete = self._chain(k)
+            if k in ids or k == ORIGINAL or not any(s["id"] in ids for s in steps[:-1]):
+                continue
+            if not complete:
+                raise Problem(f"“{v['name']}” comes from a version whose file is missing. Restore it before deleting the others.",
+                              f"«{v['name']}» ve d'una versió que no té el fitxer. Recupera'l abans d'esborrar les altres.", 409)
+            # Nothing else in the file changes.
+            out[k] = v if "trace" in v else {**v, "trace": steps[:-1], "format": FORMAT}
+        return out
+
+    def _size(self) -> int:
+        return sum(p.stat().st_size for p in self.dir.glob("v*.json")) + sum(self._files().values())
 
     def deletion(self, ids: set[str]) -> dict[str, Any]:
         """What deleting these versions would free, and what would stay because of others."""
         ids = {k for k in ids if k in self.versions and k != ORIGINAL}
-        left = set(self.versions) - ids
-        files, kept = self._files(), self._needed(left)
+        heirs, held = self._heirs(ids), self.drafts.protected()
+        files, kept = self._files(), self._needed(set(self.versions) - ids)
         own = self._needed(ids)
         size = sum((self.dir / f"{k}.json").stat().st_size for k in ids)
-        return {"count": len(ids), "bytes": size + sum(n for r, n in files.items() if r in own - kept),
-                "kept_bytes": sum(n for r, n in files.items() if r in own & kept),
-                "children": [self.versions[k]["name"] for k in self.versions if k in left and any(s["id"] in ids for s in self._steps(k))]}
+        # The trace that some get now also takes space.
+        size -= sum(len(json.dumps(v, ensure_ascii=False).encode()) - (self.dir / f"{k}.json").stat().st_size
+                    for k, v in heirs.items() if v is not self.versions[k])
+        return {"count": len(ids), "bytes": max(0, size + sum(n for r, n in files.items() if r in own - kept - held)),
+                "kept_bytes": sum(n for r, n in files.items() if r in own & (kept | held)), "children": [v["name"] for v in heirs.values()]}
 
     def delete(self, ids: set[str]) -> dict[str, Any]:
         """Deletes versions. Those that come from them stay whole: they get their trace first, if they did not have it."""
         with self.lock:
             ids = {k for k in ids if k in self.versions and k != ORIGINAL}
-            plan, own = self.deletion(ids), self._needed(ids)
+            plan, before = self.deletion(ids), self._size()
+            held = self.drafts.protected()
+            back = sum(n for r, n in self._files().items() if r in (self._needed(ids) - self._needed(set(self.versions) - ids)) & held)
             try:
-                for k in [k for k in self.versions if k not in ids and k != ORIGINAL and "trace" not in self.versions[k]]:
-                    steps = self._steps(k)
-                    if not any(s["id"] in ids for s in steps):
+                for k, new in self._heirs(ids).items():
+                    if new is self.versions[k]:
                         continue
-                    # Nothing else in the file changes, and nothing is deleted if the weights are not exactly the same.
-                    new = {**self.versions[k], "trace": steps[:-1], "format": FORMAT}
-                    before, after = self.state(k), self._rebuild([*json.loads(json.dumps(new["trace"])), steps[-1]])
-                    if not all(torch.equal(before[p], after[p]) for p in before):
+                    was, will = self.state(k), self._rebuild([*json.loads(json.dumps(new["trace"])), self._chain(k)[0][-1]])
+                    if not all(torch.equal(was[p], will[p]) for p in was):
                         raise Problem(f"“{new['name']}” would change without the version it comes from. Nothing was deleted.",
                                       f"«{new['name']}» canviaria sense la versió d'on ve. No s'ha esborrat res.", 409)
                     self._write(new)
@@ -210,14 +237,21 @@ class Workspace:
                 last.write_text(json.dumps({"last": self._last()}), "utf-8")
                 matrices.replace(last, self.dir / "last.json")
                 for k in sorted(ids, key=lambda k: -int(k[1:])):
-                    (self.dir / f"{k}.json").unlink()
+                    matrices.remove(self.dir / f"{k}.json")
                     del self.versions[k]
             except OSError:
                 raise Problem("Some version could not be deleted: its file is in use or cannot be changed. Those that are still in the list are whole.",
-                              "Alguna versió no s'ha pogut esborrar: el fitxer està en ús o no es pot canviar. Les que continuen a la llista estan senceres.", 409) from None
-            for ref in own - self._needed(set(self.versions)):
+                              "Alguna versió no s'ha pogut esborrar: el fitxer està en ús o no es pot canviar. Les que continuen a la llista estan senceres.",
+                              409) from None
+            finally:
+                self._sweep()
+            return {**plan, "bytes": max(0, before - self._size() - back)}
+
+    def _sweep(self) -> None:
+        """Lets go of the matrices that no version needs, also those that an earlier attempt left behind."""
+        if all(self._chain(k)[1] for k in self.versions):
+            for ref in set(self._files()) - self._needed(set(self.versions)):
                 self.drafts.take(ref, self.matrices)
-        return plan
 
     def save(self, base: str, changes: list[dict[str, Any]], name: str, val: dict[str, Any],
              provenance: list[dict[str, Any]], ops: list[dict[str, Any]] = (),

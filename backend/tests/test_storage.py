@@ -57,7 +57,7 @@ def test_a_child_stays_the_same_without_its_parents(api, make_again, tmp_path, b
     want = {p: weights(api, "v3", p) for p in ("capa1.weight", "capa1.bias")}
     plan = delete(api, "versions", "mlp-2d/v1", "mlp-2d/v2", dry=True)
     assert plan["count"] == 2 and plan["children"] == ["Versió 3"] and plan["kept_bytes"] > 0 and files(tmp_path) == ["v1.json", "v2.json", "v3.json"]
-    assert delete(api, "versions", "mlp-2d/v1", "mlp-2d/v2")["models"] == ["mlp-2d"]
+    assert delete(api, "versions", "mlp-2d/v1", "mlp-2d/v2")["failed"] == []
     assert files(tmp_path) == ["v3.json"]
     for c in (api, make_again()):
         matrices._recent.clear()
@@ -209,3 +209,120 @@ def test_the_best_of_an_iteration_that_ended_can_go_by_hand(api, fake, tmp_path)
 def test_only_the_application_can_delete(api):
     assert api.post("/api/storage/log/delete", json={"ids": []}, headers={"Origin": "https://example.com"}).status_code == 403
     assert api.get("/api/storage/other").status_code == 422
+
+
+# Found in the review
+
+def test_what_a_failed_attempt_left_goes_the_next_time(api, tmp_path, monkeypatch):
+    refs = [api.app.state.drafts.put(torch.full((8, 2), float(i))) for i in (1, 2)]
+    for i, ref in enumerate(refs):
+        version(api, i, ops=[matrix("capa1.weight", torch.ones(8, 2), ref)])
+    real = matrices.Path.unlink
+    monkeypatch.setattr(matrices.time, "sleep", lambda s: None)
+
+    def used(names):
+        def unlink(self, **kw):
+            if self.name in names:
+                raise PermissionError
+            real(self, **kw)
+        monkeypatch.setattr(matrices.Path, "unlink", unlink)
+
+    here = lambda: {p.stem for p in (tmp_path / "versions/mlp-2d/matrices").glob("*.pt")}
+    used({"v1.json", f"{refs[1]}.pt"})
+    assert api.post("/api/storage/versions/delete", json={"ids": ["mlp-2d/v1", "mlp-2d/v2"]}).status_code == 409
+    assert files(tmp_path) == ["v1.json"] and here() == set(refs)
+    used({})
+    delete(api, "versions", "mlp-2d/v1")
+    assert not here()
+
+
+def test_nothing_starts_on_a_deleted_version(api, fake):
+    version(api, 0)
+    for r in (auto(api, base="v1"), ask(api, base="v1")):
+        assert r.status_code == 200
+        fake.pending = [*getattr(fake, "pending", []), r.json()["id"]]
+    delete(api, "versions", "mlp-2d/v1")
+    a, b = fake.pending
+    assert api.post(f"/api/previews/{a}/start").status_code == 404 and api.post(f"/api/previews/{b}/send").status_code == 404
+    assert not fake.sent
+
+
+def test_a_version_with_a_request_on_its_way_is_locked(api, fake):
+    import threading
+    version(api, 0)
+    go_on, seen = threading.Event(), threading.Event()
+
+    def slow(n):
+        seen.set()
+        go_on.wait(10)
+        return {"summary": "s", "edits": [{"statement": "capa3.bias[0] = 2", "reason": ""}]}
+
+    fake.replies = [slow]
+    r = api.post(f"/api/previews/{ask(api, base='v1').json()['id']}/send").json()
+    assert seen.wait(10) and stored(api, "versions")["mlp-2d/v1"]["locked"] == "running" and delete(api, "versions", "mlp-2d/v1")["count"] == 0
+    go_on.set()
+    while (j := api.get(f"/api/jobs/{r['id']}").json())["status"] == "running":
+        pass
+    assert j["status"] == "done" and stored(api, "versions")["mlp-2d/v1"]["locked"] == "draft"  # Until the page says so.
+
+
+def test_the_figure_counts_the_trace_that_the_children_get(api, make_again, tmp_path):
+    version(api, 0)
+    for i in range(1, 5):
+        version(api, i, "v1")
+    old(tmp_path, "v2", "v3", "v4", "v5")
+    api = make_again()
+    size = lambda: sum(p.stat().st_size for p in (tmp_path / "versions/mlp-2d").glob("v*.json"))
+    before, plan = size(), delete(api, "versions", "mlp-2d/v1", dry=True)
+    done = delete(api, "versions", "mlp-2d/v1")
+    assert plan["bytes"] == done["bytes"] == before - size()
+
+
+def test_a_missing_file_stops_the_deletion_of_what_depends_on_it(api, make_again, tmp_path):
+    for i in range(4):
+        version(api, i, f"v{i}" if i else "original")
+    want = weights(api, "v4", "capa1.bias")
+    old(tmp_path, "v2", "v3", "v4")
+    gone = tmp_path / "versions/mlp-2d/v2.json"
+    text = gone.read_text("utf-8")
+    gone.unlink()
+    c = make_again()
+    r = c.post("/api/storage/versions/delete", json={"ids": ["mlp-2d/v3"]})
+    assert r.status_code == 409 and "Versió 4" in r.json()["error"]
+    gone.write_text(text, "utf-8")
+    assert torch.equal(weights(make_again(), "v4", "capa1.bias"), want)
+
+
+def test_an_odd_file_does_not_hide_the_rest(api, tmp_path):
+    version(api, 0)
+    for name, text in (("v9", "[]"), ("v8", '{"id": "v8"}'), ("v7", '{"id": "v7", "name": 3, "parent": [], "created": 1, "changes": 2, "ops": 5}')):
+        (tmp_path / f"versions/mlp-2d/{name}.json").write_text(text)
+    assert "mlp-2d/v1" in stored(api, "versions") and stored(api, "log") == {}
+
+
+def test_with_damaged_notes_everything_is_locked_for_a_day(api, make_again, fake, tmp_path):
+    [i] = asked(api, fake, 1)
+    version(api, 0)
+    held(api, "p", [f"log:{i}"])
+    (tmp_path / "drafts/held.json").write_text("{broken")
+    c = make_again()
+    assert stored(c, "log")[i]["locked"] == "draft" and stored(c, "versions")["mlp-2d/v1"]["locked"] == "draft"
+
+
+def test_the_last_number_must_be_readable(api, make_again, monkeypatch):
+    version(api, 0)
+    version(api, 1)
+    delete(api, "versions", "mlp-2d/v2")
+    c = make_again()
+    j = evaluate(c, [], [change("capa1.bias", [3], 2.0)])
+    real = matrices.Path.read_text
+
+    def used(self, *a, **kw):
+        if self.name == "last.json":
+            raise PermissionError
+        return real(self, *a, **kw)
+
+    with monkeypatch.context() as m:
+        m.setattr(matrices.Path, "read_text", used)
+        assert c.post(f"{M}/versions", json={"evaluation": j["result"]["evaluation"]}).status_code == 409
+    assert save(c, j)["id"] == "v3"
