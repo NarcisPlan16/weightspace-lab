@@ -10,6 +10,7 @@ import { OriginPanel } from './Architecture'
 import Patch, { type Mode } from './Patch'
 import { Provenance } from './Provenance'
 import { everyNeuron, LayerList, placeOf, TOP, type At } from './Blocks'
+import SettingsButton from './Settings'
 import Structure from './Structure'
 import { useArch } from './useArch'
 import { addOp, addRound, addRun, chainOps, counted, differing, editByHand, EMPTY, fromDiff, items, key, makeRound, mergeProposal, opLabel, plural, readDrafts, recover, signature, writeDrafts, type Draft } from './model'
@@ -35,6 +36,16 @@ function LanguagePicker({ onPick }: { onPick: (l: Lang) => void }) {
   return <select className="language" aria-label="Language / Idioma" value={lang} onChange={e => onPick(e.target.value as Lang)}>
     {LANGUAGES.map(([code, name]) => <option key={code} value={code} lang={code}>{name}</option>)}
   </select>
+}
+
+/** Tells this browser from others with drafts of the same model. */
+let id = ''
+function browser() {
+  if (id) return id
+  try { id = localStorage.getItem('weightspace-browser') ?? '' } catch { /* no storage */ }
+  id ||= Array.from(crypto.getRandomValues(new Uint8Array(8)), b => b.toString(16).padStart(2, '0')).join('')
+  try { localStorage.setItem('weightspace-browser', id) } catch { /* no storage */ }
+  return id
 }
 
 export default function App() {
@@ -131,6 +142,10 @@ function Explorer({ active, model, names, hello, picker, onModel, onCreated, onV
   useEffect(() => {
     try { localStorage.setItem(store, writeDrafts(drafts)) } catch { /* no storage */ }
   }, [drafts, store])
+
+  /** The matrices of the drafts are not deleted to free space. The backend has to know which ones they are. */
+  const held = useMemo(() => JSON.stringify([...new Set(Object.values(drafts).flatMap(d => d.ops.flatMap(o => o.op === 'matrix' && o.ref ? o.ref : [])))].sort()), [drafts])
+  useEffect(() => { void call('/drafts/held', { holder: `${browser()}-${model.sha256}`, refs: JSON.parse(held) }, 'PUT').catch(() => { /* they are asked for again if they are missing */ }) }, [held, model.sha256])
 
   const version = model.versions.find(v => v.id === sel)!
   const sketch = arch.drafts[sel] ?? arch.empty
@@ -286,7 +301,7 @@ function Explorer({ active, model, names, hello, picker, onModel, onCreated, onV
   /** Ctrl or ⌘ with Enter evaluates and with S saves. Enter does nothing inside a field, so typing is not overridden. */
   const keys = useRef<(e: globalThis.KeyboardEvent) => void>(() => {})
   keys.current = e => {
-    if (!active || design || !(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.repeat) return
+    if (!active || design || document.querySelector('dialog[open]') || !(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.repeat) return
     const field = (e.target as HTMLElement).closest('textarea, input:not([type=checkbox]), select')
     if (e.key === 'Enter' && canEvaluate && !field) { e.preventDefault(); void evaluate() }
     if (e.key.toLowerCase() === 's' && canSave) { e.preventDefault(); void save() }
@@ -316,6 +331,7 @@ function Explorer({ active, model, names, hello, picker, onModel, onCreated, onV
         <a className="btn" href={`/api/models/${model.name}/versions/${sel}/export?lang=${lang}`} download><Download size={16} aria-hidden /><span>{t('Export', 'Exporta')}<span className="export-name"> {version.name}</span></span></a>
         <AppVersion />
         {picker}
+        <SettingsButton />
       </header>
 
       <Sidebar>

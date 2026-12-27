@@ -69,3 +69,5 @@ Everything is saved in `data/` (not pushed to Git). The `WEIGHTSPACE_DATA` varia
 | `data/models` | `.pt` models. |
 | `data/versions` | Saved versions of each model, as JSON. |
 | `data/proposals` | What was sent to each LLM, what it replied and what was measured. |
+| `data/drafts` | Whole matrices that an LLM proposed and are not in any version. |
+| `data/settings.json` | What you chose in **Settings**. |

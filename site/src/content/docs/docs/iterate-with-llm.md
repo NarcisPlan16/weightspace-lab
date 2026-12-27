@@ -62,6 +62,19 @@ Tokens, maximum changes and the model's context are under **Reply options**.
 - A request is rejected if its estimate, on the high side, does not fit the model's context. Claude's API reports it; for other providers you enter it, 200,000 tokens by default. Large networks cost a lot: a model with 132,609 weights is a few hundred thousand tokens per request.
 - With a high effort, raise the wait per reply too.
 
+## Space on disk
+
+When an LLM proposes whole matrices, they wait in `data/drafts` until you save them in a version. **Settings**, the gear at the top, decides what happens to them:
+
+- **Keep them on disk**, the default: they are still there if the app stops.
+- **Only in memory**: they take no disk space, but are lost when the app stops. The text of each request and reply is still written to `data/proposals`.
+- **Limit**: 2 GB by default. Above it, those not used for longest are deleted. An empty field is no limit. It also applies in memory.
+- **Free up space**: deletes now everything that can be deleted, after asking you.
+
+Neither the limit nor the button deletes the matrices of saved versions, those in your current drafts, or the best and last ones of the latest iteration of each model. For this reason they can take more than the limit. The drafts of a browser that has not opened the model for 30 days are no longer protected.
+
+A round whose matrices were deleted stays in the list with its results, but it can no longer be restored: ask for the proposal again. The log in `data/proposals` has no limit. **Settings** says how much it takes.
+
 ## Cost
 
 It is an estimate from the tokens the API reports and the prices in the form. With Claude, the app trims the maximum reply so that a round does not exceed what is left. With other providers it can only check between rounds, so the last one may go over. An interrupted request may be billed without appearing in the cost shown. For a firm cap, also set a spending limit on your provider account.

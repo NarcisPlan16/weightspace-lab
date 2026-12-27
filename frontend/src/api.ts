@@ -150,3 +150,9 @@ export async function run<T>(path: string, body: unknown, onStart: (id: string) 
   if (job.status === 'failed') throw new Error(job.error ?? t('The job failed.', 'La feina ha fallat.'))
   return job.status === 'done' ? job.result : null
 }
+
+/** Where proposed matrices wait until they are saved, and what everything takes, in bytes. */
+export interface Settings {
+  matrices: 'disk' | 'memory'; limit_gb: number | null; path: string; saved: number; log: number
+  drafts: { count: number; bytes: number; memory: number; free_count: number; free_bytes: number }
+}

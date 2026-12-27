@@ -43,8 +43,10 @@ def make_data(data):
     path = data / "models" / "mlp-2d.pt"
     train_example(path)
     base = MLP2D.load(path)
-    for name in PROPOSED:  # The matrices a reply of the LLM would have left. The folder is the one of the versions.
-        matrices.save(data / "versions" / "mlp-2d" / "matrices", proposed(base.state[name]))
+    drafts = matrices.Drafts(data / "drafts")
+    for name in PROPOSED:  # The matrices a reply of the LLM would have left.
+        drafts.put(proposed(base.state[name]))
+    drafts.put(torch.ones(600, 500))  # One of a round that nobody has any more.
     for name, hidden in (("medium", [64, 32]), ("wide", [256, 256, 256])):
         layers = [{"units": n, "activation": "tanh"} for n in hidden]
         torch.save(base.with_network(layers, initial([2, *hidden, 1], 3), f"Test MLP {name}.", None), data / "models" / f"{name}.pt")
@@ -127,7 +129,7 @@ def checks(base):
             flow(page, expect, width)
             assert not errors, errors
             page.close()
-            for review in (focus_while_loading, ranges, contrast, unknown_flow, sidebar_reveals, edit_evaluate_save, blocks_by_hand, query_and_try, protocols, whole_matrices):
+            for review in (focus_while_loading, ranges, contrast, unknown_flow, sidebar_reveals, edit_evaluate_save, blocks_by_hand, query_and_try, protocols, whole_matrices, settings):
                 page = browser.new_page(viewport={"width": width, "height": height}, locale="en-US")
                 errors = []
                 page.on("pageerror", lambda e: errors.append(str(e)))
@@ -850,6 +852,68 @@ def protocols(page, expect):
     shot("protocol-error")
 
 
+def settings(page, expect):
+    """Where the matrices wait, with what limit, and freeing space without losing what is in a draft."""
+    width = page.viewport_size["width"]
+
+    def shot(name):
+        page.wait_for_timeout(350)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), f"{name}: the page scrolls sideways"
+        box = page.locator("dialog").bounding_box()
+        assert box["x"] >= 0 and box["x"] + box["width"] <= width and page.locator("dialog").evaluate("e => e.scrollWidth <= e.clientWidth"), name
+        page.screenshot(path=str(SHOTS / f"{name}-{width}.png"))
+
+    page.goto(BASE)
+    page.get_by_role("tab", name="Proposal").click()
+    page.get_by_label("Goal for the LLM").fill("Keep this")
+    gear = page.get_by_role("button", name="Settings")
+    gear.focus()
+    page.keyboard.press("Enter")
+    dialog = page.get_by_role("dialog", name="Settings")
+    save = dialog.get_by_role("button", name="Save", exact=True)
+    limit = dialog.get_by_label("Limit")
+    expect(limit).to_have_value("2")
+    expect(save).to_be_disabled()
+    shot("settings")
+    limit.fill("-1")
+    save.click()
+    expect(dialog.get_by_role("alert")).to_contain_text("greater than 0")
+    dialog.get_by_label("Only in memory").check()
+    limit.fill("")
+    save.click()
+    expect(dialog.get_by_role("status")).to_have_text("Settings saved.")
+    page.keyboard.press("Escape")
+    expect(dialog).to_be_hidden()
+    expect(gear).to_be_focused()
+    expect(page.get_by_label("Goal for the LLM")).to_have_value("Keep this")
+    gear.click()
+    expect(dialog.get_by_label("Only in memory")).to_be_checked()
+    expect(limit).to_have_value("")
+    dialog.get_by_label("Keep them on disk").check()
+    limit.fill("2")
+    save.click()
+    expect(dialog.get_by_role("status")).to_have_text("Settings saved.")
+    free = dialog.get_by_role("button", name="Free up space")
+    if free.is_enabled():  # The first time: then there is nothing left to delete.
+        free.click()
+        delete = dialog.get_by_role("button", name="Delete them")
+        expect(dialog.get_by_role("button", name="Cancel")).to_be_focused()  # What cannot be undone needs a second decision.
+        shot("settings-free")
+        dialog.get_by_role("button", name="Cancel").click()
+        expect(free).to_be_focused()
+        free.click()
+        delete.click()
+        expect(dialog.get_by_role("status")).to_contain_text("deleted: ")
+        expect(dialog.get_by_role("status")).to_be_focused()
+    expect(free).to_be_disabled()
+    shot("settings-empty")
+    dialog.get_by_role("button", name="Close").click()
+    page.get_by_label("Language / Idioma").select_option("ca")
+    page.get_by_role("button", name="Configuració").click()
+    expect(page.get_by_role("dialog")).to_contain_text("Matrius sense desar")
+    shot("settings-catalan")
+
+
 def whole_matrices(page, expect):
     """A reply with whole matrices: review, see them everywhere, change one weight on top, evaluate and save."""
     width = page.viewport_size["width"]
@@ -868,7 +932,7 @@ def whole_matrices(page, expect):
     ops = []
     for name, t in state.items():
         with tempfile.TemporaryDirectory() as folder:
-            ops.append(whole(state, name, matrices.save(Path(folder), proposed(t)), {"author": "llm", "reason": "r"}))
+            ops.append(whole(state, name, matrices.Drafts(Path(folder)).put(proposed(t)), {"author": "llm", "reason": "r"}))
     proposal = {"id": "c" * 32, "provider": "Claude", "model": "m", "url": "https://api.anthropic.com/v1/messages", "goal": "Try",
                 "summary": "s", "sent": "data", "created": "2026-12-26T00:00:00", "mode": "weights", "base": "original",
                 "protocol": {"id": "whole", "name": "Whole matrix", "sha256": "0" * 64, "files": {"protocol.md": "The text of the file"}},

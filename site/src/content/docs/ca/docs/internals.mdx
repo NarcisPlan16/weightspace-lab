@@ -22,7 +22,8 @@ Frontend en React i TypeScript (Vite). Backend en Python amb FastAPI i PyTorch. 
 | `template.py` | Els protocols escrits com a `protocol.md`. |
 | `worker.py`, `child.py` | Executen cada funció d'un `protocol.py` en un procés propi, amb un límit de temps. No hi ha aïllament. |
 | `library.py` | Els protocols que hi ha: el de per defecte (`protocols/default`) i els de `data/protocols`. Duplicar, baixar i pujar. |
-| `matrices.py` | Matrius senceres que proposa un protocol, desades en fitxers amb el nom del seu resum (digest). |
+| `matrices.py` | Matrius senceres que proposa un protocol, desades en fitxers amb el nom del seu resum (digest), i quines s'esborren per alliberar espai. |
+| `settings.py` | El que l'usuari tria per a tota l'app. |
 | `rounds.py` | Rondes i iteració automàtica de pesos, i control de propostes repetides. |
 | `arch_rounds.py` | El mateix per a arquitectures. |
 | `tools.py` | Les consultes i les proves: llegir, xifres, neurones influents, activacions i provar. |
@@ -46,7 +47,7 @@ Un model és un `.pt` amb un `format` que diu quina família l'obre. L'MLP 2D fa
 
 Una versió només guarda els canvis i el seu pare. Els pesos es reconstrueixen aplicant la cadena sobre l'original. Una versió amb operacions desa també `ops`, els pesos descartats i `"format": 2`; a cada baula l'ordre és operacions, pesos descartats al valor del pare i canvis solts. Les sentències es llegeixen amb `ast.parse` i una llista tancada de nodes: no s'executa res.
 
-Una matriu sencera és una operació amb `"op": "matrix"`: no té `value`, i `ref` és el resum SHA-256 de la matriu, que dona nom al seu fitxer a `data/versions/<model>/matrices`. Conserva aquesta carpeta al costat de les versions. Una versió amb una operació així té `"format": 3`. Una aplicació anterior no comprova el format del que obre; per tant, no hi obris aquestes versions. A partir de la 0.3.0, l'aplicació rebutja els formats més nous que els que coneix. Cada versió anota el SHA-256 del model: si el fitxer canvia, no es carrega. També anota l'aplicació que l'ha desat, a `app_version`; els fitxers antics no el tenen.
+Una matriu sencera és una operació amb `"op": "matrix"`: no té `value`, i `ref` és el resum SHA-256 de la matriu, que dona nom al seu fitxer a `data/versions/<model>/matrices`. Fins que no es desa és a `data/drafts/matrices`, i `data/drafts/held.json` anota quines fan servir els esborranys de cada navegador, perquè no s'esborrin. Conserva aquesta carpeta al costat de les versions. Una versió amb una operació així té `"format": 3`. Una aplicació anterior no comprova el format del que obre; per tant, no hi obris aquestes versions. A partir de la 0.3.0, l'aplicació rebutja els formats més nous que els que coneix. Cada versió anota el SHA-256 del model: si el fitxer canvia, no es carrega. També anota l'aplicació que l'ha desat, a `app_version`; els fitxers antics no el tenen.
 
 Cada família decideix què porta un fitxer exportat. L'MLP 2D exporta en el format 2, amb les dades. Tota exportació hi afegeix `exported`: model, SHA-256, versió i data d'on surt, i `app_version`. Una exportació sense dades només es pot tornar a obrir si el carregador de la família l'accepta. L'origen d'una arquitectura (`origin`) només es conserva en exportar l'original, perquè els seus resultats no valen per a uns altres pesos.
 
@@ -97,6 +98,9 @@ Per afegir una família:
 | Mètode i ruta | Per a què |
 |---|---|
 | `GET /api/version` | Versió de l'aplicació. |
+| `GET /api/settings`, `PUT /api/settings` | Llegeix o canvia la configuració. Totes dues diuen quant ocupa tot. |
+| `PUT /api/drafts/held` | Les matrius que fan servir els esborranys d'una pàgina. |
+| `POST /api/drafts/free` | Esborra les matrius sense desar que ningú no fa servir. |
 | `GET /api/models` | Llista de models. |
 | `POST /api/models/example` | Entrena l'MLP d'exemple. |
 | `GET /api/models/{name}` | Família, estructura, dades, mètriques i versions. |
