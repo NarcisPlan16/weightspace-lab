@@ -11,7 +11,7 @@ from weightspace.problem import Problem
 
 
 def stored(tmp_path, values, model="mlp-2d"):
-    return matrices.save(tmp_path / "versions" / model / "matrices", torch.as_tensor(values, dtype=torch.float32))
+    return matrices.Drafts(tmp_path / "drafts").put(torch.as_tensor(values, dtype=torch.float32))
 
 
 def matrix(param, t, ref):
@@ -68,7 +68,8 @@ def test_a_wrong_matrix_is_rejected(api, tmp_path, bad):
 
 def test_a_changed_file_is_not_used(tmp_path, forget):
     folder = tmp_path / "m"
-    ref = matrices.save(folder, torch.ones(2))
+    ref = matrices.digest(torch.ones(2))
+    matrices.write(folder, ref, torch.ones(2))
     forget()
     matrices.register(folder)
     torch.save(torch.zeros(2), folder / f"{ref}.pt")

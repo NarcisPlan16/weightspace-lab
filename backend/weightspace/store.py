@@ -99,7 +99,7 @@ def save_model(models: Path, versions: Path, name: str, blob: dict[str, Any]) ->
 class Workspace:
     """A loaded model: the original untouched and the saved versions kept apart."""
 
-    def __init__(self, model_path: Path, root: Path):
+    def __init__(self, model_path: Path, root: Path, drafts: matrices.Drafts | None = None):
         self.name = model_path.stem
         self.sha = hashlib.sha256(model_path.read_bytes()).hexdigest()
         self.adapter: Adapter = load_model(model_path)
@@ -107,6 +107,7 @@ class Workspace:
         self.dir.mkdir(parents=True, exist_ok=True)
         self.matrices = self.dir / "matrices"
         matrices.register(self.matrices)
+        self.drafts = drafts or matrices.Drafts(root.parent / "drafts")
         self.lock = threading.Lock()
         self.versions: dict[str, dict[str, Any]] = {ORIGINAL: {
             "id": ORIGINAL, "name": "Original", "parent": None, "changes": [], "created": None,
@@ -145,6 +146,7 @@ class Workspace:
     def save(self, base: str, changes: list[dict[str, Any]], name: str, val: dict[str, Any],
              provenance: list[dict[str, Any]], ops: list[dict[str, Any]] = (),
              excluded: list[dict[str, Any]] = ()) -> dict[str, Any]:
+        whole = {ref: matrices.load(ref) for ref in matrices.refs_of(ops)}
         state = resolve(self.state(base), ops, changes, excluded)
         # Only a discarded weight that an operation touches is needed to rebuild the weights.
         held = [{"param": c["param"], "index": c["index"]} for c in excluded
@@ -156,12 +158,16 @@ class Workspace:
                  "changes": changes, "created": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                  "model_sha256": self.sha, "app_version": __version__, "provenance": provenance,
                  "evaluation": {"val": val, "test": test}}
+            for ref, t in whole.items():  # Before the version that needs them.
+                matrices.write(self.matrices, ref, t)
             if ops:  # Without them the file is as it always was, and older applications read it right.
                 v.update(ops=list(ops), excluded=held, format=3 if any(o["op"] == "matrix" for o in ops) else 2)
             tmp = self.dir / f"v{n}.tmp"
             tmp.write_text(json.dumps(v, ensure_ascii=False), "utf-8")
             os.replace(tmp, self.dir / f"v{n}.json")
             self.versions[v["id"]] = v
+        for ref in whole:
+            self.drafts.drop(ref)
         return v
 
     def export(self, vid: str, path: Path) -> None:

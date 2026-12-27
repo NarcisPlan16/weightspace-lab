@@ -22,7 +22,8 @@ Frontend in React and TypeScript (Vite). Backend in Python with FastAPI and PyTo
 | `template.py` | Protocols written as `protocol.md`. |
 | `worker.py`, `child.py` | Run each function of a `protocol.py` in a process of its own, with a time limit. It is not a sandbox. |
 | `library.py` | The protocols there are: the default one (`protocols/default`) and those in `data/protocols`. Duplicate, download and upload. |
-| `matrices.py` | Whole matrices proposed by a protocol, saved in files named by their digest. |
+| `matrices.py` | Whole matrices proposed by a protocol, saved in files named by their digest, and which ones are deleted to free space. |
+| `settings.py` | What the user chooses for the whole app. |
 | `rounds.py` | Weight rounds and automatic iteration, and the check for repeated proposals. |
 | `arch_rounds.py` | The same for architectures. |
 | `tools.py` | The queries and trials: read, stats, top neurons, activations and try. |
@@ -46,7 +47,7 @@ A model is a `.pt` whose `format` says which family opens it. The 2D MLP uses `w
 
 A version only stores the changes and its parent. The weights are rebuilt by applying the chain on top of the original. A version with operations also stores `ops`, the discarded weights and `"format": 2`; in each link the order is operations, discarded weights back to the parent's value, then single changes. Statements are read with `ast.parse` and a closed list of nodes: nothing is run.
 
-A whole matrix is an operation with `"op": "matrix"`: it has no `value`, and `ref` is the SHA-256 digest of the matrix, which names its file in `data/versions/<model>/matrices`. Keep that folder next to the versions. A version with such an operation has `"format": 3`. An older app does not check the format of what it opens, so do not open these versions with it. From 0.3.0 the app refuses formats newer than the ones it knows. Each version records the model's SHA-256: if the file changes, it is not loaded. It also records the app that saved it, in `app_version`; older files do not have it.
+A whole matrix is an operation with `"op": "matrix"`: it has no `value`, and `ref` is the SHA-256 digest of the matrix, which names its file in `data/versions/<model>/matrices`. Keep that folder next to the versions. Until it is saved it is in `data/drafts/matrices`, and `data/drafts/held.json` notes which ones each page, browser and iteration uses, so that they are not deleted. A version with such an operation has `"format": 3`. An older app does not check the format of what it opens, so do not open these versions with it. From 0.3.0 the app refuses formats newer than the ones it knows. Each version records the model's SHA-256: if the file changes, it is not loaded. It also records the app that saved it, in `app_version`; older files do not have it.
 
 Each family decides what an exported file carries. The 2D MLP exports in format 2, with its data. Every export adds `exported`: the model, SHA-256, version and date it comes from, and `app_version`. An export without data can only be reopened if the family's loader accepts it. The origin of an architecture (`origin`) is only kept when exporting the original, because its results do not hold for other weights.
 
@@ -97,6 +98,9 @@ To add a family:
 | Method and path | What for |
 |---|---|
 | `GET /api/version` | Version of the app. |
+| `GET /api/settings`, `PUT /api/settings` | Reads or changes the settings. Both say how much space everything takes. |
+| `PUT /api/drafts/held` | The matrices that the drafts of a page use. |
+| `POST /api/drafts/free` | Deletes the unsaved matrices that nobody uses. |
 | `GET /api/models` | List of models. |
 | `POST /api/models/example` | Trains the example MLP. |
 | `GET /api/models/{name}` | Family, structure, data, metrics and versions. |

@@ -34,6 +34,7 @@ from .llm import CONTEXT, LLM, MAX_CHANGES, MAX_PARAMS, architecture_task, check
 from .maps import differences, summarise
 from .protocol import Answer, Ask, converse, read_proposal
 from .rounds import Run, admit, figures, key_of, manual, measured
+from .settings import Settings, Store
 from .store import ORIGINAL, Problem, Workspace, check_changes, check_ops, drain, resolve, save_model
 from .training import Recipe
 
@@ -190,6 +191,15 @@ class AddIn(UploadIn):
     target: str | None = Field(None, max_length=200)
 
 
+class HeldIn(BaseModel):
+    browser: str = Field(min_length=1, max_length=200)
+    page: str = Field(min_length=1, max_length=200)
+    refs: list[str] = Field(max_length=MAX_OPS)
+    turn: int = Field(ge=1)  # Grows with each message of a page.
+    stored: bool = False  # It is also what the browser keeps for the next time.
+    closing: bool = False
+
+
 class RequestIn(BaseModel):
     base: str
     goal: str = Field("", max_length=2000)
@@ -240,6 +250,12 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
     proposals = data / "proposals"
     library = Library(data / "protocols")
 
+    settings, drafts = Store(data / "settings.json"), matrices.Drafts(data / "drafts")
+    drafts.configure(settings.now.matrices == "memory", settings.now.limit)
+    for folder in (data / "versions").glob("*/matrices"):  # A draft may use one that a version of another model has.
+        matrices.register(folder)
+    app.state.drafts = drafts
+
     @app.exception_handler(Problem)
     async def problem(_: Request, e: Problem):
         return JSONResponse({"error": e.message}, e.status)
@@ -250,7 +266,7 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
             if not path:
                 raise Problem(f"Model “{name}” was not found.", f"No s'ha trobat el model «{name}».", 404)
             try:
-                spaces[name] = Workspace(path, data / "versions")
+                spaces[name] = Workspace(path, data / "versions", drafts)
             except Problem:
                 raise
             except Exception:
@@ -267,6 +283,46 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
     @app.get("/api/version")
     def version():
         return {"version": __version__}
+
+    def weight(paths: Any) -> int:
+        total = 0
+        for path in paths:
+            try:
+                total += path.stat().st_size
+            except OSError:
+                continue
+        return total
+
+    def configured() -> dict[str, Any]:
+        return {**settings.now.model_dump(), "path": str(drafts.folder), "drafts": drafts.usage(),
+                "saved": weight((data / "versions").glob("*/matrices/*.pt")), "log": weight(proposals.glob("*.json"))}
+
+    @app.get("/api/settings")
+    def read_settings():
+        return configured()
+
+    @app.put("/api/settings")
+    def write_settings(body: Settings):
+        old = settings.now
+        drafts.configure(body.matrices == "memory", body.limit)
+        try:
+            settings.save(body)
+        except Problem:
+            drafts.configure(old.matrices == "memory", old.limit)
+            raise
+        drafts.prune()
+        return configured()
+
+    @app.post("/api/drafts/free")
+    def free_drafts():
+        return {"freed": drafts.prune(limit=0), **configured()}
+
+    @app.put("/api/drafts/held")
+    def hold_drafts(body: HeldIn):
+        """The browser has what is stored, which its last page wrote. Each open page may have something else."""
+        page = {f"page {body.page}": (body.refs if not body.closing else [], matrices.OPEN if not body.closing else 60)}
+        drafts.hold_all({**page, f"browser {body.browser}": (body.refs, matrices.HELD)} if body.stored else page, body.turn)
+        return {}
 
     @app.get("/api/models")
     def list_models():
@@ -363,7 +419,16 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
         if not changes and not ops:
             raise Problem("Select at least one change to evaluate it.", "Marca com a mínim un canvi per avaluar-lo.")
 
+        refs = matrices.refs_of(ops)
+        drafts.lease(refs, float("inf"))
+
         def work(job: Job):
+            try:
+                return measure(job)
+            finally:
+                drafts.lease(refs)
+
+        def measure(job: Job):
             steps = w.adapter.evaluate(state, "val")
             while True:
                 try:
@@ -696,7 +761,7 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
                 out = reply.proposal()
                 summary = out.summary
                 try:
-                    ops, changes = read_proposal(state, out, pre["protocol"].limits, space(pre["name"]).matrices, pre["max_changes"])
+                    ops, changes = read_proposal(state, out, pre["protocol"].limits, drafts, pre["max_changes"])
                     start = pre["start"] or {}
                     admit(state, ops, changes, manual(start.get("ops", [])), manual(start.get("changes", [])),
                           pre["excluded"], pre["tried"])

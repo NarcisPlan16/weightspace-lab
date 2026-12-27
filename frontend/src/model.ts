@@ -276,3 +276,6 @@ export const amount = (m: Metric, v: number) => `${m.integer ? v : fmt(v, m.unit
 export const sign = (m: Metric) => m.better === 'max' ? '≥' : '≤'
 export const usd = (n: number) => { const v = fmt(n, n < 0.1 ? 4 : 2); return t(`$${v}`, `${v} $`) }
 export const clock = (s: number) => s < 60 ? `${Math.floor(s)} s` : `${Math.floor(s / 60)} min ${Math.floor(s % 60)} s`
+
+/** The matrices that a draft or a round refers to. */
+export const refsOf = (d: { ops: DraftOp[] }) => d.ops.flatMap(o => o.op === 'matrix' && o.ref ? o.ref : [])

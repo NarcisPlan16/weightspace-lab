@@ -62,6 +62,19 @@ Els tokens, els canvis màxims i el context del model són a **Opcions de la res
 - Es rebutja la petició si l'estimació, a l'alça, no cap al context del model. L'API de Claude el diu; amb altres proveïdors l'escrius tu, 200.000 tokens per defecte. Les xarxes grans surten cares: un model de 132.609 pesos són uns quants centenars de milers de tokens per petició.
 - Amb un effort alt, apuja també l'espera per resposta.
 
+## Espai al disc
+
+Quan un LLM proposa matrius senceres, esperen a `data/drafts` fins que les deses en una versió. **Configuració**, la roda dentada de dalt, decideix què se'n fa:
+
+- **Guarda-les al disc**, l'opció per defecte: continuen allà si s'atura l'app.
+- **Només a la memòria**: no ocupen disc, però es perden quan s'atura l'app. El text de cada petició i resposta es continua escrivint a `data/proposals`.
+- **Límit**: 2 GB per defecte. Per sobre, s'esborren les que fa més temps que no es fan servir. Un camp buit vol dir sense límit. També val per a la memòria.
+- **Allibera espai**: esborra ara tot el que es pot esborrar, després de preguntar-t'ho.
+
+Ni el límit ni el botó esborren les matrius de les versions desades, les dels teus esborranys actuals, ni la millor i l'última de la darrera iteració de cada model. Les que s'acaben de proposar o d'avaluar també es conserven durant dos minuts. Per això poden ocupar més que el límit. Els esborranys d'un navegador que fa 30 dies que no obre el model deixen d'estar protegits, i també els d'una pestanya que fa més d'un dia que està oberta però adormida, si una altra pestanya els ha substituït.
+
+Una ronda amb les matrius esborrades continua a la llista amb els seus resultats, però ja no es pot recuperar: torna a demanar la proposta. El registre de `data/proposals` no té límit. **Configuració** diu quant ocupa.
+
 ## Cost
 
 És una estimació a partir dels tokens que informa l'API i dels preus del formulari. Amb Claude, l'aplicació retalla la resposta màxima perquè una ronda no superi el que queda. Amb altres proveïdors només ho pot comprovar entre rondes, i l'última pot passar-se. Una petició interrompuda es pot cobrar sense sortir al cost mostrat. Per tenir un topall segur, posa també un límit de despesa al compte del proveïdor.

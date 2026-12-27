@@ -16,6 +16,7 @@ from .context import HISTORY, Changes, Context, manual, measure_part, num, place
 from .edits import covers
 from .i18n import both, speak, tr
 from .llm import CACHE_WRITE, LLM, MAX_TOKENS, Failure, Reply, Task, check_fits
+from .matrices import refs_of
 from .protocol import Request, converse, read_proposal
 from .store import Problem, Workspace, drain, resolve
 
@@ -199,13 +200,21 @@ class Run:
         """Validates the proposal and measures it. The result always has `val`."""
         s = self.spec
         state, excluded = self.w.state(s["base"]), s["excluded"]
-        found = read_proposal(state, out["proposal"], s["protocol"].limits, self.w.matrices, s["max_changes"])
+        found = read_proposal(state, out["proposal"], s["protocol"].limits, self.w.drafts, s["max_changes"])
         ops, changes = admit(state, *found, self.fixed_ops, self.fixed, excluded, self.tried)
         e = {"changes": changes, "ops": ops, "excluded": excluded}
         self.tried.append(key_of(state, e))
+        self.guard(self.best, self.last, e)
         new = resolve(state, ops, changes, excluded)
         return {**e, "val": drain(self.w.adapter.evaluate(new, "val")),
                 **(parts_of(self.w, new) if self.spec.get("tools") else {})}
+
+    def guard(self, *es: dict[str, Any] | None) -> None:
+        """The matrices of these rounds are not deleted to free space, until the next iteration on this model."""
+        try:
+            self.w.drafts.hold(f"run {self.w.name}", {r for e in es if e for r in refs_of(e.get("ops", []))})
+        except Problem:
+            pass  # They are protected, although not after a restart.
 
     def store(self, e: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         """Keeps the result. Returns its identifier and the fields the interface will see."""
@@ -393,9 +402,11 @@ class Run:
                 self.evals.append(e)
                 self.marks[id(e)] = key, entry["n"]
                 best = self.choose(e)
-                self.last = None if best is e else e
+                last = None if best is e else e
                 stalled = stalled + 1 if best is self.best else 0
                 self.best = best
+                self.last = last
+                self.guard(best, last)
                 self.best_id, self.best_n = self.marks.get(id(best), (None, None))
             self.rounds.append(entry)
             if e and self.done(e):
