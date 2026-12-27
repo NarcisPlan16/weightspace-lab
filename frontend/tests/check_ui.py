@@ -162,6 +162,7 @@ def flow(page, expect, width):
 
     def model(name):
         page.locator(".model select").select_option(name)
+        expect(page.locator(".model select")).to_have_value(name)  # Loaded.
         expect(page.locator(".current")).to_have_count(1)
         page.get_by_role("tab", name="Structure").click()
 
@@ -347,6 +348,7 @@ def start(page, expect, name):
     page.goto(BASE)
     expect(page.locator("svg.net")).to_be_visible()
     page.locator(".model select").select_option(name)
+    expect(page.locator(".model select")).to_have_value(name)  # Loaded.
     page.get_by_role("tab", name="Structure").click()
     expect(page.locator(".block-main").first).to_be_visible()
 
@@ -607,6 +609,7 @@ def blocks_by_hand(page, expect):
     # The matrix of a small layer shows what an operation makes of each value.
     start_small = page.locator(".model select")
     start_small.select_option("mlp-2d")
+    expect(page.locator(".model select")).to_have_value("mlp-2d")  # Loaded.
     expect(page.locator("svg.net")).to_be_visible()  # Loading a model goes back to the structure.
     page.get_by_role("tab", name="Matrix").click()
     cell = page.locator(".matrix table").first.locator("tbody tr").first.locator("td").first
@@ -1124,6 +1127,7 @@ def edit_evaluate_save(page, expect):
     page.goto(BASE)
     expect(page.locator("svg.net")).to_be_visible()
     page.locator(".model select").select_option("mlp-2d")
+    expect(page.locator(".model select")).to_have_value("mlp-2d")  # Loaded.
     page.get_by_role("tab", name="Matrix").click()
     cell = page.locator(".matrix table").first.locator("tbody tr").first.locator("td").first
 
