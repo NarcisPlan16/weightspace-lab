@@ -71,9 +71,23 @@ When an LLM proposes whole matrices, they wait in `data/drafts` until you save t
 - **Limit**: 2 GB by default. Above it, those not used for longest are deleted. An empty field is no limit. It also applies in memory.
 - **Free up space**: deletes now everything that can be deleted, after asking you.
 
-Neither the limit nor the button deletes the matrices of saved versions, those in your current drafts, or the best and last ones of the latest iteration of each model. Those that have just been proposed or evaluated are also kept for two minutes. For this reason they can take more than the limit. The drafts of a browser that has not opened the model for 30 days are no longer protected, and neither are those of a tab that has been open but asleep for more than a day, if another tab has replaced them.
+Neither the limit nor that button deletes the matrices of saved versions, those in your current drafts, or the best and last ones of the latest iteration of each model. Those that have just been proposed or evaluated are also kept for two minutes. For this reason they can take more than the limit. The drafts of a browser that has not opened the model for 30 days are no longer protected, and neither are those of a tab that has been open but asleep for more than a day, if another tab has replaced them.
 
-A round whose matrices were deleted stays in the list with its results, but it can no longer be restored: ask for the proposal again. The log in `data/proposals` has no limit. **Settings** says how much it takes.
+A round whose matrices were deleted stays in the list with its results, but it can no longer be restored: ask for the proposal again.
+
+The log in `data/proposals` has no limit unless you set one. Above it, the oldest entries are deleted.
+
+### Delete by hand
+
+**Settings › Manage what is stored** lists the log, the saved versions and the unsaved matrices, with what each one takes. Delete one, several or all those of a model.
+
+- **Log**: saved versions keep their own copy of the proposals they come from. Unsaved rounds lose that record.
+- **Versions**: they are lost with their evaluation. Export them first if you may need them. The original cannot be deleted.
+- **Unsaved matrices**: the rounds that used them cannot be restored.
+
+What a current draft or an iteration in progress uses is locked. Discard the draft to free it.
+
+Each version keeps every change since the original, so you can delete the one it comes from. It still says which one it was, marked as deleted. The inherited changes stay in it, and so do the matrices it needs: deleting a version may free less than it takes. The number of a deleted version is not used again.
 
 ## Cost
 

@@ -73,7 +73,21 @@ Quan un LLM proposa matrius senceres, esperen a `data/drafts` fins que les deses
 
 Ni el límit ni el botó esborren les matrius de les versions desades, les dels teus esborranys actuals, ni la millor i l'última de la darrera iteració de cada model. Les que s'acaben de proposar o d'avaluar també es conserven durant dos minuts. Per això poden ocupar més que el límit. Els esborranys d'un navegador que fa 30 dies que no obre el model deixen d'estar protegits, i també els d'una pestanya que fa més d'un dia que està oberta però adormida, si una altra pestanya els ha substituït.
 
-Una ronda amb les matrius esborrades continua a la llista amb els seus resultats, però ja no es pot recuperar: torna a demanar la proposta. El registre de `data/proposals` no té límit. **Configuració** diu quant ocupa.
+Una ronda amb les matrius esborrades continua a la llista amb els seus resultats, però ja no es pot recuperar: torna a demanar la proposta.
+
+El registre de `data/proposals` no té límit si no n'hi poses un. Per sobre, s'esborren les entrades més antigues.
+
+### Esborrar a mà
+
+**Configuració › Gestiona el que hi ha desat** mostra el registre, les versions desades i les matrius sense desar, amb el que ocupa cada cosa. Pots esborrar-ne una, unes quantes o totes les d'un model.
+
+- **Registre**: les versions desades conserven la seva còpia de les propostes d'on venen. Les rondes sense desar perden aquest registre.
+- **Versions**: es perden amb la seva avaluació. Exporta-les abans si les pots necessitar. L'original no es pot esborrar.
+- **Matrius sense desar**: les rondes que les feien servir no es poden recuperar.
+
+El que fa servir un esborrany actual o una iteració en marxa queda bloquejat. Descarta l'esborrany per alliberar-ho.
+
+Cada versió conserva tots els canvis des de l'original, i per això pots esborrar la versió d'on ve. Continua dient quina era, marcada com a esborrada. Els canvis heretats s'hi queden, i també les matrius que necessita: esborrar una versió pot alliberar menys del que ocupa. El número d'una versió esborrada no es torna a fer servir.
 
 ## Cost
 

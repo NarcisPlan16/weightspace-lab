@@ -34,7 +34,10 @@ export interface Version {
   provenance?: Proposal[]; evaluation: Record<Split, Result>
   /** Only versions made with operations have them. */
   ops?: Op[]
+  /** The steps before this one, from the original, so that it does not need the versions it comes from. Old ones and first ones lack it. */
+  trace?: TraceStep[]
 }
+export type TraceStep = Pick<Version, 'id' | 'name' | 'created' | 'changes' | 'ops'>
 export interface Layer {
   id: string; name: string; type: string; inputs: number; outputs: number
   activation: string; params: number; weight: string; bias: string
@@ -153,6 +156,6 @@ export async function run<T>(path: string, body: unknown, onStart: (id: string) 
 
 /** Where proposed matrices wait until they are saved, and what everything takes, in bytes. */
 export interface Settings {
-  matrices: 'disk' | 'memory'; limit_gb: number | null; path: string; saved: number; log: number
+  matrices: 'disk' | 'memory'; limit_gb: number | null; log_limit_gb: number | null; path: string; saved: number; log: number
   drafts: { count: number; bytes: number; memory: number; free_count: number; free_bytes: number }
 }

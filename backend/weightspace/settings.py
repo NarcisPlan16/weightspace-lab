@@ -15,9 +15,16 @@ GB = 1e9
 
 
 class Settings(BaseModel):
-    """`matrices`: where the proposed ones wait until they are saved in a version. Without `limit_gb` they are never deleted alone."""
+    """`matrices`: where the proposed ones wait until they are saved in a version. Without `limit_gb` they are never deleted alone,
+    and neither is the log without `log_limit_gb`."""
     matrices: Literal["disk", "memory"] = "disk"
     limit_gb: float | None = Field(2, ge=0.001, le=100_000, allow_inf_nan=False)
+
+    log_limit_gb: float | None = Field(None, ge=0.001, le=100_000, allow_inf_nan=False)
+
+    @property
+    def log_limit(self) -> float | None:
+        return None if self.log_limit_gb is None else self.log_limit_gb * GB
 
     @property
     def limit(self) -> float | None:

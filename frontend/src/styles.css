@@ -259,3 +259,10 @@ input[type=radio] { width: 16px; height: 16px; min-height: 0; margin: 0; padding
 .used { display: grid; gap: 6px; } .used div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 16px; } .used dd { font-weight: 600; font-variant-numeric: tabular-nums; } .used dd span { font-weight: 400; }
 .sure { display: grid; gap: 10px; padding: 12px 14px; border: 1px solid var(--line-strong); border-radius: 8px; }
 @media (max-width: 640px) { .gear { width: 36px; height: 36px; } .dialog-head .icon { width: 44px; height: 44px; } .choice { min-height: 44px; } }
+
+.manage { min-height: min(620px, calc(100dvh - 110px)); align-content: start; } .manage h3:not(:first-child) { margin: 0; padding: 0; border: 0; } .manage .back { justify-self: start; } .manage .more { justify-self: center; } .settings-dialog:has(.manage) { width: min(760px, calc(100vw - 24px)); }
+.stored { border-top: 1px solid var(--line); } .stored li { display: flex; align-items: center; gap: 10px; border-bottom: 1px solid var(--line); } .stored li > label { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 10px; flex: 1; min-width: 0; padding: 8px 0; cursor: pointer; } .stored [data-locked=true] > label { cursor: not-allowed; }
+.stored label > span { display: grid; min-width: 0; } .stored strong { font-weight: 550; overflow-wrap: anywhere; } .stored label .small { overflow-wrap: anywhere; } .stored input { margin-top: 2px; } .stored .bytes { flex: none; min-width: 64px; text-align: right; font-variant-numeric: tabular-nums; } .stored .why { display: flex; align-items: center; gap: 4px; font-weight: 550; }
+.manage-bar { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin: 0 -20px -20px; padding: 10px 20px; border-top: 1px solid var(--line); background: var(--bg); }
+.trace { margin: 0; padding-left: 20px; color: var(--ink-2); }
+@media (max-width: 640px) { .stored .icon { width: 44px; height: 44px; } .manage .segmented { flex-wrap: wrap; } }

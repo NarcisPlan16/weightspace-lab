@@ -23,6 +23,7 @@ Frontend in React and TypeScript (Vite). Backend in Python with FastAPI and PyTo
 | `worker.py`, `child.py` | Run each function of a `protocol.py` in a process of its own, with a time limit. It is not a sandbox. |
 | `library.py` | The protocols there are: the default one (`protocols/default`) and those in `data/protocols`. Duplicate, download and upload. |
 | `matrices.py` | Whole matrices proposed by a protocol, saved in files named by their digest, and which ones are deleted to free space. |
+| `storage.py` | The log of proposals: what there is, what is locked and what is deleted. |
 | `settings.py` | What the user chooses for the whole app. |
 | `rounds.py` | Weight rounds and automatic iteration, and the check for repeated proposals. |
 | `arch_rounds.py` | The same for architectures. |
@@ -45,9 +46,9 @@ Each text carries both versions in the same place: `tr(en, ca)` in the backend a
 
 A model is a `.pt` whose `format` says which family opens it. The 2D MLP uses `weightspace-mlp-2d-1` or `weightspace-mlp-2d-2` (one activation per layer, and the origin), with weights and data. Every file is loaded with `weights_only=True`.
 
-A version only stores the changes and its parent. The weights are rebuilt by applying the chain on top of the original. A version with operations also stores `ops`, the discarded weights and `"format": 2`; in each link the order is operations, discarded weights back to the parent's value, then single changes. Statements are read with `ast.parse` and a closed list of nodes: nothing is run.
+A version stores its changes and those of the versions it comes from. The weights are rebuilt by applying them all, in order, on top of the original. A version with operations also stores `ops`, the discarded weights and `"format": 2`; in each link the order is operations, discarded weights back to the parent's value, then single changes. Statements are read with `ast.parse` and a closed list of nodes: nothing is run.
 
-A whole matrix is an operation with `"op": "matrix"`: it has no `value`, and `ref` is the SHA-256 digest of the matrix, which names its file in `data/versions/<model>/matrices`. Keep that folder next to the versions. Until it is saved it is in `data/drafts/matrices`, and `data/drafts/held.json` notes which ones each page, browser and iteration uses, so that they are not deleted. A version with such an operation has `"format": 3`. An older app does not check the format of what it opens, so do not open these versions with it. From 0.3.0 the app refuses formats newer than the ones it knows. Each version records the model's SHA-256: if the file changes, it is not loaded. It also records the app that saved it, in `app_version`; older files do not have it.
+A whole matrix is an operation with `"op": "matrix"`: it has no `value`, and `ref` is the SHA-256 digest of the matrix, which names its file in `data/versions/<model>/matrices`. Keep that folder next to the versions. Until it is saved it is in `data/drafts/matrices`, and `data/drafts/held.json` notes what each page, browser and iteration uses, so that it is not deleted: matrices, base versions (`base:`) and entries of the log (`log:`). A version with such an operation has `"format": 3`. An older app does not check the format of what it opens, so do not open these versions with it. From 0.3.0 the app refuses formats newer than the ones it knows. A version that comes from another has `"format": 4` and a `trace`: every step since the original, with its `id`, `name`, `created` and changes. It can be rebuilt without the others, and `parent` only says where it comes from. Versions from before the trace are left as they are until one they come from is deleted: then the trace is added, after checking that it gives exactly the same weights. `last.json` keeps the last number used. Each version records the model's SHA-256: if the file changes, it is not loaded. It also records the app that saved it, in `app_version`; older files do not have it.
 
 Each family decides what an exported file carries. The 2D MLP exports in format 2, with its data. Every export adds `exported`: the model, SHA-256, version and date it comes from, and `app_version`. An export without data can only be reopened if the family's loader accepts it. The origin of an architecture (`origin`) is only kept when exporting the original, because its results do not hold for other weights.
 
@@ -99,7 +100,9 @@ To add a family:
 |---|---|
 | `GET /api/version` | Version of the app. |
 | `GET /api/settings`, `PUT /api/settings` | Reads or changes the settings. Both say how much space everything takes. |
-| `PUT /api/drafts/held` | The matrices that the drafts of a page use. |
+| `PUT /api/drafts/held` | What the drafts of a page use: matrices, base versions and entries of the log. |
+| `GET /api/storage/{kind}` | What is stored: `log`, `versions` or `matrices`, with the size and why something cannot be deleted. |
+| `POST /api/storage/{kind}/delete` | Deletes what `ids` lists. With `dry`, it only says what it would free. |
 | `POST /api/drafts/free` | Deletes the unsaved matrices that nobody uses. |
 | `GET /api/models` | List of models. |
 | `POST /api/models/example` | Trains the example MLP. |

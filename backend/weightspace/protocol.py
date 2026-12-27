@@ -158,7 +158,8 @@ def as_matrix(state: State, param: Any, values: Any) -> torch.Tensor:
     return new
 
 
-def read_proposal(state: State, p: Proposal, limits: Limits, drafts: matrices.Drafts | None, most: int | None = None) -> tuple[list[Op], list[dict[str, Any]]]:
+def read_proposal(state: State, p: Proposal, limits: Limits, drafts: matrices.Drafts | None, most: int | None = None,
+                  model: str = "") -> tuple[list[Op], list[dict[str, Any]]]:
     """The proposal as operations and changes weight by weight. Whatever is not valid rejects it whole.
     Without `drafts` the matrices are not kept. `most` is the user's limit of statements."""
     from .store import check_changes
@@ -172,7 +173,7 @@ def read_proposal(state: State, p: Proposal, limits: Limits, drafts: matrices.Dr
         new = as_matrix(state, param, values)
         if torch.equal(new, state[param]):
             continue
-        ops.append(whole(state, param, drafts.put(new) if drafts else matrices.hold(new), {"author": "llm", "reason": clean(p.reasons.get(param, ""), 300)}))
+        ops.append(whole(state, param, drafts.put(new, {"model": model, "param": param}) if drafts else matrices.hold(new), {"author": "llm", "reason": clean(p.reasons.get(param, ""), 300)}))
     if drafts:
         drafts.prune()
     after = apply_ops(state, ops)
