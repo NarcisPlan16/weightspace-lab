@@ -151,7 +151,7 @@ def test_the_round_trip(api, make, tmp_path, case):
     write(tmp_path / "models" / filename, module.state_dict())
 
     m = api.get(f"/api/models/{stem}").json()
-    assert m["family"] == "weights" and m["can"]["measure"] is False and m["can"]["run"] is False
+    assert m["family"] == "weights" and m["can"]["measure"] is False and m["can"]["run"] is (case in ("mlp", "autoencoder", "half"))
     assert m["metrics"] == [] and m["view"] == {} and m["versions"][0]["evaluation"] == {} and m["notes"]
     assert m["card"]["name"] == stem
 
