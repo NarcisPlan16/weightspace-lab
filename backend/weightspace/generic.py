@@ -14,12 +14,11 @@ from collections.abc import Generator
 from contextlib import suppress
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import torch
 
 from . import card as cards
-from . import evaluations as library
 from . import package, recognise, weights
 from .activations import canonical
 from .adapters import FAMILIES, Adapter, Can, load_model
@@ -33,6 +32,9 @@ from .problem import Problem
 from .remote import Remote
 from .results import BROKEN, check_metrics, compare, fingerprint, told
 
+if TYPE_CHECKING:  # At run time it would be a cycle: the library of evaluations imports, far down, what imports this.
+    from .evaluations import Evaluations
+
 MAX_CARD = 1_000_000  # Bytes.
 NAMED = 100  # Inputs and internal memories that the LLM is told by name.
 SHOWN = 20  # Examples that the LLM is told one by one.
@@ -41,7 +43,7 @@ SHOWN = 20  # Examples that the LLM is told one by one.
 @dataclass
 class Home:
     """What a model needs from the application to be measured."""
-    evaluations: library.Evaluations
+    evaluations: Evaluations
     allowed: Allowed
     secrets: Path | None = None
     forbidden: frozenset[str] = frozenset()  # The names of the keys of the LLM providers, which no evaluation server gets.
@@ -225,13 +227,15 @@ class Generic:
 
     def _signature(self, evaluation: dict[str, Any] | None) -> list[Any]:
         """Changes when a file that what computes depends on does."""
+        from .evaluations import is_absolute
+
         out = [_stamp(self.card_path), *map(_stamp, self._code().values())]
         if evaluation:
             folder = Path(evaluation["path"])
             out += [_stamp(p) for p in sorted(folder.rglob("*"))
                     if p.is_file() and "__pycache__" not in p.parts and not p.name.startswith(".")]
             data = evaluation["spec"].get("data")
-            if data and library.is_absolute(data):
+            if data and is_absolute(data):
                 out.append(_stamp(Path(data)))
         return out
 
@@ -363,6 +367,7 @@ class Generic:
     def _built_bench(self, evaluation: dict[str, Any] | None) -> Any:
         """Here or, if there is code of the user, in a process. Built again when its files change."""
         from .bench import Bench
+        from .evaluations import SECONDS
         from .runner import Runner
 
         evaluation = None if self._endpoint(evaluation) else evaluation
@@ -375,7 +380,7 @@ class Generic:
                 args = (network, self.state, {}, self.card_path.parent, given)  # `state` has the internal memories too.
                 if self.card.network.kind == "python" or evaluation and evaluation["kind"] == "python":
                     spec = evaluation["spec"] if evaluation else {}
-                    self._bench = Runner(*args, python=self.card.network.python, seconds=spec.get("seconds") or library.SECONDS,
+                    self._bench = Runner(*args, python=self.card.network.python, seconds=spec.get("seconds") or SECONDS,
                                          aliases=self.aliases)
                 else:
                     self._bench = Bench(*args, aliases=self.aliases)

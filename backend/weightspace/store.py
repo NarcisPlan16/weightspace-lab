@@ -17,7 +17,7 @@ import torch
 from . import __version__, matrices, measures, package
 from .adapters import Adapter, State
 from .edits import apply_ops, check_op, covers, fixed, own
-from .generic import open_model
+from .generic import Home, open_model
 from .i18n import tr
 from .package import RESERVED  # noqa: F401  (the names of protocols leave them out too)
 from .problem import Problem
@@ -103,14 +103,15 @@ class Workspace:
     """A loaded model: the original untouched and the saved versions kept apart."""
 
     def __init__(self, model_path: Path, root: Path, drafts: matrices.Drafts | None = None, name: str | None = None,
-                 card: Path | None = None):
-        """`model_path` is the file of weights. `card` is where its card is, or would be."""
+                 card: Path | None = None, home: Home | None = None):
+        """`model_path` is the file of weights. `card` is where its card is, or would be. `home` is what a model needs to be
+        run and measured."""
         self.name = name or model_path.stem
         self.card_path = card or model_path.with_name(f"{self.name}.toml")
         with model_path.open("rb") as f:
             self.sha = hashlib.file_digest(f, "sha256").hexdigest()
-        self.adapter: Adapter = open_model(model_path, self.card_path, self.name)
         self.dir = root / self.name
+        self.adapter: Adapter = open_model(model_path, self.card_path, self.name, home, self.sha, self.dir / "info.json")
         self.dir.mkdir(parents=True, exist_ok=True)
         self.matrices = self.dir / "matrices"
         matrices.register(self.matrices)
@@ -399,12 +400,13 @@ class Workspace:
                 self.record(v["id"], "val", val, metrics)
         return v
 
-    def export(self, vid: str, path: Path) -> None:
+    def export(self, vid: str, path: Path, data: bool = False) -> None:
         """A model file made by the adapter. It can be opened again from the models folder; one without data,
-        only if the family's loader accepts it. A model opened from any file of weights gives a package to import."""
+        only if the family's loader accepts it. A model opened from any file of weights gives a package to import, with the data
+        of its evaluation if `data`."""
         v = self.version(vid)
         if hasattr(self.adapter, "pack"):
-            self.adapter.pack(self.state(vid), path)
+            self.adapter.pack(self.state(vid), path, data)
             return
         # The origin holds results of the original weights: a changed version cannot inherit them.
         origin = self.adapter.origin if vid == ORIGINAL else None
