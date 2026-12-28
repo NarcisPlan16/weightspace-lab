@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 import broken_models  # noqa: E402
 import llm_trial  # noqa: E402
+import make_autoencoder  # noqa: E402
 
 SIZES = [2, 16, 16, 16, 1]
 
@@ -246,3 +247,76 @@ def test_a_fault_of_the_protocol_is_not_taken_for_lack_of_money(made, fake, tmp_
 def test_a_protocol_that_does_not_exist_is_said(made, fake, tmp_path):
     with pytest.raises(SystemExit, match="no protocol"):
         trial(made, fake, tmp_path, library=Library(tmp_path / "protocols"), protocol="nope")
+
+
+# ---- any model
+
+
+@pytest.fixture(scope="module")
+def auto(tmp_path_factory):
+    data = tmp_path_factory.mktemp("any")
+    make_autoencoder.build(data)
+    model = data / "models" / make_autoencoder.NAME
+    before = {p: p.read_bytes() for p in data.rglob("*") if p.is_file()}
+    out = data / "trial"
+    broken_models.build_any(model, out, metric="far")
+    assert all(p.read_bytes() == raw for p, raw in before.items()), "the original is not touched"
+    return model, out
+
+
+def test_any_model_is_broken_in_the_same_ways(auto):
+    model, out = auto
+    found = answers(out)
+    assert found["generic"] and found["metric"] == "far" and found["source"] == str(model.resolve())
+    assert found["models"] and {m["fault"] for m in found["models"].values()} <= {"scale", "bias", "sign"}
+    healthy = torch.load(out / "healthy" / "weights.pt", weights_only=True)
+    assert all(torch.equal(healthy[k], v) for k, v in torch.load(model / "weights.pt", weights_only=True).items())
+    for name, m in found["models"].items():
+        state = torch.load(out / "models" / name / "weights.pt", weights_only=True)
+        changed = [k for k in state if not torch.equal(state[k], healthy[k])]
+        assert changed == [m["zone"]["param"]]
+        assert torch.equal(llm_trial.zone_mask(state, m["zone"]), state[changed[0]] != healthy[changed[0]])
+        for split, value in m["correct"].items():
+            assert value - found["healthy"][split]["far"] >= 10
+        card = (out / "models" / name / "model.toml").read_text("utf-8")
+        assert "[known]" not in card and m["fault"] not in card
+
+
+def test_a_metric_where_lower_is_better(auto, tmp_path):
+    found = broken_models.build_any(auto[0], tmp_path / "t")
+    assert found["metric"] == "mse"
+    assert all(m["correct"]["val"] > 1.4 * found["healthy"]["val"]["mse"] for m in found["models"].values())
+
+
+def test_a_metric_that_is_not_there_is_said(auto, tmp_path):
+    for metric, said in (("nope", "There are: mse"), ("broken", "cannot be the main")):
+        with pytest.raises(SystemExit, match=said):
+            broken_models.build_any(auto[0], tmp_path / metric, metric=metric)
+
+
+def test_the_trial_of_any_model(auto, fake, tmp_path):
+    _, out = auto
+    name = sorted(answers(out)["models"])[0]
+    fake.replies = [lambda n: {"action": "propose", "tool": "", "args": "{}", "summary": "s",
+                               "edits": [{"statement": "decoder.2.bias[0] += 0.05", "reason": "r"}]}]
+    assert not fake.sent and llm_trial.estimate(out, client(fake), "claude-sonnet-5-6")
+    assert not fake.sent
+    go = lambda **kw: llm_trial.run(out, tmp_path, client(fake), model="claude-sonnet-5-6", attempts=1, max_usd=50, only=[name], **kw)
+    rows = go()
+    assert [r["arm"] for r in rows] == ["full", "tools"] and all(r["error"] is None for r in rows), rows
+    for r in rows:
+        assert r["metric"] == "far" and r["zone"]["changed"] == 1
+        for label in ("test", "confirm"):
+            assert r["recovered"][label] == llm_trial.share_of(r["healthy"][label], r["broken"][label], r["correct"][label])
+            assert {"mse", "mae", "fdr", "far"} <= set(r["figures"]["correct"][label])
+    assert "Current weights" in fake.sent[0]["messages"][0]["content"]
+    text = llm_trial.table(rows)
+    assert "(far)" in text and "| fdr |" in text
+    sent = len(fake.sent)
+    assert go() == rows and len(fake.sent) == sent
+    assert len(go(metric="mse")) == 4, "another metric is another trial"
+
+
+def test_only_a_model_of_any_kind_takes_a_metric(made, fake, tmp_path):
+    with pytest.raises(SystemExit, match="--model-file"):
+        trial(made, fake, tmp_path, metric="loss")

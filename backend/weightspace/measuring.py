@@ -24,6 +24,8 @@ from .results import BROKEN, MAX_EXAMPLES, check_metrics, check_result
 FILE = "evaluation.py"
 TASKS = ("classification", "regression", "reconstruction")
 BATCH, GRID, CURVE, BINS, MAX_RECALLS, MAX_CLASSES = 1024, 72, 500, 30, 10, 50
+MAX_TOLD = 20_000  # Characters of what `describe` says.
+SHORT = 8  # Values of an array that are written in the line of an example.
 Forward = Callable[[torch.Tensor], torch.Tensor]
 Loss = Callable[[torch.Tensor, Data], torch.Tensor]
 SPLIT = {"val": ("validation", "validació"), "test": ("test", "test")}
@@ -58,6 +60,17 @@ class Network:
     def __call__(self, x: torch.Tensor) -> torch.Tensor:
         with torch.no_grad():
             return self.forward(x)
+
+
+# The names of the figures of the built-in tasks, which are known before anything is measured.
+NAMES = {
+    "classification": {"accuracy": ("Accuracy", "Precisió"), "loss": ("Loss (cross-entropy)", "Pèrdua (entropia creuada)")},
+    "regression": {"mse": ("Mean squared error", "Error quadràtic mitjà"), "mae": ("Mean absolute error", "Error absolut mitjà"),
+                   "r2": ("R²", "R²")},
+    "reconstruction": {"mse": ("Reconstruction error (squared)", "Error de reconstrucció (quadràtic)"),
+                       "mae": ("Reconstruction error (absolute)", "Error de reconstrucció (absolut)"),
+                       "fdr": ("Detected faults (FDR)", "Fallades detectades (FDR)"), "far": ("False alarms (FAR)", "Falses alarmes (FAR)")},
+}
 
 
 def _both(en: str, ca: str) -> dict[str, str]:
@@ -206,6 +219,8 @@ class Measurer:
             raw, where = self._builtin(forward, data, split, progress, True), ("Result", "Resultat")
         if isinstance(raw.get("examples"), list):
             raw["examples"] = raw["examples"][:MAX_EXAMPLES]
+            if self.code and data:
+                raw["examples"] = _numbered(raw["examples"], data.ids)
         # A built-in task leaves out the figures that these examples cannot give, such as the hits of a class that is not there.
         declared = self.metrics
         if not self.code:
@@ -254,8 +269,11 @@ class Measurer:
                 bad = (~torch.isfinite(got.reshape(len(got), -1))).any(1)
                 if bad.any():
                     en, ca = name(start + int(bad.nonzero()[0]))
-                    raise Problem(f"With these weights the network gives values that are not finite for {en}: it cannot be evaluated.",
-                                  f"Amb aquests pesos, la xarxa dona valors no finits per a {ca}: no es pot avaluar.", 422)
+                    problem = Problem(f"With these weights the network gives values that are not finite for {en}: it cannot be evaluated.",
+                                      f"Amb aquests pesos, la xarxa dona valors no finits per a {ca}: no es pot avaluar.", 422)
+                    # Which example it is may say something of the confirmation half: only the user is told.
+                    problem.told = "With these weights the network gives values that are not finite: it cannot be evaluated."
+                    raise problem
                 out.append(got)
                 progress(share * min(1.0, (start + len(piece)) / len(x)))
         return torch.cat(out)
@@ -299,8 +317,8 @@ class Measurer:
         classes = self._classes(self._y("val")).unique().tolist()
         recalls = [_percent(f"recall_{c}", f"Hits of class {self._class_name(c)}", f"Encerts de la classe {self._class_name(c)}")
                    for c in classes] if len(classes) <= MAX_RECALLS else []
-        return [_percent("accuracy", "Accuracy", "Precisió"), *recalls,
-                _metric("loss", "Loss (cross-entropy)", "Pèrdua (entropia creuada)", example=0.2), self._broken()]
+        names = NAMES["classification"]
+        return [_percent("accuracy", *names["accuracy"]), *recalls, _metric("loss", *names["loss"], example=0.2), self._broken()]
 
     def _scores(self, out: torch.Tensor, y: torch.Tensor) -> tuple[bool, bool]:
         """Whether there is a single output per example, and whether the outputs are already probabilities."""
@@ -390,9 +408,9 @@ class Measurer:
     def _regression_metrics(self) -> list[dict[str, Any]]:
         if self.dataset.take("val").y is None:
             raise Problem("Regression needs “y”, the target of each example.", "La regressió necessita «y», l'objectiu de cada exemple.", 422)
-        return [_metric("mse", "Mean squared error", "Error quadràtic mitjà", example=0.1),
-                _metric("mae", "Mean absolute error", "Error absolut mitjà", example=0.2),
-                _metric("r2", "R²", "R²", better="max", low=None, high=1, example=0.9)]
+        names = NAMES["regression"]
+        return [_metric("mse", *names["mse"], example=0.1), _metric("mae", *names["mae"], example=0.2),
+                _metric("r2", *names["r2"], better="max", low=None, high=1, example=0.9)]
 
     def _regression(self, out: torch.Tensor, data: Data) -> dict[str, Any]:
         a, b = self._aligned(out, data.y, "y")
@@ -425,15 +443,15 @@ class Measurer:
         return y.reshape(-1)
 
     def _reconstruction_metrics(self) -> list[dict[str, Any]]:
-        out = [_metric("mse", "Reconstruction error (squared)", "Error de reconstrucció (quadràtic)", example=0.1),
-               _metric("mae", "Reconstruction error (absolute)", "Error de reconstrucció (absolut)", example=0.2)]
+        names = NAMES["reconstruction"]
+        out = [_metric("mse", *names["mse"], example=0.1), _metric("mae", *names["mae"], example=0.2)]
         y = self._labels()
         if y is None or self.options.get("threshold") is None:
             return out
         if (y != 0).any():
-            out.append(_percent("fdr", "Detected faults (FDR)", "Fallades detectades (FDR)"))
+            out.append(_percent("fdr", *names["fdr"]))
         if (y == 0).any():
-            out.append(_percent("far", "False alarms (FAR)", "Falses alarmes (FAR)", "min"))
+            out.append(_percent("far", *names["far"], "min"))
         return [*out, self._broken()]
 
     def _reconstruction(self, out: torch.Tensor, data: Data) -> dict[str, Any]:
@@ -497,20 +515,38 @@ class Measurer:
         errors = sorted((x for x in examples if "error" in x), key=lambda x: -x["error"])
         return sorted(x["id"] for x in errors[:math.ceil(len(errors) / 4)])
 
+    def narrate(self, data: Data | None, result: dict[str, Any], part: str | None) -> str:
+        """What the `describe(data, result, ctx)` of the evaluation.py says to an LLM."""
+        text = self.code.call(self.code.get("describe"), data, result, Context(self.folder, self.options, "val", part))
+        if not isinstance(text, str):
+            raise Problem(f"{FILE}: “describe” must return a text, not {type(text).__name__}.",
+                          f"{FILE}: «describe» ha de tornar un text, no {type(text).__name__}.", 422)
+        text = text.encode("utf-8", "replace").decode()
+        return text if len(text) <= MAX_TOLD else text[:MAX_TOLD - 10] + "\n… (cut)"
+
     def describe(self, data: Data, i: int) -> str:
-        """The `i`th example of `data`, in a line."""
-        text = f"x={_short(data.x[i])}"
+        """The `i`th example of `data`, in a line. Inputs of many values are left out: a few of them tell nothing."""
+        out = [f"x={_short(data.x[i])}"] if data.x[i].numel() <= SHORT else []
         if data.y is not None:
             if self.task == "classification" and not self.code:
-                text += f", class={self._class_name(int(data.y[i].item()))}"
+                c = int(data.y[i].item())
+                out.append(f"class={self._class_name(c)}" + (f" ({c})" if self.dataset.classes else ""))  # The output is the number.
             elif self.options.get("labels"):
-                text += f", label={_short(data.y[i])}"
+                out.append(f"label={_short(data.y[i])}")
             else:
-                text += f", target={_short(data.y[i])}"
-        return text
+                out.append(f"target={_short(data.y[i])}")
+        return ", ".join(out)
 
 
-def _short(t: torch.Tensor, most: int = 8) -> str:
+def _numbered(examples: list, ids: list[int]) -> list:
+    """An evaluation.py that numbers the examples it was given by their place (0, 1…) means these ids: on a half they differ."""
+    given = [x.get("id") if isinstance(x, dict) else None for x in examples]
+    if not all(type(i) is int and 0 <= i < len(ids) for i in given) or set(given) <= set(ids):
+        return examples
+    return [{**x, "id": ids[x["id"]]} for x in examples]
+
+
+def _short(t: torch.Tensor, most: int = SHORT) -> str:
     values = [f"{v:.3f}" if isinstance(v, float) else str(v) for v in t.reshape(-1)[:most].tolist()]
     if t.ndim == 0:
         return values[0]

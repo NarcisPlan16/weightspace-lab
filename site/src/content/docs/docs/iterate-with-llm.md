@@ -11,7 +11,39 @@ In automatic mode you confirm the first request and the limits. The others can b
 
 ## Your own network
 
-Any network that is [measured](/weightspace-lab/docs/measure-your-network/) can be iterated on, in both modes. For now, what the LLM is told about your own network is plain text: its layers, the figures and some examples in a line each. Queries and trials need the network to run on this computer and data, so not a server evaluation.
+Any network that is [measured](/weightspace-lab/docs/measure-your-network/) can be iterated on, in both modes. Queries and trials need the network to run on this computer and data, so not a server evaluation. [Bring your own network](/weightspace-lab/docs/bring-your-own-network/) follows one from start to end.
+
+## What the LLM is sent
+
+This is what the default protocol sends for a measured network opened from a file. **Review the request** shows the exact text before it leaves your computer.
+
+- **The network.** Name, task, description and names of the inputs, from the card (the first 100 inputs). Each layer with its sizes, activation and tensors, what is assumed, the notes about it and the data, and which tensors cannot be changed.
+- **The measure.** Whether the built-in task, your `evaluation.py` or your server measures it, the description of the evaluation, the threshold, and each metric with its name, unit and whether higher or lower is better.
+- **The weights**, or figures of them if the network is large.
+- **Your goal**, and the criteria in automatic mode.
+- **Validation figures** of the starting weights, how many examples are correct, and up to 12 examples, the worst first: number, input (only if it has 8 values or fewer), class or target, output, error and whether it is wrong. With 2 to 20 groups, figures of each group. An [`evaluation.py` with `describe`](/weightspace-lab/docs/measure-your-network/#what-the-llm-is-told-of-the-examples) writes this part of the examples itself.
+- **The effect of a patch.** Each metric before and after, saying whether it improved or got worse, and by how much. It never says that the patch is good as a whole. Then the examples fixed and broken or, if examples are not marked right or wrong, those whose error went down and up the most.
+- **Earlier rounds**, one line each (20 at most), the discarded weights and why the last reply was not valid.
+- **Answers to queries and trials**, if you allow them.
+
+A [protocol](/weightspace-lab/docs/protocols/) in Python also gets data: up to 200 examples with up to 64 values of each input and target.
+
+### Large networks
+
+With more than 30 layers, the structure is told by blocks, and blocks that are alike appear once, as `×60`. The outline has at most 60 lines, and the rest is asked for with `stats`.
+
+### What is never sent
+
+- The **test set**: no input, target, group or figure of it.
+- With queries and trials, anything of the **confirmation half**, not even its figures.
+- What your code or server **prints or says in its errors**. The LLM gets a fixed sentence.
+- The **code** of `network.py` or `evaluation.py`, and the keys of your server.
+
+Whatever you write yourself in the card, in the evaluation, in the names of metrics or in what `describe` returns is sent as it is. And code of yours that reads files on its own can put anything in it.
+
+### Halves
+
+With a test split and at least two validation examples or groups, validation is split in two halves. Examples are told only of the **exploration** half. Without queries and trials, the figures, the history and the criteria are of all validation, so the confirmation half is counted in them, but none of its examples is told. With queries and trials, the confirmation half is kept completely apart.
 
 ## Without a measure
 
@@ -23,9 +55,9 @@ What the LLM receives and how its reply is read is decided by a [protocol](/weig
 
 ## Query and try
 
-With **Can query and try**, the LLM does not have to propose blindly. During a round it can read pieces of the weights and their figures, find the most influential neurons, look at activations and try changes before proposing. You set the most queries (20) and trials (5) of each round. The box is ticked by default when the weights of the model take more than 50,000 tokens. A protocol can require it or not use it.
+With **Can query and try**, the LLM does not have to propose blindly. During a round it can read pieces of the weights and their figures, find the most influential neurons (only if the evaluation has a loss; otherwise the neurons with the largest incoming weights), look at activations of exploration examples and try changes before proposing. You set the most queries (20) and trials (5) of each round. The box is ticked by default when the weights of the model take more than 50,000 tokens. A protocol can require it or not use it.
 
-- **Two halves.** The LLM only sees one half of the validation points, also in the history. The other half, confirmation, decides the criteria and the best round. The interface shows both figures. With 100 points in each half, the margin of error is still considerable: a difference of a few points may be chance.
+- **Two halves.** The LLM only sees one half of the validation examples, also in the history. The other half, confirmation, decides the criteria and the best round. The interface shows both figures. With 100 examples in each half, the margin of error is still considerable: a difference of a few points may be chance.
 - **Large networks.** With the default protocol, or a template that uses `{{weights}}`, if the weights take more tokens than the threshold under **Reply options**, they are not all sent: the LLM gets the structure, figures for each matrix and the 20 most influential neurons, and asks for what it needs.
 - **What you authorise.** You see the first request and the budget, and that authorises the whole round: the answers to its queries are sent without asking again. They appear as they happen, **Stop** ends the iteration keeping the best confirmed round, and every step is saved with the proposal.
 - **Cost.** Each step is one more request that carries the conversation so far. With Claude, prompt caching makes the repeated part cheaper, and the estimate counts it at its price.
@@ -42,7 +74,9 @@ It only compares with the rounds the backend holds in memory: if you restart it,
 
 ## Criteria
 
-Accuracy, correct predictions of each class, loss (cross-entropy) and a maximum of points broken compared with the starting version. The best round is the one meeting most conditions; on a tie, the main metric decides.
+Any metric of the evaluation can be a condition. One where higher is better takes a minimum, and one where lower is better, such as a loss or false alarms, a maximum. The broken examples, compared with the starting version, are one too when examples are marked right or wrong. The best round is the one meeting most conditions; on a tie, the main metric decides.
+
+A version that is not measured yet is measured first, before anything is asked of the LLM.
 
 ## When it stops
 

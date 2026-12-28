@@ -54,7 +54,16 @@ def call(name, *args, **options):
 
 
 class Context:
-    """The round, as data. `weights` is a dictionary of NumPy arrays, and `field` gives the same texts as a template."""
+    """The round, as data. `weights` is a dictionary of NumPy arrays, and `field` gives the same texts as a template.
+
+    Besides what `data()` of the application lists, for any network:
+    - `task`: {"name", "task", "description", "inputs"} of the card of the model.
+    - `metric_info`: [{"id", "label", "unit", "better" ("max" or "min"), "min", "max" (None: no limit)}].
+    - `blocks`: the layers nested in blocks, each {"id", "name", "kind", "params", "children"?, "layer"?}. None unless there are
+      more than 30 layers.
+    - `examples`: at most 200 of those that may be seen, the worst first: {"id", "x" (at most 64 values), "target", "output",
+      "error", "ok"}, each key only where it is known; "id" is the number that the texts and `activations` use. Those of the built-in 2D MLP are {"x", "class", "predicted"}.
+    """
 
     def __init__(self, data, weights):
         self.__dict__.update(data)
@@ -81,6 +90,8 @@ def main():
     space = {"__name__": "protocol", "__file__": FILE, "Request": Request, "Answer": Answer, "Ask": Ask, "Proposal": Proposal}
     exec(compile(job["code"], FILE, "exec"), space)
     ctx = Context(job["context"], weights)
+    for key, value in job["more"].items():  # Beside the rest, not in `__dict__`, which protocols may save or send whole.
+        setattr(Context, key, value)
     out = space["request"](ctx) if job["hook"] == "request" else space["reply"](ctx, Answer(job["answer"]))
     kind = type(out).__name__
     if type(out) not in (Request, Ask, Proposal):

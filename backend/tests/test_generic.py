@@ -328,7 +328,7 @@ def test_the_tools_read_and_try_without_measuring(net, fake):
     budget = {"queries": 3, "trials": 2, "threshold": 1}
     request = ask(net, tools=budget)
     text = told(request, system=True)
-    assert "Layers, from input to output:" in text and "Nothing is measured: nothing tells" in text
+    assert "Layers, one after another from input to output" in text and "Nothing is measured: nothing tells" in text
     assert "You only see the exploration half" not in text and "and measured" not in text
     replies = iter([{"action": "look", "tool": "stats", "args": '{"target": "0"}', "summary": "", "edits": []},
                     {"action": "try", "tool": "", "args": "", "summary": "", "edits": PATCH["edits"]},

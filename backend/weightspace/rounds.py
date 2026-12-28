@@ -12,12 +12,13 @@ from typing import Any
 import torch
 
 from .adapters import State
-from .context import Changes, Context, manual, measure_part, place
+from .context import Changes, Context, manual, measure_half, measure_part, place
 from .edits import covers
 from .i18n import both, speak, tr
 from .llm import CACHE_WRITE, LLM, MAX_TOKENS, Failure, Reply, Task, check_fits
 from .matrices import refs_of
 from .protocol import Request, converse, read_proposal
+from .remote import Lost
 from .results import score, summary, told
 from .store import Problem, Workspace, drain, resolve
 
@@ -188,11 +189,17 @@ class Run:
         s = self.spec
         # Measured again: versions saved long ago may not have every metric.
         state = self.w.state(s["base"])
-        # A slow one is not measured twice with the same.
-        self.ref = {"changes": [], "val": self.w.val(s["base"]) if self.w.adapter.can.on_demand else drain(self.w.adapter.evaluate(state, "val"))}
+        # A slow one is not measured while the preview waits, nor twice with the same.
+        if self.w.adapter.can.on_demand:
+            if not (val := self.w.evaluation(s["base"]).get("val")):
+                raise Problem("This version is not measured yet. Measure it first, and then start the automatic iteration.",
+                              "Aquesta versió encara no s'ha mesurat. Mesura-la primer i després comença la iteració automàtica.", 409)
+        else:
+            val = drain(self.w.adapter.evaluate(state, "val"))
+        self.ref = {"changes": [], "val": val}
         self.best = s["start"] or self.ref
         if s.get("tools"):
-            self.ref.update(parts_of(self.w, state))
+            self.ref.update({p: measure_half(self.w, s["base"], state, p) for p in ("explore", "confirm")})  # Kept for the next one.
             if self.best is not self.ref:
                 new = resolve(state, self.best.get("ops", []), self.best["changes"], self.best.get("excluded", []))
                 self.best = {**self.best, **parts_of(self.w, new)}
@@ -262,7 +269,13 @@ class Run:
     def measure(self, metric: str, e: dict[str, Any], half: str = "confirm") -> float:
         """With tools, criteria are decided on the half of validation the LLM never sees."""
         key = half if half in e else "val"
-        return score(metric, self.ref[key], e[key])
+        try:
+            return score(metric, self.ref[key], e[key])
+        except KeyError:  # Such as the hits of a class that has no example in one half.
+            raise Problem(f"The metric “{self.named(metric)}” cannot be computed on half of validation. Choose another one, "
+                          "or iterate without “Can query and try”.",
+                          f"La mètrica «{self.named(metric)}» no es pot calcular en una meitat de la validació. Tria'n una altra, "
+                          "o itera sense «Pot consultar i provar».", 422) from None
 
     def choose(self, e: dict[str, Any]) -> dict[str, Any]:
         """The best after a new round: this one, the previous best or an earlier one."""
@@ -427,6 +440,9 @@ class Run:
                 self.record(s, text, reply.text, summary, tr("Stopped by hand.", "Aturat a mà."), steps=self.steps)
                 raise
             except Problem as x:
+                if isinstance(x, Lost) and x.status in (503, 504):  # Without the server no proposal can be measured: asking again only costs.
+                    self.record(s, text, reply.text, summary, x.message, steps=self.steps)
+                    raise
                 entry["error"], self.error = x.message, x
                 invalid, stalled = invalid + 1, stalled + 1
             entry["proposal"] = self.record(s, text, reply.text, summary, entry["error"], [self.result(e)] if e else [],

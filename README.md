@@ -51,6 +51,8 @@ With an external provider, the app shows the full request and does not send it u
 
 ## Iterate with the LLM
 
+It works with the 2D MLP and with any network that is measured: [Bring your own network](site/src/content/docs/docs/bring-your-own-network.md) is a complete example, and [what is sent](site/src/content/docs/docs/iterate-with-llm.md) says what leaves your computer.
+
 - **Round by round.** Once the patch is evaluated, the next request tells the LLM what it fixed and what it broke. Every evaluated round is kept in a list and can be restored.
 - **Automatic.** You set a main metric and, if you like, more conditions. The app proposes and evaluates on its own until all of them are met on validation. The best round is left as a draft: saving it is up to you. It needs a measure. For a network that is not measured the LLM proposes round by round and nobody has measured the effect.
 - **Protocols.** You decide what the LLM gets and how its reply is read, with a text template and, if needed, Python. See [LLM exchange protocols](site/src/content/docs/docs/protocols.md).
@@ -59,7 +61,7 @@ With an external provider, the app shows the full request and does not send it u
 
 **Log.** Every LLM reply, valid or not, is kept in `data/proposals` with the request, the literal reply, the error if any and the validation results of everything evaluated from it. Never anything from the test set. The reply can be read in saved versions.
 
-**Criteria.** With the 2D MLP you can combine accuracy, correct predictions of each class, loss (cross-entropy) and a maximum of points broken compared with the starting version. The best round is the one meeting most conditions; on a tie, the main metric decides.
+**Criteria.** You can combine any metrics of the evaluation, higher or lower being better, and a maximum of examples broken compared with the starting version. With the 2D MLP they are accuracy, correct predictions of each class, loss (cross-entropy) and broken points. The best round is the one meeting most conditions; on a tie, the main metric decides.
 
 **When it stops.** All controls are in the form and an empty field means no limit:
 

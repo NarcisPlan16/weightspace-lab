@@ -2,7 +2,8 @@
 
     python evaluation_server.py --data data.npz --activations tanh,identity --model original.pt
 
-It measures how well a network of linear layers reconstructs the data: `x` in the .npz (and `y`, if the target is not x;
+It measures how well a network of linear layers reconstructs the data: `x` in the .npz (and `y`, if the target is not x: with
+one value per example it is taken as a label and left out;
 `split` with "val"/"test" per row, or `x_val`, `x_test`...). In the evaluation of the app: url = "http://localhost:9000".
 To ask for a key, set EVALUATION_SERVER_KEY before starting it, and name the same key in the evaluation (`key_env`).
 
@@ -66,7 +67,9 @@ def read_split(data, split):
     elif split != "val" or "x" not in data:
         return None
     x = torch.from_numpy(data[f"x{suffix}"][rows]).float()
-    y = torch.from_numpy(data[f"y{suffix}"][rows]).float() if f"y{suffix}" in data else x
+    # One value per example is a label, such as normal or faulty, and not what the network has to give.
+    given = f"y{suffix}" in data and data[f"y{suffix}"].ndim > 1
+    y = torch.from_numpy(data[f"y{suffix}"][rows]).float() if given else x
     return (x, y) if len(x) else None
 
 

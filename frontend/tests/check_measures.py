@@ -503,13 +503,14 @@ def importing(page, expect):
 
 
 def iteration(page, expect):
-    """Metrics without limits take any target."""
+    """Metrics without limits take any target, and a version without figures is measured before the iteration is asked for."""
     provider = {"id": "claude", "label": "Claude", "local": False, "host": "api.anthropic.com", "error": None,
                 "models": [{"id": "m", "name": "M", "price": None, "max_tokens": None, "context": None, "efforts": []}]}
     page.route("**/api/llm", lambda r: r.fulfill(json=[provider]))
     backend = start(page, expect)
     page.route("**/api/models/ae/preview", lambda r: (backend.asked.append(("POST", "/preview", r.request.post_data_json, {})),
                                                       r.fulfill(json={"id": "p", "local": False, "url": "https://api.anthropic.com/v1/messages", "request": {}})))
+    backend.hold = False
     page.get_by_role("tab", name="Proposal").click()
     page.get_by_role("button", name="Automatic").click()
     page.get_by_label("Main metric").select_option("mse")
@@ -518,6 +519,7 @@ def iteration(page, expect):
     target.fill("-3")
     page.get_by_role("button", name="Review and start").click()
     expect(page.locator(".preview")).to_be_visible()
+    assert [c[1] for c in backend.asked if c[1].endswith(("/measure", "/preview"))] == ["/versions/original/measure", "/preview"], backend.asked
     assert backend.calls("/preview")[0][2]["auto"]["criteria"] == [{"metric": "mse", "target": -3}]
 
 

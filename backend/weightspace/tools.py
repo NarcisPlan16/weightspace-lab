@@ -24,6 +24,7 @@ MAX_NEURONS = 20
 MAX_POINTS = 8
 MAX_DETAIL = 64  # Above this, activations are summarised.
 SAMPLE = 12  # Changed weights listed by `try`.
+NAMES = 40  # Layers or parameters listed in an error, where there may be hundreds.
 LISTED = 20  # Statements and changed parameters listed by `try`, to leave room for the results.
 
 Finalize = Callable[[list[Op]], State]
@@ -47,6 +48,8 @@ class Tools:
 
     def __init__(self, adapter: Adapter, base: State, finalize: Finalize | None = None, limits: Limits = LIMITS):
         self.adapter, self.base, self.limits = adapter, base, limits
+        self.telling = getattr(adapter, "telling", False)  # It is not drawn on a plane, so it has examples and not points.
+        self.one, self.arg = ("example", "examples") if self.telling else ("point", "points")
         self.finalize = finalize or (lambda ops: apply_ops(base, ops))
         self.state = self.finalize([])
         self._before: dict[str, Any] | None = None
@@ -61,25 +64,34 @@ class Tools:
                       {"target": "A parameter name, or the identifier of a layer or block of the model."}),
         }
         if adapter.can.inspect:
+            wrong = "wrong (or worst) exploration examples" if self.telling else "misclassified exploration points"
+            influence = ("`error_influence` is the gradient of the loss with respect to each activation times the activation, "
+                         f"summed over the {wrong}: a first-order estimate of what scaling that activation would do (positive: "
+                         "making it smaller should lower the loss). It is not a measurement; check with `try`.")
+            by = "\"error_influence\" (hidden layers only) or \"norm\" (of incoming weights)."
+            self.loss = getattr(adapter, "has_loss", True)
+            if not self.loss:
+                influence, by = "By the norm of their incoming weights.", "\"norm\"."
             self._tools["top_neurons"] = (
-                self._top, "The neurons of a layer that stand out. `error_influence` is the gradient of the loss with respect "
-                "to each activation times the activation, summed over the misclassified exploration points: a first-order "
-                "estimate of what scaling that activation would do (positive: making it smaller should lower the loss). "
-                "It is not a measurement; check with `try`.",
-                {"layer": "Layer identifier.", "by": "\"error_influence\" (hidden layers only) or \"norm\" (of incoming weights).",
-                 "n": f"How many, at most {MAX_NEURONS}. 10 if omitted."})
+                self._top, f"The neurons of a layer that stand out. {influence}",
+                {"layer": "Layer identifier.", "by": by, "n": f"How many, at most {MAX_NEURONS}. 10 if omitted."})
             self._tools["activations"] = (
-                self._activations, "Values of the neurons of a layer on some exploration points. "
+                self._activations_of if self.telling else self._activations,
+                f"Values of the neurons of a layer on some exploration {self.arg}. "
                 f"Layers of more than {MAX_DETAIL} neurons are summarised.",
-                {"layer": "Layer identifier.", "points": f"Up to {MAX_POINTS} indices of exploration points, from 0."})
-        tried = ("and measures the result on the exploration points: weights changed, a sample of values before and after, "
-                 "metrics, points fixed and broken." if adapter.can.measure else
+                {"layer": "Layer identifier.", self.arg: f"Up to {MAX_POINTS} indices of exploration {self.arg}, from 0."})
+        tried = (f"and measures the result on the exploration {self.arg}: weights changed, a sample of values before and after, "
+                 f"metrics, {self.arg} fixed and broken{' or whose error changed most' if self.telling else ''}." if adapter.can.measure else
                  "to tell what they change: how many weights and a sample of values before and after. Nothing is measured.")
         self._tools["try"] = (
             self._try, f"Applies statements to the current weights without keeping them, {tried} "
             "Check that the values have the order of magnitude you meant.",
             {"statements": "List of statements such as `name[0:3, 2] *= 0.5`, `name[1] = -35` or `name[0:2] += [1, 2]`. "
                            "Each call starts again from the current weights."})
+
+    def known(self, result: dict[str, Any]) -> None:
+        """The measurement of the current weights, where someone already has it."""
+        self._before = result
 
     @property
     def _part(self) -> dict[str, str]:
@@ -112,9 +124,13 @@ class Tools:
 
     # ---- weights
 
+    def _names(self, names: Any) -> str:
+        names = list(names)
+        return ", ".join(names if not self.telling or len(names) <= NAMES else [*names[:NAMES], "…"])
+
     def _param(self, name: Any) -> torch.Tensor:
         if not isinstance(name, str) or name not in self.state:
-            raise _bad(f"There is no parameter “{name}”. Parameters: {', '.join(self.state)}.")
+            raise _bad(f"There is no parameter “{name}”. Parameters: {self._names(self.state)}.")
         return self.state[name]
 
     def _read(self, param: str, rows: list[int] | None = None, cols: list[int] | None = None,
@@ -206,7 +222,7 @@ class Tools:
     def _layer(self, layer: Any) -> dict[str, Any]:
         layers = {x["id"]: x for x in self.adapter.structure()["layers"]}
         if not isinstance(layer, str) or layer not in layers:
-            raise _bad(f"There is no layer “{layer}”. Layers: {', '.join(layers)}.")
+            raise _bad(f"There is no layer “{layer}”. Layers: {self._names(layers)}.")
         return layers[layer]
 
     def _top(self, layer: str, by: str, n: int = 10) -> str:
@@ -214,34 +230,40 @@ class Tools:
         if not (_whole(n) and 1 <= n <= MAX_NEURONS):
             raise _bad(f"n goes from 1 to {MAX_NEURONS}.")
         if by == "norm":
-            incoming = next((p["name"] for p in info["params"] if p["role"] == "weight" and len(p["shape"]) == 2), None)
+            incoming = next((p["name"] for p in info["params"] if p["role"] == "weight" and len(p["shape"]) >= 2), None)
             if not incoming:
                 raise _bad(f"{layer} has no matrix of incoming weights.")
-            values = self.state[incoming].detach().double().norm(dim=1)
-            title = f"Neurons of {layer} with the largest norm of incoming weights:"
-        elif by == "error_influence":
+            values = self.state[incoming].detach().double().flatten(1).norm(dim=1)
+            channels = " (a neuron is an output channel)" if self.state[incoming].dim() > 2 else ""
+            title = f"Neurons of {layer}{channels} with the largest norm of incoming weights:"
+        elif by == "error_influence" and self.loss:
             values = self.adapter.influence(self.state, layer)
             title = f"Neurons of {layer} by error influence (first-order estimate, largest size first):"
         else:
-            raise _bad("`by` is \"error_influence\" or \"norm\".")
+            raise _bad("`by` is \"error_influence\" or \"norm\"." if self.loss else "`by` is \"norm\".")
         top = values.abs().argsort(descending=True)[:n].tolist()
         return "\n".join([title, *(f"neuron {i}: {_num(float(values[i]))}" for i in top)])
 
+    def _activations_of(self, layer: str, examples: list[int]) -> str:
+        return self._activations(layer, examples)
+
     def _activations(self, layer: str, points: list[int]) -> str:
-        self._layer(layer)
+        info = self._layer(layer)
         x, labels = self.adapter.exploration()
         if not (isinstance(points, list) and 1 <= len(points) <= MAX_POINTS
                 and all(_whole(i) and 0 <= i < len(labels) for i in points)):
-            raise _bad(f"`points` is a list of 1 to {MAX_POINTS} indices from 0 to {len(labels) - 1}.")
+            raise _bad(f"`{self.arg}` is a list of 1 to {MAX_POINTS} indices from 0 to {len(labels) - 1}.")
         values = self.adapter.activations(self.state, layer, x[points])
         units = values.shape[1]
         lines = [f"Activations of {layer}, {units} neurons."]
+        if self.telling and any(p["role"] == "weight" and len(p["shape"]) > 2 for p in info["params"]):
+            lines.append("A neuron is an output channel: each value is its mean over the positions.")
         for i, v in zip(points, values.double()):
             if units <= MAX_DETAIL:
-                lines.append(f"point {i} {labels[i]}: {' '.join(map(_num, v.tolist()))}")
+                lines.append(f"{self.one} {i}{' ' if labels[i] else ''}{labels[i]}: {' '.join(map(_num, v.tolist()))}")
                 continue
             top = v.abs().argsort(descending=True)[:8].tolist()
-            lines.append(f"point {i} {labels[i]}: mean {_num(float(v.mean()))}, std {_num(float(v.std()))}, "
+            lines.append(f"{self.one} {i}{' ' if labels[i] else ''}{labels[i]}: mean {_num(float(v.mean()))}, std {_num(float(v.std()))}, "
                          f"min {_num(float(v.min()))}, max {_num(float(v.max()))}; largest: "
                          + ", ".join(f"neuron {j} {_num(float(v[j]))}" for j in top))
         return "\n".join(lines)
@@ -296,6 +318,11 @@ class Tools:
         if self._before is None:
             self._before = self._measure(self.state)
         before, result = self._before, self._measure(after)
+        if self.telling:  # The effect already lists every metric.
+            effect = self.adapter.llm_effect(before, result)
+            if any(self.state[k] is not self.base[k] for k in self.base):  # With what was set by hand.
+                effect = effect.replace("with the starting weights -> with the patch", "before these statements -> after them", 1)
+            return "\n".join([*lines, effect])
         lines.append("Exploration metrics, before -> after:" if self._part else "Validation metrics, before -> after:")
         lines += [f"{m['id']}: {_num(score(m['id'], before, before))} -> "
                   f"{_num(score(m['id'], before, result))}" for m in self.adapter.metrics()]

@@ -2,7 +2,7 @@ import { Square, TriangleAlert } from 'lucide-react'
 import { useState } from 'react'
 import { call, type Model, type Run } from './api'
 import { grouped, t } from './i18n'
-import { amount, clock, sign, usd } from './model'
+import { amount, clock, keyOf, sign, usd } from './model'
 import { Provenance } from './Provenance'
 import { marginNote, partsText, Steps } from './Steps'
 import { noun } from './views'
@@ -11,6 +11,8 @@ export default function RunPanel({ model, run, here }: { model: Model; run: Run;
   const [error, setError] = useState('')
   const live = run.status === 'running', { limits, tokens } = run
   const invalid = run.rounds.filter(r => r.error)
+  /** Its figures are of a network or an evaluation that is not the one in use. */
+  const outdated = !!model.evaluating?.key && run.rounds.some(r => r.val?.measured_with && keyOf(r.val) !== model.evaluating!.key)
   const of = (now: string, max: string | null) => max ? `${now} ${t('of', 'de')} ${max}` : now
   const met = (ok: boolean) => ok ? t('met', 'es compleix') : t('not met', 'no es compleix')
   return (
@@ -36,13 +38,17 @@ export default function RunPanel({ model, run, here }: { model: Model; run: Run;
         <p className="muted small">{marginNote(model)}</p>
       </>}
       {run.warning && <p className="warn" role="status"><TriangleAlert size={16} aria-hidden />{run.warning}</p>}
+      {!live && outdated && <p className="warn" role="status"><TriangleAlert size={16} aria-hidden />{t('These figures were measured with the network or the evaluation as it was before. Evaluate the patch again to have the present ones.',
+        "Aquestes xifres es van mesurar amb la xarxa o l'avaluació d'abans. Torna a avaluar la millora per tenir les d'ara.")}</p>}
       {!live && <p>{run.best === null
         ? t('No round improved on the starting point, and the patch has not changed.', 'Cap ronda no ha millorat el punt de partida, i la millora no ha canviat.')
         : t(`The best is round ${run.best} of this iteration.`, `La millor és la ronda ${run.best} d'aquesta iteració.`)}
         {run.best !== null && run.tools && model.can.halves && t(' The criteria are measured on the confirmation half, which the LLM has not seen. The result that counts is the test one, computed on saving.',
           " Els criteris es mesuren amb la meitat de confirmació, que l'LLM no ha vist. El resultat que compta és el de la prova, que es calcula en desar.")}
-        {run.best !== null && !(run.tools && model.can.halves) && ` ${model.can.examples ? t(`The criteria are measured on ${noun(model).many} the LLM has seen.`, `Els criteris es mesuren amb els ${noun(model).molts} que l'LLM ha vist.`)
-          : t('The criteria are measured on data the LLM has seen.', "Els criteris es mesuren amb dades que l'LLM ha vist.")} ${t('The result that counts is the test one, computed on saving.', 'El resultat que compta és el de la prova, que es calcula en desar.')}`}</p>}
+        {run.best !== null && !run.tools && model.card && model.can.halves && t(' The criteria are measured on all of validation, whose figures the LLM has seen.', " Els criteris es mesuren amb tota la validació, i l'LLM n'ha vist les xifres.")}
+        {run.best !== null && !(model.card && model.can.halves) && !(run.tools && model.can.halves) && ` ${model.can.examples ? t(`The criteria are measured on ${noun(model).many} the LLM has seen.`, `Els criteris es mesuren amb els ${noun(model).molts} que l'LLM ha vist.`)
+          : t('The criteria are measured on data the LLM has seen.', "Els criteris es mesuren amb dades que l'LLM ha vist.")}`}
+        {run.best !== null && !(run.tools && model.can.halves) && ` ${t('The result that counts is the test one, computed on saving.', 'El resultat que compta és el de la prova, que es calcula en desar.')}`}</p>}
       {run.reason === 'stopped' && <p className="note">{t('If a request was in progress, its reply is discarded, but the provider may bill it and it is not in the cost.', 'Si hi havia una petició en curs, la resposta es descarta, però el proveïdor la pot cobrar i no surt al cost.')}</p>}
       {invalid.length > 0 && <ul className="note">{invalid.map(r => <li key={r.n}>{t('Round', 'Ronda')} {r.n}: {r.error}</li>)}</ul>}
       {error && <p className="error" role="alert">{error}</p>}

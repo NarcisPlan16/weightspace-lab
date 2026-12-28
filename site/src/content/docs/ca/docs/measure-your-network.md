@@ -91,6 +91,43 @@ def loss(output, data):
 
 S'executa en un procés a part amb un temps màxim, 600 s per defecte (**Temps màxim d'una mesura**). Llegeix [Seguretat](#seguretat).
 
+### Què s'explica dels exemples a l'LLM
+
+Quan [iteres amb un LLM](/weightspace-lab/ca/docs/iterate-with-llm/), l'aplicació descriu alguns exemples un per un. Si una llista no és el que ajuda, afegeix `describe(data, result, ctx)` a l'`evaluation.py` i torna un text. Afegeix això al de dalt:
+
+```python title="evaluation.py"
+def describe(data, result, ctx):
+    mixed = {}
+    for true, x in zip(data.y.tolist(), result["examples"]):
+        if not x["ok"]:
+            mixed[true, x["output"]] = mixed.get((true, x["output"]), 0) + 1
+    lines = [f"- class {a} taken for class {b}: {n} examples" for (a, b), n in sorted(mixed.items(), key=lambda p: -p[1])]
+    return "\n".join(["Mistakes in the exploration half:", *lines])
+```
+
+Amb les dades de `make.py`, la petició diu:
+
+```text
+Validation with the starting weights: accuracy 32.5.
+65 correct out of 200 examples.
+Mistakes in the exploration half:
+- class 1 taken for class 2: 29 examples
+- class 0 taken for class 2: 22 examples
+- class 2 taken for class 1: 7 examples
+- class 0 taken for class 1: 5 examples
+- class 2 taken for class 0: 3 examples
+- class 1 taken for class 0: 3 examples
+```
+
+- `data` i `result` són dels pesos de partida sobre els exemples que es poden explicar: la meitat d'exploració, o tota la validació si no hi ha meitats. `result` té `metrics` i, si `evaluate` els dona, `examples`. `ctx` és com a `evaluate`.
+- El text substitueix la llista d'exemples i les xifres per grup. Les xifres de les mètriques hi continuen, i després d'una millora l'LLM encara rep els exemples arreglats i espatllats, amb la seva línia. Un protocol en Python continua rebent `ctx.examples`.
+- 20 000 caràcters com a màxim; la resta es talla.
+- Si falla o no torna un text, se t'explica per què i l'LLM rep els exemples de sempre.
+
+:::caution
+**El que torna `describe` s'envia a l'LLM**, que pot ser un servei extern. L'aplicació no ho filtra. No hi posis res que no pugui sortir del teu ordinador, i no hi llegeixis dades de prova ni altres fitxers.
+:::
+
 ## Un servidor: l'endpoint
 
 Si la mesura s'ha de fer en un altre lloc, com ara en una màquina amb GPU o en la que té les dades, escriu un servidor. Crea l'avaluació amb **Servidor**, amb l'**Adreça del servidor** i, si demana clau, el **Nom de la clau**: la clau va al fitxer `.secrets` o en una variable d'entorn amb aquest nom.
@@ -157,13 +194,13 @@ Una vista d'un altre tipus no es dibuixa.
 
 ## Mesurar
 
-L'**Original** no es mesura en obrir un model, perquè pot trigar: prem **Mesura**. Una millora es mesura amb **Avalua**, només a validació. En desar una versió es conserva aquest resultat i després es mesura el test. **Torna a mesurar** repeteix la mesura, i **Cancel·la** l'atura.
+L'**Original** no es mesura en obrir un model, perquè pot trigar: prem **Mesura**. Una millora es mesura amb **Avalua**, només a validació. En desar una versió es conserva aquest resultat i després es mesura la prova. **Torna a mesurar** repeteix la mesura, i **Cancel·la** l'atura.
 
 Canviar d'avaluació o de xarxa no reescriu els resultats antics. Es conserven a part a **Mesurat amb**, i els resultats mesurats de maneres diferents no es comparen mai.
 
 ## Una xifra coneguda
 
-Si saps d'un altre lloc un resultat dels pesos originals, escriu-lo a la **Fitxa**, a **Una xifra que coneixes**: la mètrica, el valor i si era a validació o a test. A `model.toml`:
+Si saps d'un altre lloc un resultat dels pesos originals, escriu-lo a la **Fitxa**, a **Una xifra que coneixes**: la mètrica, el valor i si era a validació o a prova. A `model.toml`:
 
 ```toml
 [known]
@@ -189,9 +226,9 @@ També s'accepta un sol resultat, amb `metrics`: aleshores dius si era de valida
 
 L'LLM pot aprendre de les dades de les quals se li parla, i l'aplicació en separa dues coses:
 
-- **Test.** Sense test no hi ha res que la iteració no hagi vist, i per això surt un avís: una millora mesurada a validació pot no ser real.
-- **Dues meitats.** Amb test i almenys dos exemples (o grups) de validació, la validació es parteix un cop, sempre igual. A les consultes i proves l'LLM en veu una meitat i l'altra decideix.
-- **Grups.** Un grup mai és a les dues meitats. Sense `group`, els exemples es donen per independents; si no ho són, com les mostres d'una mateixa execució, les xifres semblen millors del que són. Un grup que és a validació i a test també fa sortir un avís.
+- **Prova.** Sense prova no hi ha res que la iteració no hagi vist, i per això surt un avís: una millora mesurada a validació pot no ser real.
+- **Dues meitats.** Amb prova i almenys dos exemples (o grups) de validació, la validació es parteix un cop, sempre igual. A les consultes i proves l'LLM en veu una meitat i l'altra decideix.
+- **Grups.** Un grup mai és a les dues meitats. Sense `group`, els exemples es donen per independents; si no ho són, com les mostres d'una mateixa execució, les xifres semblen millors del que són. Un grup que és a validació i a prova també fa sortir un avís.
 
 ## Canvi de la sortida sense dades
 

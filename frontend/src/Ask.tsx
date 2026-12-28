@@ -2,7 +2,8 @@ import { Plus, RefreshCw, Send, Sparkles, TriangleAlert, X } from 'lucide-react'
 import { Fragment, useEffect, useRef, useState, type RefObject } from 'react'
 import { call, run, type Budget, type Change, type Step, type Op, type Effort, type Limits, type Preview, type Proposal, type Protocol, type Provider, type Run } from './api'
 import { decimal, grouped, lang, quoted, t } from './i18n'
-import { items, plural, sign, signature } from './model'
+import { lacking } from './Measures'
+import { aim, amount, items, plural, sign, signature } from './model'
 import type { Props } from './Patch'
 import { kindOf } from './Protocols'
 import { effortName } from './Provenance'
@@ -40,7 +41,7 @@ interface AskProps extends Props {
   onProtocol: (id: string) => void; onReload: () => Promise<void>; onManage: () => void
 }
 
-export default function Ask({ model, base, draft, fresh, keep, goal, setGoal, protocols, protocol, failed, opener, onProtocol, onReload, onManage, onProposal, onRun, onError }: AskProps) {
+export default function Ask({ model, base, draft, fresh, keep, measuring, onMeasure, onCancelMeasure, onRefresh, goal, setGoal, protocols, protocol, failed, opener, onProtocol, onReload, onManage, onProposal, onRun, onError }: AskProps) {
   const { metrics, can: { measure } } = model
   const [providers, setProviders] = useState<Provider[] | null>(null)
   const [pid, setPid] = useState(pref().provider ?? '')
@@ -50,12 +51,16 @@ export default function Ask({ model, base, draft, fresh, keep, goal, setGoal, pr
   const [f, setF] = useState({ ...START, input: '', output: '', tokens: '', context: String(CONTEXT) })
   /** Null until the user writes it: then it fits what the protocol accepts. */
   const [maxEdits, setMaxEdits] = useState<string | null>(null)
-  const [crit, setCrit] = useState([{ metric: metrics[0]?.id ?? '', target: '' }])
+  /** A null target is one the user has not written: the first one of a model with a card then starts from what there is now. */
+  const [crit, setCrit] = useState<{ metric: string; target: string | null }[]>([{ metric: metrics[0]?.id ?? '', target: null }])
+  /** Set once the version has been measured, to go on with what was asked for. */
+  const [resume, setResume] = useState<{ base: string; go: boolean } | null>(null)
+  const [measured, setMeasured] = useState(false)
   /** `on` is null until the user chooses: then it depends on the size of the model. */
   const [tools, setTools] = useState({ on: null as boolean | null, queries: '20', trials: '5', threshold: String(LARGE) })
   const [live, setLive] = useState<{ steps: Step[]; budget: Budget } | null>(null)
   const [preview, setPreview] = useState<Preview | null>(null)
-  const [busy, setBusy] = useState<'' | 'prep' | 'send'>('')
+  const [busy, setBusy] = useState<'' | 'measure' | 'prep' | 'send'>('')
   const [more, setMore] = useState({ stops: false, reply: false })
   const [job, setJob] = useState('')
   const [error, setError] = useState('')
@@ -78,7 +83,7 @@ export default function Ask({ model, base, draft, fresh, keep, goal, setGoal, pr
   // Provider errors come from the backend, so they are asked again in the new language.
   useEffect(load, [lang])
   useEffect(() => setError(''), [lang])
-  useEffect(() => setPreview(null), [base, goal, mid, effort, auto, f, crit, sig, fresh, tools, maxEdits, protocol?.id, lang])
+  useEffect(() => { setPreview(null); setMeasured(false) }, [base, goal, mid, effort, auto, f, crit, sig, fresh, tools, maxEdits, protocol?.id, lang])
   const onScreen = useRef(base)
   onScreen.current = base
   const mounted = useRef(true)
@@ -97,6 +102,19 @@ export default function Ask({ model, base, draft, fresh, keep, goal, setGoal, pr
   const known = provider?.models.find(m => m.id === mid)?.context
   /** The current patch goes with the request: with its effect if it is evaluated, or as it is in a model that is not measured. */
   const current = measure ? fresh : on > 0
+  const version = model.versions.find(v => v.id === base)!
+  const unmeasured = measure && !!model.can.on_demand && !version.evaluation.val
+  const now = version.evaluation.val?.metrics
+  /** The evaluated rounds that go with the request. The one on screen already goes as the current patch. */
+  const history = draft.rounds.filter(r => !fresh || r.sig !== sig).flatMap(r => r.evaluation?.id ?? []).slice(-20)
+  const along = { earlier: history.length > 0, discarded: draft.changes.some(c => !c.on) }
+  const metric = (id: string) => metrics.find(m => m.id === id) ?? metrics[0]
+  /** The criteria of the form. There are none until the metrics are known. */
+  const criteria = metrics.length ? crit.map((c, i) => {
+    const m = metric(c.metric), here = now?.[m.id]
+    const start = i === 0 && model.card && here !== undefined ? aim(m, here) : null
+    return { m, here, target: c.target ?? (start === null ? '' : decimal(String(start))) }
+  }) : []
   const again = current && draft.chain.length > 0
 
   const send = async (pre: Preview) => {
@@ -113,15 +131,15 @@ export default function Ask({ model, base, draft, fresh, keep, goal, setGoal, pr
   }
   /** Reads the automatic form. Returns the error message if something does not add up. */
   const readAuto = () => {
-    const criteria: { metric: string; target: number }[] = []
-    for (const c of crit) {
-      const m = metric(c.metric), target = dec(c.target)
+    const wanted: { metric: string; target: number }[] = []
+    for (const { m, target: written } of criteria) {
+      const target = dec(written)
       if (target === null || m.min !== null && target < m.min || m.max !== null && target > m.max || (m.integer && !Number.isInteger(target))) {
         const range = m.min !== null && m.max !== null ? t(` between ${m.min} and ${m.max}`, ` entre ${m.min} i ${m.max}`)
           : m.min !== null ? t(` of ${m.min} or more`, ` de ${m.min} o més`) : m.max !== null ? t(` of ${m.max} or less`, ` de ${m.max} o menys`) : ''
         return t(`${quoted(say(m.label))}: enter ${m.integer ? 'an integer' : 'a value'}${range}.`, `${quoted(say(m.label))}: escriu un ${m.integer ? 'enter' : 'valor'}${range}.`)
       }
-      criteria.push({ metric: m.id, target })
+      wanted.push({ metric: m.id, target })
     }
     const limits = {} as Limits
     for (const s of STOPS) {
@@ -136,12 +154,13 @@ export default function Ask({ model, base, draft, fresh, keep, goal, setGoal, pr
     if (cost !== null && !priced) return t("To limit the cost, enter the model's input and output prices.", "Per limitar el cost, escriu els preus d'entrada i de sortida del model.")
     if (on > 0 && !fresh) return t('Evaluate the patch first, so the iteration starts from its result. You can also discard it.', 'Avalua la millora abans, perquè la iteració parteixi del seu resultat. També la pots descartar.')
     return {
-      criteria, limits, chain: draft.chain.slice(-200), price: priced ? { input, output } : null,
+      criteria: wanted, limits, chain: draft.chain.slice(-200), price: priced ? { input, output } : null,
     }
   }
   const prepare = async () => {
     setError('')
     if (!auto && !goal.trim()) { setError(t('Write what you want the LLM to try.', "Escriu què vols que intenti l'LLM.")); return }
+    if (unmeasured) return void measureFirst()
     const tokens = dec(f.tokens), changes = dec(edits), longest = provider?.models.find(m => m.id === mid)?.max_tokens
     if (f.tokens.trim() ? tokens === null || !Number.isInteger(tokens) || tokens < 1 || tokens > (longest ?? 1e7) : pid === 'claude') { setMore(m => ({ ...m, reply: true })); setError(t(`“Max tokens”: enter an integer between 1 and ${grouped(longest ?? 1e7)}.`, `«Tokens màxims»: escriu un enter entre 1 i ${grouped(longest ?? 1e7)}.`)); return }
     if (statements && (changes === null || !Number.isInteger(changes) || changes < 1 || changes > most)) { setMore(m => ({ ...m, reply: true })); setError(t(`“Max changes per proposal”: enter an integer between 1 and ${grouped(most)}.`, `«Canvis màxims per proposta»: escriu un enter entre 1 i ${grouped(most)}.`)); return }
@@ -162,22 +181,44 @@ export default function Ask({ model, base, draft, fresh, keep, goal, setGoal, pr
       const common = { provider: pid, model: mid, effort: level || null, max_tokens: tokens, base, goal, auto: spec }
       const pre = await call<Preview>(`/models/${model.name}/preview`, {
         ...common, protocol: protocol!.id, max_changes: statements ? changes : Math.min(64, model.structure.params), context, tools: useTools ? budget : null,
-        evaluation: !current ? null : measure ? draft.evaluation!.id : await keep(),
+        evaluation: !current ? null : measure ? draft.evaluation!.id : await keep(), history,
         excluded: draft.changes.filter(c => !c.on).map(({ on: _, before: __, ...c }) => c),
-        // The round on screen already goes in `evaluation`, if it does.
-        history: draft.rounds.filter(r => !fresh || r.sig !== sig).flatMap(r => r.evaluation?.id ?? []).slice(-20),
       })
       setBusy('')
       if (pre.local) await send(pre); else if (onScreen.current === base) setPreview(pre)
       else setError(t('You switched versions while the request was being prepared, so it was not sent. Ask again.', "Has canviat de versió mentre es preparava la petició i no s'ha enviat. Torna-la a demanar."))
-    } catch (e) { fail(e); setBusy('') }
+    } catch (e) {
+      fail(e); setBusy('')
+      // The files may have changed since the version was measured: the model says so.
+      if (model.can.on_demand) void onRefresh()
+    }
   }
+  /** A version without figures is measured before anything is asked of the LLM. */
+  const measureFirst = async () => {
+    const blocked = model.evaluating?.allow ? t('To measure this version, first allow sending the weights, in the Evaluation panel.', "Per mesurar aquesta versió, primer permet enviar els pesos, al panell d'Avaluació.")
+      : model.running?.error || model.evaluating?.error
+    if (blocked) { setError(blocked); return }
+    // A target that the user has not seen is theirs to check before anything starts.
+    const unseen = auto && crit.some(c => c.target === null)
+    setBusy('measure'); setMeasured(false)
+    const why = await onMeasure(lacking(model, version))
+    setBusy('')
+    if (why) fail(new Error(t(`${version.name} could not be measured, so nothing was asked of the LLM. ${why} Ask again to retry.`,
+      `No s'ha pogut mesurar ${version.name}, i no s'ha demanat res a l'LLM. ${why} Torna-ho a demanar per reintentar-ho.`)))
+    else setResume({ base, go: !unseen })
+  }
+  useEffect(() => {
+    if (!resume || unmeasured) return
+    setResume(null)
+    if (resume.base !== onScreen.current) setError(t('You switched versions while it was being measured, so nothing was asked. Ask again.', "Has canviat de versió mentre es mesurava i no s'ha demanat res. Torna-ho a demanar."))
+    else if (resume.go) void prepare()
+    else setMeasured(true)
+  }, [resume, unmeasured])
   const field = (k: keyof typeof f, text: string, unit: string, hint?: string) => (
     <label>{text}<span className="unit"><input inputMode="decimal" value={f[k]} placeholder={hint} onChange={e => { setF({ ...f, [k]: e.target.value }); setError('') }} />{unit}</span></label>
   )
-  const metric = (id: string) => metrics.find(m => m.id === id) ?? metrics[0]
   const setCriterion = (i: number, c: Partial<(typeof crit)[0]>) => { setCrit(crit.map((x, j) => j === i ? { ...x, ...c } : x)); setError('') }
-  const free = metrics.filter(m => !crit.some(c => c.metric === m.id))
+  const free = metrics.filter(m => !criteria.some(c => c.m.id === m.id))
   /** The limits that are set, to say what is being authorized. */
   const rounds = dec(f.rounds) ?? 0
   const bounds = [f.rounds.trim() && t(plural(rounds, 'round', 'rounds'), plural(rounds, 'ronda', 'rondes')), f.seconds.trim() && `${f.seconds.trim()} min`, f.usd.trim() && t(`$${f.usd.trim()}`, `${f.usd.trim()} $`)].filter(Boolean).join(', ')
@@ -188,7 +229,7 @@ export default function Ask({ model, base, draft, fresh, keep, goal, setGoal, pr
   const next = own ? t(`what the protocol ${quoted(own.name)} writes after each round`, `el que el protocol ${quoted(own.name)} escrigui després de cada ronda`) : later(model, useTools)
   return (
     <form className="ask" onSubmit={e => { e.preventDefault(); void prepare() }}>
-      {measure && metrics.length > 0 && <div className="segmented" role="group" aria-label={t('How the LLM iterates', "Com itera l'LLM")}>
+      {measure && (metrics.length > 0 || !!model.card) && <div className="segmented" role="group" aria-label={t('How the LLM iterates', "Com itera l'LLM")}>
         <button type="button" aria-pressed={!auto} disabled={busy !== ''} onClick={() => { setAuto(false); setError('') }}>{t('Round by round', 'Ronda a ronda')}</button>
         <button type="button" aria-pressed={auto} disabled={busy !== ''} onClick={() => { setAuto(true); setError('') }}>{t('Automatic', 'Automàtic')}</button>
       </div>}
@@ -197,18 +238,19 @@ export default function Ask({ model, base, draft, fresh, keep, goal, setGoal, pr
           "L'LLM proposa, s'avalua i torna a proposar, sense demanar-te res, fins que es compleixen tots els criteris o salta un control d'aturada.")}</p>
         <fieldset>
           <legend>{t('Criteria', 'Criteris')}</legend>
-          {crit.map((c, i) => {
-            const m = metric(c.metric), name = i ? t(`Condition ${i}`, `Condició ${i}`) : t('Main metric', 'Mètrica principal')
-            return <div className="criterion" key={c.metric}>
-              <span className="muted small">{name}</span>
-              <select aria-label={name} value={c.metric} onChange={e => setCriterion(i, { metric: e.target.value, target: '' })}>
-                {metrics.filter(x => x.id === c.metric || free.includes(x)).map(x => <option key={x.id} value={x.id}>{say(x.label)}</option>)}
+          {criteria.length === 0 && <p className="muted small">{t('The metrics, and what this version gives now, are known once it has been measured.', "Les mètriques, i el que dona ara aquesta versió, se saben un cop s'ha mesurat.")}</p>}
+          {criteria.map(({ m, here, target }, i) => {
+            const name = i ? t(`Condition ${i}`, `Condició ${i}`) : t('Main metric', 'Mètrica principal')
+            return <div className="criterion" key={m.id}>
+              <span className="muted small">{name}{model.card && here !== undefined && <><br />{t('now', 'ara')} {amount(m, here)}</>}</span>
+              <select aria-label={name} value={m.id} onChange={e => setCriterion(i, { metric: e.target.value, target: null })}>
+                {metrics.filter(x => x.id === m.id || free.includes(x)).map(x => <option key={x.id} value={x.id}>{say(x.label)}</option>)}
               </select>
-              <span className="unit">{sign(m)}<input inputMode="decimal" aria-label={`${say(m.label)}, ${m.better === 'max' ? t('minimum', 'mínim') : t('maximum', 'màxim')}`} value={c.target} placeholder={m.example === null ? undefined : decimal(String(m.example))} onChange={e => setCriterion(i, { target: e.target.value })} /><span>{say(m.unit)}</span></span>
+              <span className="unit">{sign(m)}<input inputMode="decimal" aria-label={`${say(m.label)}, ${m.better === 'max' ? t('minimum', 'mínim') : t('maximum', 'màxim')}`} value={target} placeholder={m.example === null || model.card ? undefined : decimal(String(m.example))} onChange={e => setCriterion(i, { target: e.target.value })} /><span>{say(m.unit)}</span></span>
               {i > 0 && <button type="button" className="icon" aria-label={t(`Remove the condition ${say(m.label)}`, `Treu la condició ${say(m.label)}`)} onClick={() => { setCrit(crit.filter((_, j) => j !== i)); setError('') }}><X size={16} /></button>}
             </div>
           })}
-          {free.length > 0 && <button type="button" className="link" onClick={() => setCrit([...crit, { metric: free[0].id, target: '' }])}><Plus size={14} aria-hidden />{t('Add a condition', 'Afegeix una condició')}</button>}
+          {criteria.length > 0 && free.length > 0 && <button type="button" className="link" onClick={() => setCrit([...crit, { metric: free[0].id, target: null }])}><Plus size={14} aria-hidden />{t('Add a condition', 'Afegeix una condició')}</button>}
           {crit.length > 1 && <p className="muted small">{t('The best round is the one meeting most conditions. On a tie, the main metric decides.', 'La millor ronda és la que compleix més condicions. Si empaten, decideix la mètrica principal.')}</p>}
         </fieldset>
         <fieldset>
@@ -290,6 +332,14 @@ export default function Ask({ model, base, draft, fresh, keep, goal, setGoal, pr
         : fresh ? `${model.can.examples ? t('The LLM will get the current patch and what it fixed and broke.', "L'LLM rebrà la millora actual i què ha arreglat i espatllat.")
         : t('The LLM will get the current patch and what it gave.', "L'LLM rebrà la millora actual i què ha donat.")} ${t('The new proposal will replace it, and you can restore it.', 'La proposta nova la substituirà, i la podràs recuperar.')}`
         : t('The patch is not evaluated. If you want the LLM to know its effect, evaluate it first.', "La millora no està avaluada. Si vols que l'LLM en sàpiga l'efecte, avalua-la abans.")}</p>}
+      {unmeasured && !busy && <p className="note">{t(`${version.name} is not measured yet. It is measured first, before anything is asked of the LLM.`, `${version.name} encara no s'ha mesurat. Es mesura primer, abans de demanar res a l'LLM.`)}</p>}
+      {busy === 'measure' && <div className="measure">
+        <p role="status">{t(`Measuring ${version.name}…`, `Mesurant ${version.name}…`)}</p>
+        <div><progress value={measuring?.progress ?? 0} aria-label={t('Measurement progress', 'Progrés de la mesura')} />
+          <button type="button" className="btn" disabled={!measuring?.id} onClick={onCancelMeasure}><X size={16} aria-hidden />{t('Cancel', 'Cancel·la')}</button></div>
+      </div>}
+      {measured && <p className="note" role="status">{t(`${version.name} is measured. The first target starts a little better than what it gives now: check the criteria and start.`,
+        `${version.name} ja està mesurada. El primer objectiu parteix d'una mica millor que el que dona ara: revisa els criteris i engega.`)}</p>}
       {busy === 'send' && <p className="working" role="status">{auto ? t('Starting…', 'Engegant…') : t(`${provider?.label} is preparing a proposal…`, `${provider?.label} està preparant una proposta…`)}</p>}
       {busy === 'send' && live && <Steps steps={live.steps} budget={live.budget} />}
       {dead && <p className="note">{dead} <button type="button" className="link" onClick={load}><RefreshCw size={14} aria-hidden />{t('Check again', 'Torna-ho a comprovar')}</button></p>}
@@ -303,7 +353,7 @@ export default function Ask({ model, base, draft, fresh, keep, goal, setGoal, pr
       {preview && (
         <div className="preview">
           <h3>{t('This will leave your computer for', 'Això sortirà del teu ordinador cap a')} {host}</h3>
-          <p>{own ? t(`What the protocol ${quoted(own.name)} writes. All of it is in the request below: check it before sending.`, `El que escriu el protocol ${quoted(own.name)}. És tot a la petició de sota: revisa-la abans d'enviar-la.`) : sent(model, current, useTools)}</p>
+          <p>{own ? t(`What the protocol ${quoted(own.name)} writes. All of it is in the request below: check it before sending.`, `El que escriu el protocol ${quoted(own.name)}. És tot a la petició de sota: revisa-la abans d'enviar-la.`) : sent(model, current, useTools, along)}</p>
           {useTools && <p className="warn"><TriangleAlert size={16} aria-hidden />{t(`You authorize the whole round: after this first request, up to ${tools.queries} queries and ${tools.trials} trials are answered and sent without asking you again. You can stop it at any time, and everything sent is saved.`,
             `Autoritzes la ronda sencera: després d'aquesta primera petició, es responen i s'envien fins a ${tools.queries} consultes i ${tools.trials} proves sense tornar-te a preguntar. La pots aturar quan vulguis, i tot el que s'envia queda desat.`)}</p>}
           {auto && <p className="warn"><TriangleAlert size={16} aria-hidden />{t(`You authorize every request needed up to the first limit: ${bounds}. This is the first one. The next ones will be sent without asking you and will add ${next}. If you close the page, the iteration goes on.`,

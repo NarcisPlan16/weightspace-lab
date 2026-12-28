@@ -16,9 +16,12 @@ from .llm import too_large
 from .problem import Problem
 from .results import score
 from .store import Workspace, drain, resolve
+from .telling import LARGE, layer_lines
 from .tools import Tools
 
 HISTORY = 20
+STATS = 40  # With more parameters than this, their figures are not sent without being asked.
+LOOKED = 12  # With more layers than this, the influence of their neurons is not worked out without being asked.
 LISTED = 12  # Changes and statements detailed on each history line.
 INFLUENTIAL = 20  # Neurons listed when the network is too large to send every weight.
 
@@ -58,6 +61,17 @@ def measure_part(w: Workspace, state: State, part: str, tick: Callable[[float], 
     return drain(w.adapter.evaluate(state, "val", **({"part": part} if w.adapter.can.halves else {})), tick)
 
 
+def measure_half(w: Workspace, vid: str, state: State, part: str, tick: Callable[[float], None] | None = None) -> dict[str, Any]:
+    """As `measure_part`, for a version. Where measuring takes its time it is kept in memory, and not repeated each round."""
+    if not (w.adapter.can.measure and w.adapter.can.on_demand):
+        return measure_part(w, state, part, tick)
+    w.adapter.prepare()
+    key = vid, part, json.dumps(w.adapter.measured_with)
+    if key not in w.halves:
+        w.halves[key] = measure_part(w, state, part, tick)
+    return w.halves[key]
+
+
 def with_hand(state: State, ops: Changes, fixed_ops: Changes, fixed: Changes, excluded: Changes) -> State:
     """What a trial gives: the statements, keeping what was set by hand or discarded, as `admit` would."""
     ops, changes = split([{**o, "author": "llm"} for o in ops])
@@ -92,6 +106,8 @@ class Context:
         self.tools_on = budget is not None
         self.left = {"queries": budget["queries"], "trials": budget["trials"]} if budget else {"queries": 0, "trials": 0}
         self.most = sum(self.left.values())
+        self.telling = getattr(w.adapter, "telling", False)
+        self._task_told = False
         self.messages: list[dict[str, str]] = []
         self.steps = 0
         self.last = False  # The next reply has to be a proposal.
@@ -102,8 +118,33 @@ class Context:
     @cached_property
     def _ref(self) -> dict[str, Any]:
         if self.budget or not self.measured:
-            return measure_part(self.w, self.weights, "explore", self._tick)
+            return measure_half(self.w, self.base, self.weights, "explore", self._tick)
         return self.w.val(self.base, self._tick)
+
+    @property
+    def _split(self) -> bool:
+        """Whether `_ref` has examples that must not be told: all of validation, of a model that has halves."""
+        return self.telling and self.measured and not self.budget and self.w.adapter.can.halves
+
+    @cached_property
+    def _ref_detail(self) -> dict[str, Any]:
+        return measure_half(self.w, self.base, self.weights, "explore", self._tick) if self._split else self._ref
+
+    def _detail(self, e: dict[str, Any]) -> dict[str, Any]:
+        """A patch on the exploration half, kept with it. Not under "explore", which decides criteria."""
+        if not self._split:
+            return e["val"]
+        return self._explored(e)
+
+    def _explored(self, e: dict[str, Any]) -> dict[str, Any]:
+        if "detail" not in e or e["detail"].get("measured_with") != self._ref_detail.get("measured_with"):
+            state = resolve(self.weights, e.get("ops", []), e["changes"], e.get("excluded", []))
+            e["detail"] = measure_part(self.w, state, "explore", self._tick)
+        return e["detail"]
+
+    def _effect(self, e: dict[str, Any]) -> str:
+        more = [(self._ref_detail, self._detail(e))] if self._split else []
+        return self.w.adapter.llm_effect(self._ref, e["val"], *more)
 
     def _tick(self, progress: float) -> None:
         self.check()
@@ -111,8 +152,7 @@ class Context:
     @cached_property
     def _seen(self) -> tuple[dict[str, Any] | None, dict[str, Any] | None, list[dict[str, Any]]]:
         def seen(e: dict[str, Any]) -> dict[str, Any]:
-            val = e.get("explore") or measure_part(
-                self.w, resolve(self.weights, e.get("ops", []), e["changes"], e.get("excluded", [])), "explore", self._tick)
+            val = e.get("explore") or self._explored(e)
             return {**e, "val": val, "explore": val}
 
         best, last, history = self._earlier
@@ -122,7 +162,12 @@ class Context:
 
     @cached_property
     def tools(self) -> Tools:
-        return tools_for(self.w, self.base, self._start, self.excluded, self.limits)
+        tools = tools_for(self.w, self.base, self._start, self.excluded, self.limits)
+        made = self._start or {}
+        # The starting weights are already measured on this half: a first trial need not do it again.
+        if self.telling and self.budget and self.measured and not manual([*made.get("changes", []), *made.get("ops", [])]):
+            tools.known(self._ref)
+        return tools
 
     def _charge(self, kind: str) -> bool:
         self.left[kind] -= (some := self.left[kind] > 0)
@@ -164,7 +209,9 @@ class Context:
             return make(self, **options)
 
     def _task(self) -> str:
-        return self.w.adapter.llm_task()
+        self._task_told = True
+        text = self.w.adapter.llm_task()
+        return text.replace("lines are not listed.", "lines are not listed: ask with stats.") if self.telling and self.tools_on else text
 
     def _weights(self, digits: int = 3, only: str = "") -> str:
         # A value takes more than a token, so too many are known without writing them, which can take minutes.
@@ -197,9 +244,15 @@ class Context:
                      f"{x['inputs']} -> {x['outputs']}")
             return f"- {x['id']}: {x['type']} {sizes}" + (f", {x['activation']}" if x["activation"] else "")
 
-        return "\n".join(["The weights are too many to send them all: query what you need.", f"Layers, {order}:",
-                          *map(line, found["layers"]),
-                          self._stats(), *([found] if (found := self._influential()) else [])])
+        layers, stats = [f"Layers, {order}:", *map(line, found["layers"])], self._stats
+        if self.telling:  # The task has already listed them, and many are told by blocks.
+            layers = [] if self._task_told else [f"Layers, {order}:", *layer_lines(found)]
+            if len(self.weights) > STATS:
+                stats = lambda: "Ask with stats for the figures of a parameter, layer or block."
+        if self.tools_on:
+            layers = [x.replace("lines are not listed.", "lines are not listed: ask with stats.") for x in layers]
+        return "\n".join(["The weights are too many to send them all: query what you need.", *layers,
+                          stats(), *([found] if (found := self._influential()) else [])])
 
     def _stats(self) -> str:
         tools = Tools(self.w.adapter, self.weights)
@@ -207,20 +260,24 @@ class Context:
 
     def _influential(self, n: int = INFLUENTIAL) -> str:
         """Always over the exploration points. Empty in a model that cannot tell."""
-        if not self.w.adapter.can.inspect:
+        if not (self.w.adapter.can.inspect and getattr(self.w.adapter, "has_loss", True)):
             return ""
         found = []
-        for x in self.w.adapter.structure()["layers"][:-1]:
+        layers = self.w.adapter.structure()["layers"]
+        for x in layers[:-1] if not self.telling or len(layers) <= LOOKED else []:
             try:
                 values = self.w.adapter.influence(self.weights, x["id"])
             except Problem:
                 continue
             found += [(abs(v), x["id"], i, v) for i, v in enumerate(values.tolist())]
-        return "\n".join(["Most influential neurons on the misclassified exploration points (first-order estimate):",
+        if not found:
+            return ""
+        which = "wrong (or worst) exploration examples" if self.telling else "misclassified exploration points"
+        return "\n".join([f"Most influential neurons on the {which} (first-order estimate):",
                           *(f"- {layer} neuron {i}: {num(v)}" for _, layer, i, v in sorted(found, reverse=True)[:n])])
 
     def _examples(self) -> str:
-        return self.w.adapter.llm_examples(self._ref)
+        return self.w.adapter.llm_examples(self._ref, *([self._ref_detail] if self._split else []))
 
     def _shown(self, title: str, e: dict[str, Any], values: bool = False) -> str:
         by = lambda c: " (made by hand)" if c["author"] == "manual" else ""
@@ -233,7 +290,7 @@ class Context:
             text = "\n".join(["With the patch, as integers with one scale per matrix:", *(compact(n, after[n]) for n in new)])
             if not self.budget or estimate_tokens(text) <= self.budget["threshold"]:
                 lines.append(text)
-        return "\n".join([title, *lines, self.w.adapter.llm_effect(self._ref, e["val"]),
+        return "\n".join([title, *lines, self._effect(e),
                           *([f"Criteria: {self._judge(e)}."] if self._judge else [])])
 
     def _best(self) -> str:
@@ -296,15 +353,21 @@ class Context:
                 return e and {"statements": [statement(o, self.weights) for o in e.get("ops", [])],
                               "changes": [{k: c[k] for k in ("param", "index", "before", "after", "author")} for c in e["changes"]],
                               "metrics": scores(e["val"]),
-                              "effect": a.llm_effect(self._ref, e["val"])}
+                              "effect": self._effect(e)}
 
             examples = getattr(a, "llm_data", None)
-            return {"goal": self.goal, "language": self.language, "criteria": self._criteria, "error": self._error.told or self._error.message if self._error else "",
+            data = {"goal": self.goal, "language": self.language, "criteria": self._criteria, "error": self._error.told or self._error.message if self._error else "",
                     "layers": [as_told(x) for x in a.structure()["layers"]], "metrics": scores(self._ref),
-                    "examples": examples(self._ref) if examples else [], "best": told(best), "previous": told(last),
+                    "examples": examples(self._ref_detail if self._split else self._ref) if examples else [], "best": told(best), "previous": told(last),
                     "history": [told(e) for e in history], "discarded": [{"param": c["param"], "index": c["index"]} for c in self.excluded],
                     "max_statements": self.max_statements, "tools": self.tools.available() if self.tools_on else [],
                     "left": self.left, "last": self.last, "messages": self.messages}
+            # Apart, so that the data of the 2D MLP stays as it has always been (see `child.Context`).
+            card = getattr(a, "card", None)
+            data["more"] = {"task": card and {k: getattr(card, k) for k in ("name", "task", "description", "inputs")},
+                            "metric_info": [{k: m[k] for k in ("id", "label", "unit", "better", "min", "max")} for m in a.metrics()],
+                            "blocks": a.structure()["tree"] if len(data["layers"]) > LARGE else None}
+            return data
 
 
 FIELDS: dict[str, Callable[..., str]] = {

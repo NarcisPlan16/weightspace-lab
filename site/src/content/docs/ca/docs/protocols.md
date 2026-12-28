@@ -67,8 +67,8 @@ Els camps se substitueixen una sola vegada, pel nom. Res d'una plantilla s'execu
 | `{{task}}` | Què fa la xarxa: entrades, sortides i com es calcula. | |
 | `{{weights}}` | Els pesos actuals, com a enters amb una escala per matriu. Amb consultes i proves, si ocupen més tokens que el llindar, un resum de la xarxa. | `digits`, d'1 a 9 (per defecte 3). `only`, noms de paràmetres separats per comes i sense espais, com ara `only=capa2.weight,capa2.bias`. |
 | `{{stats}}` | Xifres de cada paràmetre. | |
-| `{{influential}}` | Les neurones més influents en els punts mal classificats. | |
-| `{{examples}}` | Encerts a validació, punts mal classificats i una mostra de punts ben classificats. | |
+| `{{influential}}` | Les neurones més influents en els punts mal classificats o, en una xarxa oberta d'un fitxer, en els exemples d'exploració erronis o pitjors. | |
+| `{{examples}}` | Xifres de validació i alguns exemples: al MLP 2D, els encerts, els punts mal classificats i una mostra d'encerts. Mira [què s'envia](/weightspace-lab/ca/docs/iterate-with-llm/#què-senvia-a-lllm). | |
 | `{{best}}` | La millora avaluada de la qual s'ha de partir, i el seu efecte. Buit a la primera ronda. | |
 | `{{last}}` | L'últim intent, si no ha millorat. | |
 | `{{discarded}}` | Els pesos que has descartat. | |
@@ -152,8 +152,11 @@ La funció que no defineixis la fa `protocol.md`. `protocol.md` continua sent ne
 | `ctx.criteria` | Els criteris de la iteració automàtica, o `""`. |
 | `ctx.error` | Per què l'última resposta no era vàlida, o `""`. |
 | `ctx.layers` | Les capes: `id`, `name`, `type`, `inputs`, `outputs`, `activation` i més. |
-| `ctx.metrics` | El valor de cada mètrica amb els pesos de partida: `accuracy`, `recall0`, `recall1`, `loss` i `broken`. |
-| `ctx.examples` | Punts de validació: `{"x": [a, b], "class": 0, "predicted": 1}`. Amb consultes i proves, només la meitat d'exploració. |
+| `ctx.task` | De la fitxa: `name`, `task`, `description` i `inputs`. |
+| `ctx.metric_info` | Per a cada mètrica: `id`, `label`, `unit`, `better` (`max` o `min`), `min` i `max` (`None` si no hi ha límit). |
+| `ctx.blocks` | Les capes dins de blocs: cada un té `id`, `name`, `kind`, `params` i, si escau, `children` o `layer`. `None` si no hi ha més de 30 capes. |
+| `ctx.metrics` | El valor de cada mètrica amb els pesos de partida, per id. Al MLP 2D, `accuracy`, `recall0`, `recall1`, `loss` i `broken`. |
+| `ctx.examples` | Exemples de validació que es poden veure, 200 com a màxim, els pitjors primer: `id`, `x` (64 valors com a màxim), `target`, `output`, `error` i `ok`, cada clau només quan se sap. Només la meitat d'exploració quan n'hi ha. Al MLP 2D, punts `{"x": [a, b], "class": 0, "predicted": 1}`, i només l'exploració amb consultes i proves. |
 | `ctx.best` | La millora avaluada de la qual s'ha de partir, o `None`: `statements`, `changes` (`param`, `index`, `before`, `after`, `author`), `metrics` i `effect`. D'una matriu sencera només diu que és nova; `ctx.field("best")` també n'escriu els valors. |
 | `ctx.previous` | L'últim intent que no ha millorat, com `best`, o `None`. |
 | `ctx.history` | Les rondes anteriors, cadascuna com `best`. |
@@ -168,6 +171,8 @@ La funció que no defineixis la fa `protocol.md`. `protocol.md` continua sent ne
 | `ctx.trial(statements)` | El mateix per provar sentències sense conservar-les. |
 
 `reply_format` no es pot demanar amb `ctx.field`.
+
+En una xarxa oberta d'un fitxer, les eines parlen d'exemples i no de punts: `activations` rep `layer` i `examples`, una llista de fins a 8 índexs d'exploració. A l'MLP 2D rep `points`. Llegeix els noms dels arguments a `ctx.tools`. En una capa de més de dues dimensions, una neurona és un canal de sortida. `top_neurons` només ofereix `error_influence` si l'avaluació té pèrdua.
 
 Amb una xarxa que no es [mesura](/weightspace-lab/ca/docs/measure-your-network/), `ctx.metrics` és `{}`, `ctx.examples` és `[]`, les `metrics` de `best`, `previous` i `history` són `{}`, i a `ctx.tools` no hi ha res que mesuri. No hi comptis. A `ctx.layers`, `inputs` i `outputs` poden ser `None` i `activation` buida.
 

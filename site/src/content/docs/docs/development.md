@@ -45,6 +45,14 @@ Vite forwards `/api` to the backend.
 
 It reads the key from `.secrets`, writes to `data/trial/` and can be run again without repeating what is done. With `--protocol name` it uses the [protocol](/weightspace-lab/docs/protocols/) in `data/protocols/name`, to compare it with the default one.
 
+`backend/scripts/broken_models.py` makes the three faults on their own. Both scripts also take any network the app can measure, with `--model-file`: a file of weights with its card, or a folder. It is damaged on copies, in `data/trial-<name>/`:
+
+```powershell
+.venv\Scripts\python backend\scripts\llm_trial.py --model-file data\models\sensor-autoencoder --metric far --estimate
+```
+
+`--evaluation FOLDER` uses another evaluation than the one of the card. `--metric` is the one the faults make worse and the LLM is asked to improve; every other metric is reported too. In `broken_models.py`, `--loss` says how much worse it must get.
+
 ## Versions and releases
 
 Versions are `0.x.y`. `x` goes up with new features or changes that break the format of exported models, of `data/` or of `llm.json`; `y` with fixes. `1.0.0` waits until those formats are stable.

@@ -165,9 +165,9 @@ def test_a_data_file_that_breaks_is_not_quoted_to_the_llm(tmp_path, trained):
     w = opened(tmp_path)
     w.adapter.prepare()
     tools = Tools(w.adapter, w.state("original"))
-    assert "Error" not in tools.run("activations", {"layer": "0", "points": [0]})
+    assert "Error" not in tools.run("activations", {"layer": "0", "examples": [0]})
     (folder / "data.csv").write_text("\n".join([head, *good, "SECRET,0,0,0,0,0,test"]), "utf-8")
-    for tool, args in (("activations", {"layer": "0", "points": [0]}), ("top_neurons", {"layer": "0", "by": "error_influence"}),
+    for tool, args in (("activations", {"layer": "0", "examples": [0]}), ("top_neurons", {"layer": "0", "by": "error_influence"}),
                        ("try", {"statements": ["2.bias[0] = 1"]})):
         said = tools.run(tool, args)
         assert said.startswith("Error:") and "SECRET" not in said and "row" not in said, said
