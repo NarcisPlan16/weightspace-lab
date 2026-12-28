@@ -161,7 +161,8 @@ export default function Blocks(p: Props) {
       </div>}
 
       {children.length > 0 && <>
-        {flow === 'unknown' && children.length > 1 && <p className="note">{t('The names do not say how these parts are connected.', 'Els noms no diuen com es connecten aquestes parts.')}</p>}
+        {flow === 'unknown' && children.length > 1 && <p className="note">{model.running?.kind === 'python' ? t('The code of the network connects these parts: here they are only listed.', 'Aquestes parts les connecta el codi de la xarxa: aquí només es llisten.')
+          : t('The names do not say how these parts are connected.', 'Els noms no diuen com es connecten aquestes parts.')}</p>}
         <ul className="flowchart" data-flow={flow} data-grid={node?.kind === 'repeat' || undefined}>
           {children.map((n, i) => {
             const count = changedUnder(n, model, changed), l = n.kind === 'layer' ? layers.find(x => x.id === n.layer)! : null

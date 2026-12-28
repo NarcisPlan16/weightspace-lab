@@ -295,6 +295,7 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
 
     log = Log(proposals, lambda x: RUNNING if running(x["model"]) else DRAFT if drafts.is_blind() or f"log:{x['id']}" in drafts.protected() else None, recording)
     flying: dict[tuple[str, str], int] = {}
+    measuring: dict[tuple[Any, ...], Job] = {}
 
     def lock_of(name: str, vid: str) -> str | None:
         """Why a version cannot be deleted now."""
@@ -566,6 +567,10 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
                           "Aquest model encara no es pot mesurar. Tria-li una avaluació.", 422)
         permit(w)
         state = w.state(vid)
+        # A page that was reloaded does not know of its job: asking again gives the same one, which can then be cancelled.
+        key = (name, vid, str(w.adapter.measured_with), *body.splits, body.again)
+        if (old := measuring.get(key)) and old.status == "running":
+            return old.view()
 
         def work(job: Job):
             done = {} if body.again else w.evaluation(vid)
@@ -575,7 +580,8 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
                 w.record(vid, split, result, measures.definitions(w.adapter))
             return shown(w, w.version(vid))
 
-        return start_on(name, vid, work, new=False).view()
+        job = measuring[key] = start_on(name, vid, work, new=False)
+        return job.view()
 
     @app.post("/api/models/{name}/versions/{vid}/outside")
     def add_outside(name: str, vid: str, body: OutsideIn):
