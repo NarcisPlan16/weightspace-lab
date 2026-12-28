@@ -41,7 +41,7 @@ La validació i la prova són diferents perquè ho són les execucions i les fal
 ## Edita un pes i mesura
 
 1. A **Estructura**, obre la capa `encoder.0` i ves a la pestanya **Matriu**.
-2. Al seu **Biaix**, fes doble clic al primer valor, d'uns 0,5042. Escriu `0,4042` i prem Retorn.
+2. A **Biaixos**, fes doble clic al primer valor, d'uns 0,5042. Escriu `0,4042` i prem Retorn.
 3. Prem **Avalua 1 canvi**.
 
 A validació, l'FDR passa del 82,5 % al 87,8 % i la FAR es queda al 0,9 %, amb 18 mostres arreglades i 1 d'espatllada. L'error de reconstrucció empitjora, de 0,0165 a 0,0178. Es veu tot: tu decideixes què importa.

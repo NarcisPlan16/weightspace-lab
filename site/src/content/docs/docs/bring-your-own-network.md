@@ -41,7 +41,7 @@ Validation and test differ because their runs and their faults are different. Th
 ## Edit a weight and measure
 
 1. In **Structure**, open the layer `encoder.0`, and go to the **Matrix** tab.
-2. In its **Bias**, double-click the first value, about 0.5042. Write `0.4042` and press Enter.
+2. Under **Biases**, double-click the first value, about 0.5042. Write `0.4042` and press Enter.
 3. Press **Evaluate 1 change**.
 
 On validation, FDR goes from 82.5 % to 87.8 % and FAR stays at 0.9 %, with 18 samples fixed and 1 broken. The reconstruction error gets worse, from 0.0165 to 0.0178. All of it is shown: you decide what matters.
