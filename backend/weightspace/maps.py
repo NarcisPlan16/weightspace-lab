@@ -1,9 +1,24 @@
-"""A large matrix summarised in zones, so that it can be drawn."""
+"""A large matrix summarised in zones, so that it can be drawn. A tensor of more than two dimensions is seen as the matrix
+of its first two, for a position in the others."""
 from __future__ import annotations
 
 from typing import Any
 
 import torch
+
+from .problem import Problem
+
+
+def plane(t: torch.Tensor, at: list[int] | None = None) -> torch.Tensor:
+    """The matrix or vector at a position of the dimensions from the third on: the first one if it is not given."""
+    rest = t.shape[2:]
+    at = [0] * len(rest) if at is None else at
+    if len(at) != len(rest) or not all(0 <= i < s for i, s in zip(at, rest)):
+        raise Problem(f"“at” must have a position for each dimension from the third on of the shape {list(t.shape)}.",
+                      f"«at» ha de tenir una posició per a cada dimensió a partir de la tercera de la forma {list(t.shape)}.", 422)
+    if not t.dim():
+        return t.reshape(1)
+    return t[(slice(None), slice(None), *at)] if rest else t
 
 
 def summarise(t: torch.Tensor, rows: int, cols: int) -> dict[str, Any]:
@@ -26,14 +41,16 @@ def summarise(t: torch.Tensor, rows: int, cols: int) -> dict[str, Any]:
             "peak": fold(t.abs(), "amax").tolist(), "max": float(t.abs().max())}
 
 
-def differences(a: torch.Tensor, b: torch.Tensor, rows: int = 32, cols: int = 32) -> dict[str, Any]:
-    """How many values differ between two tensors of the same shape, in all and in each zone of `summarise`."""
-    d = (a != b).reshape(a.shape[0], -1)
-    (ri, rlim), (ci, clim) = (_zones(n, most) for n, most in zip(d.shape, (rows, cols)))
-    nr, nc = len(rlim) - 1, len(clim) - 1
-    at = d.nonzero()
-    zones = torch.bincount(ri[at[:, 0]] * nc + ci[at[:, 1]], minlength=nr * nc).reshape(nr, nc)
-    return {"count": len(at), "zones": zones.tolist()}
+def differences(a: torch.Tensor, b: torch.Tensor, rows: int = 32, cols: int = 32, at: list[int] | None = None) -> dict[str, Any]:
+    """How many values differ between two tensors of the same shape, in all and in each zone of `summarise` of the matrix `at`."""
+    differ = a != b
+    d = plane(differ, at)
+    d = d.reshape(d.shape[0], -1)
+    (_, rlim), (ci, clim) = (_zones(n, most) for n, most in zip(d.shape, (rows, cols)))
+    # Band by band, so that a tensor that changes whole does not need the position of every value.
+    bands = torch.stack([d[i:j].sum(0) for i, j in zip(rlim[:-1], rlim[1:])])
+    zones = bands.new_zeros(len(rlim) - 1, len(clim) - 1).index_add_(1, ci, bands)
+    return {"count": int(differ.sum()), "zones": zones.tolist()}
 
 
 def _zones(n: int, most: int) -> tuple[torch.Tensor, torch.Tensor]:

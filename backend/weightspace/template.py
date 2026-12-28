@@ -53,12 +53,27 @@ MATRICES_TOOL_SCHEMA = {**TOOL_SCHEMA, "required": [*TOOL_SCHEMA["required"], "m
                         "properties": {**TOOL_SCHEMA["properties"], "matrices": MATRICES}}
 SHAPE = """Each matrix replaces a whole parameter: "param" is its name and "values" its rows, with the final values as numbers
 (not as integers with a scale) and the same shape as now. A bias is a single row."""
+# Only for models with parameters of more than two dimensions, after the format of the reply.
+RANGES = ("A parameter of more than two dimensions takes one range for each, in the order of its shape, not just two: "
+          "{name}[{index}] *= 0.5")
+NESTED = "A parameter of more than two dimensions has its values in lists nested once for each dimension, in the order of its shape."
 MATRICES_FORMAT = 'Reply only with a JSON: {"summary": text, "matrices": [{"param": text, "values": [[number, ...], ...], "reason": text}]}.\n' + SHAPE
 MATRICES_TOOL_REPLY = TOOL_REPLY.replace('"edits": [{"statement": text, "reason": text}]}.', '"edits": [{"statement": text, "reason": text}],\n'
                                          '"matrices": [{"param": text, "values": [[number, ...], ...], "reason": text}]}.').replace(
     'your final answer. "edits" is the whole patch and "summary" explains it.',
     'your final answer. "matrices" is the whole patch and "summary" explains it. Leave "edits" empty.').replace(
     '- You only see', '- A statement for "try" is like capa2.weight[6:9, :] *= 0.5, with =, *=, += or -=, and ranges from 0 without the end.\n- You only see') + "\n" + SHAPE
+
+
+def nested(depth: int) -> dict[str, Any]:
+    return {"type": "array", "items": {"type": "number"} if depth == 1 else nested(depth - 1)}
+
+
+def deeper(schema: dict[str, Any], dims: list[int]) -> dict[str, Any]:
+    """The schema of a reply with matrices, when some parameter has more than two dimensions."""
+    out = json.loads(json.dumps(schema))
+    out["properties"]["matrices"]["items"]["properties"]["values"] = {"anyOf": [nested(d) for d in sorted({2, *dims})]}
+    return out
 
 
 def wrong(line: int, en: str, ca: str) -> Problem:
@@ -157,6 +172,13 @@ class Template(Protocol):
 
     def reply_format(self, ctx: Context) -> str:
         matrices = self.reads == "matrices"
+        note = ""
+        if large := [(k, t.dim()) for k, t in ctx.weights.items() if t.dim() > 2]:
+            name, dims = large[0]
+            note = "\n" + (NESTED if matrices else RANGES.format(name=name, index=", ".join(["0", ":", *["0"] * (dims - 2)])))
+        return self._format(ctx, matrices) + note
+
+    def _format(self, ctx: Context, matrices: bool) -> str:
         if not ctx.tools_on:
             return MATRICES_FORMAT if matrices else STATEMENTS_FORMAT
         tools = ctx.tools.available()
@@ -183,6 +205,8 @@ class Template(Protocol):
     def request(self, ctx: Context) -> Request:
         matrices = self.reads == "matrices"
         schema = ((MATRICES_TOOL_SCHEMA if matrices else TOOL_SCHEMA) if ctx.tools_on else MATRICES_SCHEMA if matrices else SCHEMA)
+        if matrices and (dims := [t.dim() for t in ctx.weights.values() if t.dim() > 2]):
+            schema = deeper(schema, dims)
         return Request(self._fill(ctx, self.system), [{"role": "user", "content": self._fill(ctx, self.user)}], schema if self.schema else None)
 
     def reply(self, ctx: Context, answer: Answer) -> Ask | Proposal:

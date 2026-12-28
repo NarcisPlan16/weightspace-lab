@@ -51,10 +51,12 @@ class Tools:
         self._part = {"part": "explore"} if adapter.can.halves else {}
         self._before: dict[str, Any] | None = None
         span = "[first, end], end left out, from 0. All if omitted."
+        rest = ({"rest": "Parameters of more than two dimensions: one range for each dimension from the third on, as a list of "
+                         "[first, end]. All if omitted."} if any(t.dim() > 2 for t in self.state.values()) else {})
         self._tools: dict[str, tuple[Callable[..., str], str, dict[str, str]]] = {
             "read": (self._read, f"Current values of a parameter or part of it, at most {MAX_VALUES} values.",
                      {"param": "Parameter name, such as the weight or bias of a layer.",
-                      "rows": f"Rows (for a vector, positions): {span}", "cols": f"Columns of a matrix: {span}"}),
+                      "rows": f"Rows (for a vector, positions): {span}", "cols": f"Columns of a matrix: {span}", **rest}),
             "stats": (self._stats, "Mean, standard deviation, percentiles and largest row norms.",
                       {"target": "A parameter name, or the identifier of a layer or block of the model."}),
         }
@@ -106,12 +108,15 @@ class Tools:
             raise _bad(f"There is no parameter “{name}”. Parameters: {', '.join(self.state)}.")
         return self.state[name]
 
-    def _read(self, param: str, rows: list[int] | None = None, cols: list[int] | None = None) -> str:
+    def _read(self, param: str, rows: list[int] | None = None, cols: list[int] | None = None,
+              rest: list[list[int]] | None = None) -> str:
         t = self._param(param)
-        if t.dim() not in (1, 2):
-            raise _bad(f"Only vectors and matrices can be read, and {param} has shape {list(t.shape)}.")
+        if not t.dim():
+            return compact(param, t)
         if cols is not None and t.dim() == 1:
             raise _bad(f"{param} is a vector: it has no cols.")
+        if rest is not None and not (isinstance(rest, list) and len(rest) == len(t.shape[2:])):
+            raise _bad(f"`rest` has one range for each dimension from the third on, and {param} has shape {list(t.shape)}.")
 
         def span(v: Any, length: int) -> list[int]:
             if v is None:
@@ -120,7 +125,7 @@ class Tools:
                 raise _bad(f"A range is [first, end] with 0 <= first < end <= {length}.")
             return v
 
-        spans = [span(v, n) for v, n in zip((rows, cols), t.shape)]
+        spans = [span(v, n) for v, n in zip((rows, cols, *(rest or [None] * len(t.shape[2:]))), t.shape)]
         count = int(np.prod([b - a for a, b in spans]))
         if count > MAX_VALUES:
             raise _bad(f"That is {count} values and the maximum is {MAX_VALUES}. Ask for a smaller range.")
@@ -128,13 +133,15 @@ class Tools:
         cut = False
         while True:
             where = ", ".join(f"{label} {a}:{b}" for label, (a, b) in zip(("rows", "cols"), spans))
+            if len(spans) > 2:
+                where += f", rest [{', '.join(f'{a}:{b}' for a, b in spans[2:])}]"
             out = f"{where} of {param}, shape {list(t.shape)}\n" + compact(param, t[tuple(slice(*s) for s in spans)])
             if cut:
                 out += f"\nOnly {where} fit in one answer. Ask for the rest separately."
             if len(out) <= MAX_OUTPUT:
                 return out
             # Whole rows while there are several; within one row, fewer values.
-            axis = 0 if spans[0][1] - spans[0][0] > 1 else len(spans) - 1
+            axis = next((i for i, (a, b) in enumerate(spans) if b - a > 1), 0)
             a, b = spans[axis]
             spans[axis] = [a, a + max(1, (b - a) * (MAX_OUTPUT - 200) // len(out))]
             cut = True
@@ -176,6 +183,10 @@ class Tools:
                 norms = np.linalg.norm(a, axis=1)
                 top = np.argsort(-norms)[:5]
                 lines.append("  largest row norms: " + ", ".join(f"row {i}: {_num(norms[i])}" for i in top))
+            elif a.ndim > 2:
+                norms = np.linalg.norm(a.reshape(len(a), -1), axis=1)
+                top = np.argsort(-norms)[:5]
+                lines.append("  largest norms by position of the first dimension: " + ", ".join(f"{i}: {_num(norms[i])}" for i in top))
         return "\n".join(lines)
 
     # ---- neurons
@@ -237,7 +248,8 @@ class Tools:
         most = self.limits.statements
         if not (isinstance(statements, list) and statements and (most is None or len(statements) <= most)):
             raise _bad(f"`statements` is a list of 1 to {most} statements." if most else "`statements` is a list of statements.")
-        ops = [parse_statement(s, self.base, n, self.limits) for n, s in enumerate(statements, 1)]
+        locked = getattr(self.adapter, "locked", ())
+        ops = [parse_statement(s, self.base, n, self.limits, locked) for n, s in enumerate(statements, 1)]
         asked = apply_ops(self.base, ops, self.limits)
         after = self.finalize(ops)
         lines = ["Statements tried (not kept):",
@@ -248,6 +260,8 @@ class Tools:
         total, kept, groups, changed = 0, 0, [], []
         for name, old in self.state.items():
             new = after[name]
+            if new is old and asked[name] is self.base[name]:
+                continue
             differs = new != old
             kept += int(((asked[name] != self.base[name]) & (asked[name] != new)).sum())
             count = int(differs.sum())
@@ -258,8 +272,9 @@ class Tools:
             groups.append(f"{name}: {count} changed, largest |value| {_num(float(a.abs().max()))} -> {_num(float(b.abs().max()))} "
                           f"among them (largest in the whole parameter before: {_num(float(old.abs().max()))})")
             # The biggest jumps first: a slip of magnitude is among them.
+            where = differs.reshape(-1).nonzero()[:, 0]
             for k in (b - a).abs().argsort(descending=True)[:SAMPLE].tolist():
-                index = differs.nonzero()[k].tolist()
+                index = [int(i) for i in torch.unravel_index(where[k], differs.shape)]
                 changed.append((abs(float(b[k] - a[k])), f"{name}{index}: {_num(float(a[k]))} -> {_num(float(b[k]))}"))
         lines.append(f"Weights changed: {total}")
         if kept:
