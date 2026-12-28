@@ -18,7 +18,7 @@ from .i18n import both, speak, tr
 from .llm import CACHE_WRITE, LLM, MAX_TOKENS, Failure, Reply, Task, check_fits
 from .matrices import refs_of
 from .protocol import Request, converse, read_proposal
-from .results import score, summary
+from .results import score, summary, told
 from .store import Problem, Workspace, drain, resolve
 
 PAUSE = 5  # Seconds before retrying a failed request. Doubles with each consecutive error, up to a minute.
@@ -102,6 +102,7 @@ class Run:
                  record: Callable[..., dict[str, Any]]):
         self.id, self.w, self.llm, self.spec = uuid.uuid4().hex, w, llm, spec
         self.keep, self.record = keep, record
+        self._definitions = w.adapter.definitions() if hasattr(w.adapter, "definitions") else []
         known = {m["id"]: m for m in self.metrics()}
         ids = [c["metric"] for c in spec["criteria"]]
         if any(i not in known for i in ids):
@@ -171,8 +172,10 @@ class Run:
         return next(m["label"] for m in self.metrics() if m["id"] == metric)
 
     def metrics(self) -> list[dict[str, Any]]:
-        # Those of the start: the files may change meanwhile, and the adapter then knows none until it runs again.
-        return told(self._definitions) if self._definitions else self.w.adapter.metrics()
+        live = self.w.adapter.metrics()
+        # With those of the start: the files may change meanwhile, and the adapter then knows none until it runs again.
+        have = {m["id"] for m in live}
+        return [*live, *told([m for m in self._definitions if m["id"] not in have])]
 
     def _same(self, e: dict[str, Any]) -> None:
         if any(e[k].get("measured_with") != self.ref["val"].get("measured_with") for k in ("val", "explore", "confirm") if k in e):
