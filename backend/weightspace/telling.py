@@ -148,7 +148,7 @@ class Telling:
         """The number is the one that the tool `activations` takes, where the network can be looked into."""
         known = seen.get(i)
         said = [f"{k} {x[k]:.4g}" if isinstance(x[k], float) else f"{k} {x[k]}" for k in ("output", "error") if x and k in x]
-        return (f"- example {known['point'] if known else i}" + (f" {known['line']}" if known else "")
+        return (f"- example {known['point'] if known else i}" + (f" {known['line']}" if known and known["line"] else "")
                 + (f" -> {', '.join(said)}" if said else "") + (" (wrong)" if x and x.get("ok") is False else ""))
 
     def _examples_of(self, detail: Result) -> list[dict[str, Any]]:
