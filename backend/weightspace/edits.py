@@ -11,6 +11,7 @@ from typing import Any
 import torch
 
 from . import matrices
+from .maps import differs
 from .problem import Problem
 
 State = dict[str, torch.Tensor]
@@ -226,10 +227,11 @@ def check_op(state: State, op: Op, n: int = 1, locked: Collection[str] = ()) -> 
 def whole(state: State, name: str, ref: str, extra: dict[str, Any]) -> Op:
     """The operation that replaces a parameter, with how many weights change and the biggest change."""
     old, new = state[name], matrices.load(ref)
-    jump = (new.double() - old.double()).abs()
+    # What stops or starts being finite is the biggest change there is.
+    jump = torch.where(differs(new, old), (new.double() - old.double()).abs().nan_to_num(nan=math.inf, posinf=math.inf), 0.0)
     index = torch.unravel_index(jump.argmax(), jump.shape)
     return {"param": name, **_ranges([[0, s] for s in old.shape]), "op": "matrix",
-            "value": None, "ref": ref, "count": int((new != old).sum()),
+            "value": None, "ref": ref, "count": int(differs(new, old).sum()),
             "top": {"index": [int(i) for i in index], "before": float(old[index]), "after": float(new[index])}, **extra}
 
 

@@ -7,11 +7,14 @@ import { modelNamed, ParamNotes, SlicePicker, sliceOf, useSlices } from './Slice
 
 const STRONGEST = 80  // Percent of the data colour. Up to here the dark ink keeps a 4.5:1 contrast on it.
 
-interface MapData { shape: [number, number]; rows: number[]; cols: number[]; mean: number[][]; peak: number[][]; max: number }
+/** A zone with some value that is not finite has no mean and no peak. */
+interface MapData { shape: [number, number]; rows: number[]; cols: number[]; mean: (number | null)[][]; peak: (number | null)[][]; max: number }
+const unfinite = () => t('has values that are not finite', 'té valors no finits')
 
-/** The colour of a zone. Its sign is also written. */
-const shade = (v: number, strongest: number) => `color-mix(in oklab, var(${v < 0 ? '--c0' : '--c1'}) ${Math.round(STRONGEST * Math.abs(v) / strongest)}%, var(--surface))`
-const top = (...ms: MapData[]) => Math.max(...ms.flatMap(m => m.mean.flat()).map(Math.abs)) || 1
+/** The colour of a zone. Its sign is also written, and one with no mean has no colour and a "!". */
+const shade = (v: number | null, strongest: number) => v === null ? undefined : `color-mix(in oklab, var(${v < 0 ? '--c0' : '--c1'}) ${Math.round(STRONGEST * Math.abs(v) / strongest)}%, var(--surface))`
+const sign = (v: number | null) => v === null ? '!' : v < 0 ? '−' : ''
+const top = (...ms: MapData[]) => Math.max(0, ...ms.flatMap(m => m.mean.flat()).map(v => Math.abs(v ?? 0))) || 1
 
 /** A parameter of a version next to the matrix that would replace it, with the same colours for the same values. */
 export function BeforeAfter({ model, version, param, matrix, bias }: { model: string; version: string; param: string; matrix: string; bias: boolean }) {
@@ -36,14 +39,14 @@ export function BeforeAfter({ model, version, param, matrix, bias }: { model: st
       const name = k ? t('After', 'Després') : t('Before', 'Abans')
       return <figure key={k}>
         <figcaption>{name}</figcaption>
-        <div className="cells" role="img" aria-label={`${t(`Map of ${param}`, `Mapa de ${param}`)}, ${name.toLowerCase()}. ${t('Largest absolute value', 'Màxim absolut')}: ${fmt(x.max)}.`}
+        <div className="cells" role="img" aria-label={`${t(`Map of ${param}`, `Mapa de ${param}`)}, ${name.toLowerCase()}. ${t('Largest absolute value', 'Màxim absolut')}: ${fmt(x.max)}.${x.mean.flat().includes(null) ? ` ${t('Some zone', 'Alguna zona')} ${unfinite()}.` : ''}`}
           style={{ gridTemplateColumns: `repeat(${x.cols.length - 1}, minmax(11px, 26px))` }}>
-          {x.mean.flat().map((v, i) => <span key={i} style={{ background: shade(v, strongest) }}>{v < 0 ? '−' : ''}</span>)}
+          {x.mean.flat().map((v, i) => <span key={i} style={{ background: shade(v, strongest) }}>{sign(v)}</span>)}
         </div>
       </figure>
     })}
     <p className="muted small">{t(`Rows: ${w.rows}.`, `Files: ${w.rows}.`)}{!bias && t(` Columns: ${w.cols}.`, ` Columnes: ${w.cols}.`)} {t('Orange, positive; teal with “−”, negative. The darker, the further from zero.', 'Taronja, positiu; verd blavós amb «−», negatiu. Com més fosc, més lluny de zero.')}
-      {zones && ` ${t('Each cell is the mean of a zone.', "Cada casella és la mitjana d'una zona.")}`} {t(`Strongest colour: ±${fmt(strongest)}.`, `Color més intens: ±${fmt(strongest)}.`)}</p>
+      {zones && ` ${t('Each cell is the mean of a zone.', "Cada casella és la mitjana d'una zona.")}`}{maps.some(x => x.mean.flat().includes(null)) && ` “!”: ${unfinite()}.`} {t(`Strongest colour: ±${fmt(strongest)}.`, `Color més intens: ±${fmt(strongest)}.`)}</p>
   </div>
 }
 
@@ -92,7 +95,8 @@ export default function Heatmap({ model, version, layer, param: tensor, column, 
   const where = (i: number, j: number) => `${range('row', m.rows[i], m.rows[i + 1], layer)}, ${column ?? range('col', m.cols[j], m.cols[j + 1], layer).toLowerCase()}`
   const text = (i: number, j: number) => {
     const n = marks.get(`${i},${j}`)
-    return `${where(i, j)}: ${t('mean', 'mitjana')} ${fmt(m.mean[i][j])}, ${t('largest absolute value', 'màxim absolut')} ${fmt(m.peak[i][j])}${n ? `. ${t(plural(n, 'weight changed', 'weights changed'), plural(n, 'pes canviat', 'pesos canviats'))}` : ''}`
+    const mean = m.mean[i][j], values = mean === null ? unfinite() : `${t('mean', 'mitjana')} ${fmt(mean)}, ${t('largest absolute value', 'màxim absolut')} ${fmt(m.peak[i][j]!)}`
+    return `${where(i, j)}: ${values}${n ? `. ${t(plural(n, 'weight changed', 'weights changed'), plural(n, 'pes canviat', 'pesos canviats'))}` : ''}`
   }
   const at: [number, number] = [Math.min(cur[0], nr - 1), Math.min(cur[1], nc - 1)]
   const open = (i: number, j: number) => onOpen(m.rows[i], m.cols[j])
@@ -123,7 +127,7 @@ export default function Heatmap({ model, version, layer, param: tensor, column, 
                 return <button key={j} role="gridcell" data-cell={`${param}:${i},${j}`} data-mod={!!n} aria-selected={here} tabIndex={here ? 0 : -1}
                   aria-label={text(i, j)} title={text(i, j)} onClick={() => setCur([i, j])} onFocus={() => setCur([i, j])} onDoubleClick={() => open(i, j)} onKeyDown={e => keys(e, i, j)}
                   style={n ? undefined : { background: shade(v, strongest) }}>
-                  {n ?? (v < 0 ? '−' : '')}
+                  {n ?? sign(v)}
                 </button>
               })}
             </div>

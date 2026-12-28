@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import shutil
@@ -35,7 +36,7 @@ from .jobs import Job, Jobs
 from .library import DEFAULT, Library, stamp
 from .package import scan
 from .llm import CONTEXT, LLM, MAX_CHANGES, MAX_PARAMS, check_fits, clean, is_local, load_providers
-from .maps import differences, plane, summarise
+from .maps import differences, differs, largest, plane, summarise
 from .protocol import Answer, Ask, converse, read_proposal
 from .results import summary
 from .rounds import Run, admit, figures, key_of, manual, measured
@@ -214,11 +215,28 @@ class Recent(OrderedDict):
         return key
 
 
+def spelled(x: Any) -> Any:
+    """JSON has no numbers that are not finite: they are sent as "NaN", "inf" and "-inf"."""
+    if isinstance(x, float):
+        return x if math.isfinite(x) else "NaN" if math.isnan(x) else "inf" if x > 0 else "-inf"
+    if isinstance(x, dict):
+        return {k: spelled(v) for k, v in x.items()}
+    return [spelled(v) for v in x] if isinstance(x, (list, tuple)) else x
+
+
+class Json(JSONResponse):
+    def render(self, content: Any) -> bytes:
+        try:
+            return super().render(content)
+        except ValueError:  # Only then is the whole answer walked.
+            return super().render(spelled(content))
+
+
 def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
     data = data or Path(os.environ.get("WEIGHTSPACE_DATA", ROOT / "data"))
     models = data / "models"
     llm = llm or LLM(load_providers(ROOT / "llm.json"), secrets=ROOT / ".secrets")
-    app = FastAPI(title="WeightSpace Lab", version=__version__)
+    app = FastAPI(title="WeightSpace Lab", version=__version__, default_response_class=Json)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "testserver"])
     app.add_middleware(SameOrigin)
     app.add_middleware(Localize)
@@ -491,7 +509,7 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
             t = t.unsqueeze(1)
         row, col = max(0, min(row, t.shape[0] - 1)), max(0, min(col, t.shape[1] - 1))
         return {"shape": list(t.shape), "row": row, "col": col, "window": WINDOW,
-                "max": float(t.abs().max()), "values": t[row:row + WINDOW, col:col + WINDOW].tolist()}
+                "max": largest(t), "values": t[row:row + WINDOW, col:col + WINDOW].tolist()}
 
     @app.get("/api/models/{name}/versions/{vid}/params/{param}/map")
     def param_map(name: str, vid: str, param: str, rows: int = 32, cols: int = 32, at: str = ""):
@@ -657,7 +675,7 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
         state = w.state(body.base)
         ops, changes = read_proposal(state, out, protocol.limits, None, ctx.max_statements, locked=locked(w))
         new = resolve(state, ops, changes)
-        found = [{"param": k, "count": n} for k, v in new.items() if (n := int((v != state[k]).sum()))]
+        found = [{"param": k, "count": n} for k, v in new.items() if (n := int(differs(v, state[k]).sum()))]
         return {"summary": out.summary, "weights": sum(x["count"] for x in found), "params": found}
 
     @app.get("/api/llm")

@@ -5,6 +5,8 @@ import math
 
 import torch
 
+from .maps import largest
+
 WRITTEN = 200_000  # Values that are written only to count their tokens.
 
 
@@ -12,7 +14,7 @@ def compact(name: str, t: torch.Tensor, digits: int = 3) -> str:
     """One header line and the values as integers: value = integer × scale.
     The rounding error is at most 0.5 % of the largest value in the matrix (with 3 digits)."""
     t = t.detach().double()
-    exp = _exponent(float(t.abs().max()) if t.numel() else 0.0, digits)
+    exp = _exponent(largest(t), digits)
     shape = " x ".join(map(str, t.shape))
     what = "all values in one line" if t.dim() < 2 else "one line per row (neuron)"
     if not t.dim():
@@ -52,7 +54,8 @@ def weight_tokens(state: dict[str, torch.Tensor]) -> int:
         if not t.numel():
             continue
         lo, hi = torch.aminmax(t.to(torch.uint8) if t.dtype == torch.bool else t)
-        exp = _exponent(max(abs(float(lo)), abs(float(hi))), 3)
+        top = max(abs(float(lo)), abs(float(hi)))
+        exp = _exponent(top if math.isfinite(top) else largest(t), 3)
         k = math.ceil(WRITTEN * t.numel() / total)
         some = t.detach().reshape(-1)
         if k < t.numel():

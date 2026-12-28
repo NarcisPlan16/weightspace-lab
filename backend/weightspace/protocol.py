@@ -12,6 +12,7 @@ import torch
 from . import matrices
 from .edits import LIMITS, Limits, Op, State, apply_ops, fixed, parse_statement, split, whole
 from .llm import Reply, Task, clean, name
+from .maps import differs
 from .problem import Problem
 
 if TYPE_CHECKING:
@@ -170,7 +171,7 @@ def read_proposal(state: State, p: Proposal, limits: Limits, drafts: matrices.Dr
     ops: list[Op] = []
     for param, values in p.weights.items():
         new = as_matrix(state, param, values, locked)
-        if torch.equal(new, state[param]):
+        if not differs(new, state[param]).any():
             continue
         ops.append(whole(state, param, drafts.put(new, {"model": model, "param": param}) if drafts else matrices.hold(new), {"author": "llm", "reason": clean(p.reasons.get(param, ""), 300)}))
     if drafts:

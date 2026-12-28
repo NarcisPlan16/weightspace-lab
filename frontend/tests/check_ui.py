@@ -65,9 +65,23 @@ def proposed_origin(base, layers):
             "app_version": "0.3.0", "created": "2026-12-25T10:05:00+0100"}
 
 
+def any_weights():
+    """The weights of a network that is not the MLP of the app, with some that are not finite. Its output shares the tensor of
+    its embedding."""
+    torch.manual_seed(5)
+    nn = torch.nn
+    net = nn.ModuleDict({"emb": nn.Embedding(100, 16), "conv": nn.Conv2d(2, 80, 3), "bn": nn.BatchNorm2d(80),
+                         "fc": nn.Linear(16, 16), "out": nn.Linear(16, 100, bias=False)})
+    net["out"].weight = net["emb"].weight
+    with torch.no_grad():
+        net["conv"].weight[0, 0, 0, 0], net["fc"].weight[0, 0], net["fc"].bias[1] = float("nan"), float("inf"), float("-inf")
+    return net.state_dict()
+
+
 def make_data(data):
     path = data / "models" / "mlp-2d.pt"
     path.parent.mkdir(parents=True, exist_ok=True)
+    torch.save(any_weights(), path.parent / "zz-any.pt")  # Last in the list: another model opens first.
     shutil.copyfile(EXAMPLE, path)
     base = MLP2D.load(path)
     drafts = matrices.Drafts(data / "drafts")
@@ -250,7 +264,7 @@ def checks(base):
             flow(page, expect, width)
             assert not errors, errors
             page.close()
-            for review in (convolutions, other_kinds, bare_layers, welcome, without_examples, old_drafts, origin, focus_while_loading, ranges, contrast, unknown_flow, sidebar_reveals, edit_evaluate_save, blocks_by_hand, query_and_try, protocols, whole_matrices, settings, manage, importing, unmeasured):
+            for review in (not_finite, convolutions, other_kinds, bare_layers, welcome, without_examples, old_drafts, origin, focus_while_loading, ranges, contrast, unknown_flow, sidebar_reveals, edit_evaluate_save, blocks_by_hand, query_and_try, protocols, whole_matrices, settings, manage, importing, unmeasured):
                 page = browser.new_page(viewport={"width": width, "height": height}, locale="en-US")
                 errors = []
                 page.on("pageerror", lambda e: errors.append(str(e)))
@@ -855,6 +869,111 @@ def other_kinds(page, expect):
     expect(page.get_by_text("This model has no layers to show.")).to_be_visible()
     page.get_by_role("tab", name="Matrix").click()
     expect(page.locator("#panel table")).to_have_count(0)
+
+
+def not_finite(page, expect):
+    """A real file with weights that are not finite, opened by the backend: seen, set by hand, and never in the way."""
+    width = page.viewport_size["width"]
+
+    def shot(name):
+        page.wait_for_timeout(350)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), f"{name}: the page scrolls sideways"
+        page.screenshot(path=str(SHOTS / f"{name}-{width}.png"), full_page=True)
+
+    def form(where):
+        box = page.locator(f"{where} details.by-hand")
+        if box.get_attribute("open") is None:
+            box.locator("summary").click()
+        return box
+
+    def matrix_of(name):
+        page.locator(".side button.dims").filter(has_text=f"open the matrix of {name}").evaluate("e => e.click()")
+
+    # What it needs of the backend for tensors of more than two dimensions, shared ones and internal memories.
+    real = json.load(urlopen(BASE + "/api/models/zz-any"))
+    layers = {x["id"]: x for x in real["structure"]["layers"]}
+    params = {p["name"]: p for x in layers.values() for p in x["params"]}
+    assert params["emb.weight"]["shared"] == ["out.weight"] and "out.weight" not in params, params
+    assert "out" not in layers  # All it has is shared: it is not listed.
+    assert params["bn.num_batches_tracked"] == {"name": "bn.num_batches_tracked", "role": "num_batches_tracked", "shape": [], "buffer": True}
+    at = f"{BASE}/api/models/zz-any/versions/original/params"
+    assert json.load(urlopen(f"{at}/bn.num_batches_tracked"))["values"] == [[0]]
+    assert json.load(urlopen(f"{at}/bn.num_batches_tracked/map"))["shape"] == [1, 1]
+    assert json.load(urlopen(f"{at}/conv.weight?at=0,0"))["values"][0][0] == "NaN"
+    assert json.load(urlopen(f"{at}/conv.weight?at=1,2"))["shape"] == [80, 2]
+
+    start(page, expect, "zz-any")
+    open_block(page, "conv")
+    zone = page.locator("[data-cell='conv.weight:0,0']")
+    expect(zone).to_have_text("!")
+    expect(zone).to_have_attribute("aria-label", re.compile(r"^Output channels 1–2, input channel 1: has values that are not finite$"))
+    assert zone.evaluate("e => e.style.background") == ""
+    assert "NaN%" not in page.locator(".heats").inner_html()
+    shot("notfinite-map")
+    page.locator(".heat").first.get_by_role("spinbutton", name="Kernel row").press("ArrowUp")
+    expect(zone).not_to_have_text("!")
+    page.locator(".heat").first.get_by_role("spinbutton", name="Kernel row").press("ArrowDown")
+    expect(zone).to_have_text("!")
+
+    # Multiplying over them is refused with the reason; setting them works, and only that counts as a change.
+    zone.focus()
+    page.keyboard.press("Enter")
+    box = form(".blocks")
+    box.get_by_label("Value").fill("2")
+    box.get_by_role("button", name="Add to the patch").click()
+    expect(page.locator("footer.bar [role=alert]")).to_contain_text("some value is not finite")
+    page.locator("footer.bar").get_by_role("button", name="Discard").click()
+    box = form(".blocks")
+    box.get_by_label("Change", exact=True).select_option("set")
+    box.get_by_role("button", name="Add to the patch").click()
+    expect(page.locator("footer.bar [role=alert]")).to_have_count(0)
+    page.locator(".crumbs").get_by_role("button", name="conv").click()
+    expect(zone).to_have_text("2")
+    page.locator(".crumbs").get_by_role("button", name="Model").click()
+    expect(page.locator(".block .badge")).to_have_text("2 weights changed")
+
+    # The matrix: written, without colour, and editable to a finite value.
+    matrix_of("fc")
+    weights_, biases = page.locator(".matrix table").nth(0), page.locator(".matrix table").nth(1)
+    first, second = weights_.locator("tbody td").first, biases.locator("tbody td").nth(1)
+    expect(first).to_have_text("∞")
+    expect(second).to_have_text("−∞")
+    expect(first).not_to_have_attribute("data-state", "on")
+    assert "%" not in (first.get_attribute("style") or "").replace(" 0%", ""), first.get_attribute("style")
+    first.dblclick()
+    expect(first.locator("input")).to_have_value("")
+    first.locator("input").press("Enter")
+    expect(first.locator("input")).to_have_count(0)
+    expect(first).not_to_have_attribute("data-state", "on")
+    first.dblclick()
+    first.locator("input").fill("0.5")
+    first.locator("input").press("Enter")
+    expect(first).to_have_attribute("data-state", "on")
+    expect(first).to_contain_text("0.500")
+    expect(first.locator("s")).to_have_text("∞")
+    shot("notfinite-matrix")
+    page.get_by_role("tab", name="Proposal").click()
+    row = page.locator(".changes tbody tr:not([data-op])")
+    expect(row).to_contain_text("∞")
+    expect(row).not_to_contain_text("Infinity")
+
+    # The neuron diagram of the layer, and the draft after a reload.
+    start(page, expect, "zz-any")
+    open_block(page, "fc")
+    expect(page.locator("svg.net line")).to_have_count(256)
+    assert not re.search(r'="(NaN|Infinity)', page.locator("svg.net").inner_html())
+    shot("notfinite-neurons")
+    matrix_of("fc")
+    expect(first.locator("s")).to_have_text("∞")
+    expect(second).to_have_text("−∞")
+
+    # A shared tensor, the internal memory of no dimensions and the output without tensors of its own.
+    matrix_of("emb")
+    expect(page.get_by_text("Shared with out.weight: a change applies to both.")).to_be_visible()
+    matrix_of("bn")
+    expect(page.locator(".matrix h3").last).to_have_text("num_batches_tracked 1")
+    expect(page.locator(".matrix table").last.locator("td")).to_have_text("0.000")
+    page.locator("footer.bar").get_by_role("button", name="Discard").click()
 
 
 def welcome(page, expect):
