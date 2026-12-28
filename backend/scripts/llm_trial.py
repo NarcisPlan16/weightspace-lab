@@ -154,6 +154,7 @@ def make_run(out: Path, results: Path, llm: LLM, protocol: Any, name: str, arm: 
              context: int, usd: float | None, answers: dict) -> tuple[Workspace, Run]:
     if answers.get("generic"):
         w = broken_models.opened(out, out / "models" / name, name, results / "versions")
+        w.val("original")  # A run starts from what is measured.
         # The best that the metric can be, or what the healthy model does on the exploration half if it has no end.
         m = next(x for x in answers["metrics"] if x["id"] == answers["metric"])
         end = m["max" if m["better"] == "max" else "min"]
