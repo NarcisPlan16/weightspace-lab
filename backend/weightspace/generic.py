@@ -123,6 +123,7 @@ class Generic:
         self._bench: Any = None
         self._built: Any = None
         self._cache: dict[str, Any] | None = None
+        self._halved = False
         self._load_card()
 
     def _load_card(self) -> None:
@@ -254,6 +255,7 @@ class Generic:
                 assert isinstance(self._cache["signature"], list)
             except Exception:
                 self._cache = {}
+            self._halved = bool((self._cache.get("info") or {}).get("halves"))
         return self._cache
 
     def _write_cache(self, cache: dict[str, Any]) -> None:
@@ -299,6 +301,7 @@ class Generic:
                 # An evaluation.py only says that its examples have hits once it has measured: what was learnt is not forgotten.
                 if broken := [m for m in old.get("metrics", []) if m["id"] == BROKEN]:
                     info["metrics"] = [*(m for m in info["metrics"] if m["id"] != BROKEN), *broken]
+                self._halved = bool(info["halves"])
                 self._write_cache({"signature": self._signature(evaluation), "prints": prints, "info": info})
 
     @property
@@ -324,10 +327,14 @@ class Generic:
         evaluation = self._usable()
         endpoint = self._endpoint(evaluation)
         measure = bool(evaluation and (run or endpoint))
-        info = (self._known_info() or {}) if measure else {}
+        known = self._known_info() if measure else None
+        info = known or {}
+        # Once validation had halves it goes on counting as split until something measures anew: a file edited in the middle of
+        # a run must not give the confirmation half to whoever only explores.
+        halves = bool(info.get("halves")) if known else measure and not endpoint and self._halved
         local = run and not endpoint and bool(info.get("sizes", {}).get("val"))
         return Can(run=run, measure=measure, inspect=local, examples=any(m["id"] == BROKEN for m in info.get("metrics", [])),
-                   halves=bool(info.get("halves")), on_demand=True)
+                   halves=halves, on_demand=True)
 
     def evaluating(self) -> dict[str, Any]:
         self._sync()
@@ -646,8 +653,11 @@ class Generic:
 
     def pack(self, state: weights.State, path: Path, data: bool = False) -> None:
         self._sync()
-        found = self._usable()
-        evaluation = (self.home.evaluations, found["id"], data) if found else None
+        evaluation = None
+        if self.home and self.card.evaluation:
+            with suppress(Problem):  # One that is gone or cannot be read does not go. Without its data file it still does.
+                self.home.evaluations.spec(self.card.evaluation)
+                evaluation = (self.home.evaluations, self.card.evaluation, data)
         package.pack(path, self.weights, state, self.text, self.format, self._code() if self.home else {}, evaluation)
 
     def save_card(self, card: Card, path: Path) -> None:

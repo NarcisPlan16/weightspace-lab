@@ -295,10 +295,9 @@ def test_save_reopen_export_and_import_elsewhere(make, tmp_path, trained, fake):
     refused = other.post(f"/api/imports/{iid}", json={"name": "ae", "card": seen["card"]})
     assert refused.status_code == 409
     assert other.post(f"/api/imports/{iid}", json={"name": "ae", "card": seen["card"], "allow_code": True}).status_code == 200
-    got = measure(other)
-    original = versions(again)["original"]
+    got = measure(other)  # What was exported is the original of the new model.
     for split in ("val", "test"):
-        same(figures(got, split), figures(original, split))
+        same(figures(got, split), figures(versions(again)[saved["id"]], split))
 
 
 def test_automatic_rounds_never_tell_of_the_test(make, tmp_path, trained, fake):
