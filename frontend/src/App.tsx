@@ -1,12 +1,14 @@
-import { ChevronDown, Download, FileText, FolderInput, Play, Save, Trash2, TriangleAlert, X } from 'lucide-react'
+import { ChevronDown, FileText, FolderInput, Play, Save, Trash2, TriangleAlert, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { LANGUAGES, lang, setLang, t, type Lang } from './i18n'
-import { call, run, type Author, type DraftOp, type Layer, type Model, type AutoRound, type Parts, type Result, type Run, type Version } from './api'
+import { call, run, type Author, type DraftOp, type Layer, type Model, type AutoRound, type OutputChange, type Parts, type Result, type Run, type Split, type Version } from './api'
 import { assumed, CardDialog } from './Card'
 import Evaluation from './Evaluation'
+import Evaluations from './Evaluations'
 import { hold } from './hold'
-import ImportDialog from './Import'
+import ImportDialog, { ExportButton } from './Import'
 import Matrix from './Matrix'
+import { lacking, measurable, type Measuring, type Unmeasured } from './Measures'
 import OriginPanel from './Origin'
 import Patch from './Patch'
 import { Provenance } from './Provenance'
@@ -14,7 +16,7 @@ import { everyNeuron, LayerList, placeOf, TOP, type At } from './Blocks'
 import SettingsButton from './Settings'
 import { useSlices } from './Slices'
 import Structure from './Structure'
-import { addOp, addRound, addRun, chainOps, counted, differing, editByHand, EMPTY, fromDiff, figuresOf, items, key, makeRound, mergeProposal, opLabel, plural, parentOf, readDrafts, recover, refsOf, signature, writeDrafts, type Draft, type Round } from './model'
+import { addOp, addRound, addRun, chainOps, counted, differing, editByHand, EMPTY, fromDiff, figuresOf, items, key, makeRound, mergeProposal, opLabel, plural, parentOf, readDrafts, recover, refsOf, signature, unmeasure, writeDrafts, type Draft, type Round } from './model'
 import { caption, delta, evaluated, saved, score } from './views'
 
 const MOD = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl'
@@ -119,6 +121,11 @@ function Explorer({ active, model, names, picker, onModel, onVersion, onImport, 
   const { layers } = model.structure
   const { measure } = model.can
   const [carding, setCarding] = useState(false)
+  const [evaluations, setEvaluations] = useState(false)
+  /** By version, so that they carry on while another one is looked at. */
+  const [measuring, setMeasuring] = useState<Record<string, Measuring>>({})
+  const [unmeasured, setUnmeasured] = useState<Record<string, Unmeasured>>({})
+  const [comparing, setComparing] = useState(false)
   const [picked, setSel] = useState('original')
   /** The open version may have been deleted in the settings. */
   const sel = model.versions.some(v => v.id === picked) ? picked : 'original'
@@ -137,7 +144,7 @@ function Explorer({ active, model, names, picker, onModel, onVersion, onImport, 
   const [notice, setNotice] = useState<{ text: string; undo?: () => void; holds?: string[] } | null>(null)
   // Messages already on screen were written in the previous language.
   const spoken = useRef(lang)
-  useEffect(() => { if (spoken.current !== lang) { spoken.current = lang; setNotice(null); setError('') } })
+  useEffect(() => { if (spoken.current !== lang) { spoken.current = lang; setNotice(null); setError(''); setUnmeasured({}) } })
 
   useEffect(() => {
     try { localStorage.setItem(store, writeDrafts(drafts)) } catch { /* no storage */ }
@@ -152,6 +159,16 @@ function Explorer({ active, model, names, picker, onModel, onVersion, onImport, 
   // A reply may arrive for a version deleted in another tab: nobody could reach it, and it would hold its entries for ever.
   useEffect(() => setDrafts(ds => still(model, ds)), [model, drafts])
 
+  // What was measured with another evaluation or network says nothing now.
+  const measuredWith = model.evaluating?.key ?? null
+  const was = useRef<string | null | undefined>(undefined)
+  useEffect(() => {
+    if (was.current === measuredWith) return
+    was.current = measuredWith
+    setDrafts(ds => Object.fromEntries(Object.entries(ds).map(([k, d]) => [k, unmeasure(d, measuredWith)])))
+    setUnmeasured({})
+  }, [measuredWith])
+
   const version = model.versions.find(v => v.id === sel)!
   const draft = drafts[sel] ?? EMPTY
   const draftsRef = useRef(drafts)
@@ -164,6 +181,7 @@ function Explorer({ active, model, names, picker, onModel, onVersion, onImport, 
   // Without measures, the backend keeping a patch says nothing to show.
   const ev = listed && measure ? draft.evaluation : undefined
   const stale = !!ev && ev.sig !== signature(draft)
+  const change = !measure && on > 0 && draft.evaluation?.sig === signature(draft) ? draft.evaluation.change : undefined
   const autoId = ev ? sel : version.parent
   const refId = choice === 'auto' ? autoId : choice
   const ref = model.versions.find(v => v.id === refId && (ev || v.id !== sel)) ?? null
@@ -194,7 +212,7 @@ function Explorer({ active, model, names, picker, onModel, onVersion, onImport, 
     const seen = `weightspace-run-${first.id}`
     const base = model.versions.find(v => v.id === first.base)
     if (!base) return  // Deleted after the iteration ended.
-    const figures = (val: Result) => figuresOf(val, base.evaluation.val!)
+    const figures = (val: Result) => figuresOf(val, base.evaluation.val)
     let all: AutoRound[] = [], now = first, before = ''
     setDrafts(ds => { before = signature(ds[first.base] ?? EMPTY); return ds })
     for (;;) {
@@ -224,6 +242,29 @@ function Explorer({ active, model, names, picker, onModel, onVersion, onImport, 
   }, [model.versions])
   useEffect(() => { void call<Run | null>(`/models/${model.name}/run`).then(r => { if (r) void follow(r) }, () => { /* the next action will show it */ }) }, [model.name, follow])
 
+  /** What measuring adds to the versions comes with the model, and with it whether the known figure matches. */
+  const refresh = () => call<Model>(`/models/${model.name}`).then(onCard, e => setError((e as Error).message))
+  const without = <T,>(all: Record<string, T>, vid: string) => { const { [vid]: _, ...rest } = all; return rest }
+  /** `saved`: the name of a version just saved, to say that it is there even if this fails. */
+  const measureVersion = async (vid: string, splits: Split[], saved = '') => {
+    setUnmeasured(f => without(f, vid))
+    setMeasuring(m => ({ ...m, [vid]: { id: '', progress: 0 } }))
+    const failed = (error: string) => setUnmeasured(f => ({ ...f, [vid]: { error, splits, saved } }))
+    try {
+      const r = await run<Version>(`/models/${model.name}/versions/${vid}/measure`, { splits },
+        id => setMeasuring(m => ({ ...m, [vid]: { id, progress: 0 } })), progress => setMeasuring(m => m[vid] ? { ...m, [vid]: { ...m[vid], progress } } : m))
+      if (!r) failed(t('Measurement cancelled.', 'Mesura cancel·lada.'))
+    } catch (e) { failed((e as Error).message) }
+    // Each split is stored as soon as it is ready, also when a later one fails.
+    await refresh()
+    setMeasuring(m => without(m, vid))
+  }
+  const cancelMeasure = () => { const j = measuring[sel]; if (j?.id) void call(`/jobs/${j.id}/cancel`, undefined, 'POST').catch(e => setError(e.message)) }
+  const compareOutput = async () => {
+    setComparing(true); setError('')
+    try { await keep(sel, draft) } catch (e) { setError((e as Error).message) }
+    setComparing(false)
+  }
   const pick = (id: string) => { setSel(id); setChoice('auto'); setError(''); setNotice(null); setName('') }
   const openLayer = (l: Layer, r?: number) => { setLayerId(l.id); setRow(r ?? null); setTab('matrix') }
 
@@ -233,9 +274,9 @@ function Explorer({ active, model, names, picker, onModel, onVersion, onImport, 
   /** Without measures, evaluating only checks a patch and keeps it in the backend, to save it or to send it to the LLM. */
   const keep = async (base: string, d: Draft) => {
     const sig = signature(d)
-    const r = await run<{ evaluation: string }>(`/models/${model.name}/evaluate`, patch(base, d), () => {})
+    const r = await run<{ evaluation: string; change?: OutputChange }>(`/models/${model.name}/evaluate`, patch(base, d), () => {})
     if (!r) throw new Error(t('The patch could not be prepared. Try again.', "No s'ha pogut preparar la millora. Torna-ho a provar."))
-    const evaluation = { id: r.evaluation, sig, val: null }
+    const evaluation = { id: r.evaluation, sig, val: null, change: r.change }
     update(base, now => ({ ...now, ...(signature(now) === sig && { evaluation }), rounds: now.rounds.map(x => x.sig === sig ? { ...x, evaluation } : x) }))
     return r.evaluation
   }
@@ -269,7 +310,7 @@ function Explorer({ active, model, names, picker, onModel, onVersion, onImport, 
       if (r) { update(base, d => addRound(
         // If an already evaluated round was restored meanwhile, its result is not overwritten.
         d.evaluation && signature(d) !== sig && d.evaluation.sig === signature(d) ? d : { ...d, evaluation: { id: r.evaluation, sig, val: r.val, parts } },
-        makeRound(changes, ops, chain, r.evaluation, r.val, { ...figuresOf(r.val, version.evaluation.val!), parts }, false))); setNotice({ text: evaluated(model, r.val) }) }
+        { ...makeRound(changes, ops, chain, r.evaluation, r.val, { ...figuresOf(r.val, version.evaluation.val), parts }, false), with: measuredWith })); setNotice({ text: evaluated(model, r.val) }) }
       else setNotice({ text: t('Evaluation cancelled. The patch is kept.', 'Avaluació cancel·lada. La millora es conserva.') })
     } catch (e) { setError((e as Error).message) }
     setJob(null)
@@ -285,6 +326,7 @@ function Explorer({ active, model, names, picker, onModel, onVersion, onImport, 
       setDrafts(ds => { const { [base]: _, ...rest } = ds; return rest })
       pick(v.id)
       setNotice({ text: saved(model, v) })
+      if (model.can.on_demand && measurable(model) && lacking(model, v).length) void measureVersion(v.id, lacking(model, v), v.name)
     } catch (e) {
       // Without a valid evaluation in the backend, it must be possible to evaluate again.
       update(base, d => ({ ...d, evaluation: undefined }))
@@ -347,7 +389,7 @@ function Explorer({ active, model, names, picker, onModel, onVersion, onImport, 
         <button type="button" className="btn quiet import" aria-haspopup="dialog" title={t('Import a model', 'Importa un model')} onClick={onImport}><FolderInput size={16} aria-hidden /><span>{t('Import', 'Importa')}<span className="sr"> {t('a model', 'un model')}</span></span></button>
         <span className="crumb" aria-hidden />
         <span className="current"><span className="sr">{t('Open version', 'Versió oberta')}: </span>{version.name}{listed > 0 && <span className="draft">{t('draft', 'esborrany')}</span>}</span>
-        <a className="btn" href={`/api/models/${encodeURIComponent(model.name)}/versions/${sel}/export?lang=${lang}`} download><Download size={16} aria-hidden /><span>{t('Export', 'Exporta')}<span className="export-name"> {version.name}</span></span></a>
+        <ExportButton model={model} version={version} />
         <AppVersion />
         {picker}
       </header>
@@ -423,9 +465,14 @@ function Explorer({ active, model, names, picker, onModel, onVersion, onImport, 
         </footer>
       </main>
 
-      <Evaluation model={model} title={ev || !measure && on > 0 ? t('the patch', 'la millora') : version.name} now={ev ? { val: ev.val! } : version.evaluation} parts={ev?.parts} ref_={ref}
+      <Evaluation model={model} title={ev || !measure && on > 0 ? t('the patch', 'la millora') : version.name} version={version}
+        now={ev ? { val: ev.val! } : version.evaluation} draft={!!ev || !measure && on > 0} parts={ev?.parts} ref_={ref}
         options={options} choice={choice} auto={model.versions.find(v => v.id === autoId)?.name ?? null}
-        onChoice={setChoice} stale={stale} pending={measure && !ev && listed > 0} />
+        onChoice={setChoice} stale={stale} pending={measure && !ev && listed > 0}
+        job={measuring[sel]} failed={unmeasured[sel]} onMeasure={splits => void measureVersion(sel, splits, unmeasured[sel]?.saved)} onCancel={cancelMeasure}
+        change={change} canCompare={model.can.run && !measure && on > 0} comparing={comparing} onCompare={() => void compareOutput()}
+        onEvaluations={() => setEvaluations(true)} onCard={() => setCarding(true)} onRefresh={refresh} />
+      {evaluations && <Evaluations model={model} onClose={() => setEvaluations(false)} onModel={onCard} />}
       {carding && <CardDialog model={model} onClose={() => setCarding(false)} onSaved={m => { setAt(TOP); onCard(m) }} />}
     </div>
   )

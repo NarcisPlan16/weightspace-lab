@@ -23,7 +23,7 @@ export function score({ metrics: [m] }: Model, val?: Result) {
 }
 /** What those characters are. */
 export function caption(model: Model) {
-  const val = model.versions[0].evaluation.val
+  const val = model.versions.find(v => v.evaluation.val)?.evaluation.val
   return val && tally(val) ? t('Correct on validation', 'Encerts de validació') : score(model, val) ? say(model.metrics[0].label) : ''
 }
 /** The difference against another version, next to the score. */
@@ -43,7 +43,8 @@ export function evaluated(model: Model, val: Result) {
 }
 export function saved(model: Model, v: Version) {
   const { val, test } = v.evaluation
-  if (!val || !test) return t(`${v.name} saved. Nothing has been measured.`, `${v.name} desada. No s'ha mesurat res.`)
+  if (!val && !test) return t(`${v.name} saved. Nothing has been measured.`, `${v.name} desada. No s'ha mesurat res.`)
+  if (!val || !test) return t(`${v.name} saved.`, `${v.name} desada.`)
   const a = tally(val), b = tally(test)
   if (a && b) return t(`${v.name} saved. Correct: ${a.ok} of ${a.total} on validation and ${b.ok} of ${b.total} on test.`,
     `${v.name} desada. Encerts: ${a.ok} de ${a.total} a validació i ${b.ok} de ${b.total} a la prova.`)
@@ -59,7 +60,8 @@ export function sent(model: Model, fresh: boolean, tools: boolean) {
   if (!measure) return (tools ? t("The version's weights (or, if the network is large, figures that summarise them), what is known about the network, what the LLM asks for", 'Els pesos de la versió (o, si la xarxa és gran, xifres que els resumeixen), el que se sap de la xarxa, el que l’LLM demani')
     : t("The version's weights, what is known about the network", 'Els pesos de la versió, el que se sap de la xarxa'))
     + (fresh ? t(', the current patch', ', la millora actual') : '') + ' ' + t('and your goal.', 'i el teu objectiu.') + ' '
-    + t('The network is not run, so no effect of any change is measured or sent.', "La xarxa no s'executa: no es mesura ni s'envia l'efecte de cap canvi.")
+    + (model.can.run ? t('No effect of any change is measured or sent.', "No es mesura ni s'envia l'efecte de cap canvi.")
+      : t('The network is not run, so no effect of any change is measured or sent.', "La xarxa no s'executa: no es mesura ni s'envia l'efecte de cap canvi."))
   const effect = fresh ? t(', the effect of the current patch', ", l'efecte de la millora actual") : ''
   const test = examples ? t(`the test ${n.many} are not included.`, `els ${n.molts} de prova no hi són.`) : t('the test set is not included.', 'la prova no hi és.')
   if (!tools) return (examples ? t(`The version's weights, the validation ${n.many} listed`, `Els pesos de la versió, els ${n.molts} de validació de la llista`)
@@ -87,7 +89,10 @@ export function later(model: Model, tools: boolean) {
 
 export interface PanelProps {
   model: Model; now: Partial<Record<Split, Result>>; ref_: { name: string; evaluation: Partial<Record<Split, Result>> } | null
+  /** What is written where a split has no result. */
+  missing?: (s: Split) => string
 }
+const onSaving = () => t('on saving', 'en desar')
 export interface ViewProps {
   model: Model; view: View; split: Split; now: Result
   /** `view`: the same view in the result compared with, if it has it. */
@@ -102,9 +107,9 @@ const SPLITS: Split[] = ['val', 'test']
 const splitName = (s: Split) => s === 'val' ? t('Validation', 'Validació') : t('Test', 'Prova')
 
 /** The body of the evaluation panel: the hits or else the metrics, and the views that the result brings. */
-export function Panel({ model, now, ref_ }: PanelProps) {
+export function Panel({ model, now, ref_, missing = onSaving }: PanelProps) {
   const [want, setSplit] = useState<Split>('val')
-  const split: Split = now[want] ? want : 'val'
+  const split: Split = now[want] ? want : now.val ? 'val' : 'test'
   const r = now[split]!
   const refR = ref_?.evaluation[split]
   const d = useMemo(() => refR && tally(refR) && tally(r) ? compare(r, refR) : null, [r, refR])
@@ -120,7 +125,7 @@ export function Panel({ model, now, ref_ }: PanelProps) {
               return <tr key={s} data-on={split === s} onClick={() => x && setSplit(s)}>
                 <th scope="row"><button aria-pressed={split === s} disabled={!x} onClick={() => setSplit(s)}>{splitName(s)}</button></th>
                 {ref_ && <td className="num was">{b ? b.ok : '…'}</td>}
-                {a ? <td className="num now">{a.ok}<small>/{a.total}</small></td> : <td className="num was" colSpan={2}>{t('on saving', 'en desar')}</td>}
+                {a ? <td className="num now">{a.ok}<small>/{a.total}</small></td> : <td className="num was" colSpan={2}>{missing(s)}</td>}
                 {ref_ && a && <td className={`num${diff ? diff > 0 ? ' good' : ' bad' : ''}`}>{diff === null ? '…' : signed(diff)}</td>}</tr>
             })}
           </tbody>
@@ -133,7 +138,7 @@ export function Panel({ model, now, ref_ }: PanelProps) {
         )}
         {d && !d.fixed.length && <p className="note">{t(`No ${n.one} was fixed`, `No hi ha cap ${n.un} arreglat`)}{d.broken.length ? t(', only regressions', ', només regressions')
           : model.view.boundary ? t('. The classification is the same', '. La classificació és la mateixa') : t('. The examples come out the same', '. Els exemples surten igual')}.</p>}
-      </> : <Metrics model={model} now={now} ref_={ref_} />}
+      </> : <Metrics model={model} now={now} ref_={ref_} missing={missing} />}
       {r.views?.map((view, i) => {
         const Known = VIEWS[view.kind]
         // The nth view of a kind is compared with the nth of that kind.
@@ -147,7 +152,7 @@ export function Panel({ model, now, ref_ }: PanelProps) {
 }
 
 /** Each metric on validation and on test: before, now and the difference. */
-function Metrics({ model, now, ref_ }: PanelProps) {
+function Metrics({ model, now, ref_, missing = onSaving }: PanelProps) {
   const all = SPLITS.flatMap(s => [now[s], ref_?.evaluation[s]])
   const listed = model.metrics.filter(m => all.some(r => r && m.id in r.metrics))
   if (!listed.length) return <p className="note">{t('There are no figures for this result.', 'Aquest resultat no té xifres.')}</p>
@@ -165,7 +170,7 @@ function Metrics({ model, now, ref_ }: PanelProps) {
             return <tr key={m.id}>
               <th scope="row">{say(m.label)}{m.unit && <small> ({say(m.unit)})</small>}</th>
               {ref_ && <td className="num was">{figure(m, b)}</td>}
-              {a ? <td className="num">{figure(m, a)}</td> : <td className="num was" colSpan={ref_ ? 2 : 1}>{t('on saving', 'en desar')}</td>}
+              {a ? <td className="num">{figure(m, a)}</td> : <td className="num was" colSpan={ref_ ? 2 : 1}>{missing(s)}</td>}
               {ref_ && a && <td className={`num${better === null ? '' : better ? ' good' : ' bad'}`}>{diff === null ? '…' : `${diff > 0 ? '+' : ''}${digits(m, diff, a.metrics[m.id])}`}
                 {better !== null && <small>{better ? t('better', 'millor') : t('worse', 'pitjor')}</small>}</td>}
             </tr>

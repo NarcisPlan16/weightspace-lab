@@ -55,10 +55,43 @@ export interface Version {
   provenance?: Proposal[]
   /** Empty for a model that is not measured. */
   evaluation: Partial<Record<Split, Result>>
+  /** Results measured with an earlier evaluation or network, or outside the app. Never compared with those of another key. */
+  others?: Other[]
   /** Only versions made with operations have them. */
   ops?: Op[]
   /** The steps before this one, from the original, so that it does not need the versions it comes from. Old ones and first ones lack it. */
   trace?: TraceStep[]
+}
+export interface Other {
+  key: string; kind: 'current' | 'old' | 'outside'; name: string; created: string; metrics: Metric[]
+  evaluation: Partial<Record<Split, Result>>
+}
+/** How much the output of a patch differs from that of the original, with generated inputs. It says nothing about quality. */
+export interface OutputChange { relative: number; mean: number; max: number; inputs: number }
+/** The evaluation of a model, whether it can be used and what it still needs. */
+export interface Evaluating {
+  id: string | null; name: string; kind: EvaluationKind; error: string | null; sizes: Record<Split, number> | null; key: string | null
+  /** An endpoint outside this computer that has not been authorised for this model. */
+  allow: { url: string; key_env: string | null; bytes: number } | null
+}
+export type EvaluationKind = 'builtin' | 'python' | 'endpoint'
+export interface Running { kind: 'layers' | 'python' | 'unknown'; error: string | null; code: boolean }
+export interface KnownFigure { metric: string; label: Said; value: number; split: Split; measured: number | null; ok: boolean | null }
+export interface EvaluationSpec {
+  name?: string; description?: string; task?: string; data?: string; targets?: string[]; seconds?: number; batch?: number
+  options?: Record<string, unknown>; endpoint?: { url: string; key_env?: string }
+}
+export interface EvaluationItem {
+  id: string; name: string; description: string; task: string; kind: EvaluationKind; data: string | null; bytes: number; path: string
+  spec: EvaluationSpec; error: string | null
+}
+export interface EvaluationFiles {
+  name: string; spec: EvaluationSpec; files: string[]; code: Record<string, string> | null
+  /** The id of the evaluation that already has this name. */
+  exists: string | null
+  /** Shapes are of one example. All but the columns of a .csv are null if the data could not be read. */
+  summary: { sizes: Partial<Record<Split, number>> | null; inputs: number[] | null; targets: number[] | null; columns: string[] | null } | null
+  notes: { level: string; text: string }[]
 }
 export type TraceStep = Pick<Version, 'id' | 'name' | 'created' | 'changes' | 'ops'>
 /** A tensor of a layer. `role` is "weight", "bias" or another word; a matrix "weight" is [outputs, inputs]. A `buffer`
@@ -75,7 +108,10 @@ export type Block =
   | { kind: 'block' | 'repeat'; id: string; name: string; params: number; flow: 'series' | 'unknown'; children: Block[]; residual?: boolean }
 export interface Model {
   name: string; sha256: string
-  can: { run: boolean; measure: boolean; inspect: boolean; examples: boolean; halves: boolean }
+  can: { run: boolean; measure: boolean; inspect: boolean; examples: boolean; halves: boolean; on_demand?: boolean }
+  evaluating?: Evaluating | null
+  running?: Running | null
+  known?: KnownFigure | null
   /** The fixed data of each kind of view. */
   view: { boundary?: { points: Record<Split, { x: [number, number][]; y: number[] }>; bounds: [number, number, number, number] } }
   /** Estimated size of the original weights written out. */
@@ -94,16 +130,21 @@ export type Source = 'recognised' | 'assumed' | 'user'
 export interface LayerCard { type: LayerType; params?: string; activation?: string; source?: Source }
 export interface Card {
   name: string; task: Task; description?: string; inputs?: string[]; evaluation?: string
-  network: { kind: 'layers' | 'python' | 'unknown'; layers?: LayerCard[]; entry?: string }
+  network: { kind: 'layers' | 'python' | 'unknown'; layers?: LayerCard[]; entry?: string; shape?: number[]; python?: string }
+  known?: Known | null
 }
+export interface Known { metric: string; value: number; split?: Split; tolerance?: number }
 export interface Note { level: 'assumed' | 'warning' | 'info'; text: string }
 /** What an import would save. A 2D MLP has no card. */
 export interface Inspection {
   name: string; exists: boolean; free_name: string; files: string[]; bytes: number
   card: Card | null; structure: Model['structure']; notes: Note[]
+  /** The .py files of a package, to read before allowing them. */
+  code?: Record<string, string> | null
+  evaluation?: { name: string; data: boolean } | null
 }
 export interface Metric {
-  id: string; label: string; unit: string; better: 'max' | 'min'; min: number; max: number; integer: boolean; example: number
+  id: string; label: Said; unit: Said; better: 'max' | 'min'; min: number | null; max: number | null; integer: boolean; example: number | null
 }
 export interface Score { id: string; value: number; ok: boolean }
 export interface Provider {
@@ -112,6 +153,8 @@ export interface Provider {
 }
 export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 export interface Price { input: number; output: number }
+/** A metric whose texts are already in one language. */
+export type Told = Metric & { label: string; unit: string }
 export interface AutoRound {
   n: number; error: string | null; changes: Change[]; ops: Op[]; evaluation: string | null; val: Result | null; scores: Score[] | null; proposal: Proposal; parts?: Parts
 }
@@ -121,7 +164,7 @@ export interface Limits {
   stalled: number | null; invalid: number | null; errors: number | null; wait: number | null
 }
 export interface Run {
-  id: string; base: string; status: 'running' | 'done'; reason: string | null; message: string; warning: string; criteria: (Metric & Score & { target: number })[]
+  id: string; base: string; status: 'running' | 'done'; reason: string | null; message: string; warning: string; criteria: (Told & Score & { target: number })[]
   limits: Limits; model: string; provider: string; chain: string[]
   total: number; best: number | null; tokens: Price; cost: number | null; elapsed: number; rounds: AutoRound[]
   /** Weights the user discarded before starting. */

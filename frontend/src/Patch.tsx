@@ -9,6 +9,7 @@ import Protocols, { DEFAULT } from './Protocols'
 import { Provenance } from './Provenance'
 import RunPanel from './RunPanel'
 import { marginNote, partsText } from './Steps'
+import { say } from './views/common'
 
 export interface Props {
   model: Model; base: string; baseName: string; draft: Draft; run: Run | null
@@ -65,7 +66,7 @@ function Rounds({ model, draft, onRecover }: Props) {
       <h3>{model.can.measure ? t('Evaluated rounds', 'Rondes avaluades') : t('Rounds', 'Rondes')}</h3>
       <div className="scroll">
         <table className="changes rounds">
-          <thead><tr><th scope="col">{t('Round', 'Ronda')}</th>{marked && <><th scope="col" className="num">{t('Correct', 'Encerts')}</th><th scope="col" className="num">{t('Fixed', 'Arreglats')}</th><th scope="col" className="num">{t('Broken', 'Espatllats')}</th></>}{measured && <th scope="col" className="num">{metric.label}</th>}<th scope="col" className="num">{t('Changes', 'Canvis')}</th><th scope="col"><span className="sr">{t('Actions', 'Accions')}</span></th></tr></thead>
+          <thead><tr><th scope="col">{t('Round', 'Ronda')}</th>{marked && <><th scope="col" className="num">{t('Correct', 'Encerts')}</th><th scope="col" className="num">{t('Fixed', 'Arreglats')}</th><th scope="col" className="num">{t('Broken', 'Espatllats')}</th></>}{measured && <th scope="col" className="num">{say(metric.label)}</th>}<th scope="col" className="num">{t('Changes', 'Canvis')}</th><th scope="col"><span className="sr">{t('Actions', 'Accions')}</span></th></tr></thead>
           <tbody>{rounds.map((r, i) => (
             <tr key={r.sig}>
               <th scope="row">{i + 1}{r.auto && <small>{t('Automatic', 'Automàtica')}</small>}{r.criteria?.map(c => <small key={c.text}>{c.text} ({c.ok ? t('met', 'es compleix') : t('not met', 'no es compleix')})</small>)}</th>
