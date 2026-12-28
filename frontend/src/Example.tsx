@@ -33,7 +33,7 @@ export default function Example({ model, version, layer, row }: Props) {
     if (!open || !valid) return
     let live = true
     setError('')
-    call<NeuronValues>(`/models/${model.name}/versions/${version}/neurons?layer=${encodeURIComponent(layer.id)}&id=${id}`)
+    call<NeuronValues>(`/models/${model.name}/versions/${version}/neurons?layer=${layer.id}&id=${id}`)
       .then(v => live && setGot({ of: id, v }), e => live && setError(e.message))
     return () => { live = false }
   }, [open, id, valid])
