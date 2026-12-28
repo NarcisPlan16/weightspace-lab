@@ -4,7 +4,7 @@
 
 Explora els pesos d'un model, modifica'ls a mà o amb un LLM i mesura què millora i què empitjora. Cada edició és una versió reversible i l'original no es toca mai.
 
-Obre qualsevol fitxer de pesos de PyTorch (`.pt`, `.pth`, `.safetensors`) per explorar-lo, editar-lo, comparar-lo i exportar-lo: consulta [Obre la teva xarxa](site/src/content/docs/ca/docs/open-your-network.md). L'efecte es mesura amb el seu MLP de classificació 2D; encara no es pot avaluar una xarxa pròpia.
+Obre qualsevol fitxer de pesos de PyTorch (`.pt`, `.pth`, `.safetensors`) per explorar-lo, editar-lo, comparar-lo i exportar-lo: consulta [Obre la teva xarxa](site/src/content/docs/ca/docs/open-your-network.md). També executa i mesura la teva xarxa, amb les teves dades, el teu `evaluation.py` o el teu servidor: consulta [Mesura la teva xarxa](site/src/content/docs/ca/docs/measure-your-network.md). El codi d'una xarxa o d'una avaluació no està aïllat: executa només codi del qual et refiïs.
 
 L'aplicació i el [lloc web](site/) són en anglès i en català, amb l'anglès per defecte. A l'aplicació, l'idioma es tria a la capçalera: comença en català si el navegador ho està, es recorda i canviar-lo no fa perdre l'esborrany. Les explicacions de l'LLM surten en l'idioma triat.
 
@@ -52,7 +52,7 @@ Amb un proveïdor extern, l'aplicació ensenya la petició completa i no l'envia
 ## Iterar amb l'LLM
 
 - **Ronda a ronda.** Quan la millora està avaluada, la petició següent explica a l'LLM què ha arreglat i què ha espatllat. Cada ronda avaluada queda en una llista i es pot recuperar.
-- **Automàtic.** Defineixes una mètrica principal i, si vols, més condicions. L'aplicació proposa i avalua sola fins que es compleixen totes a validació. La millor ronda queda en esborrany: desar-la és cosa teva. Necessita una mesura, i per tant no hi és per a una xarxa pròpia; allà l'LLM proposa ronda a ronda i ningú no n'ha mesurat l'efecte.
+- **Automàtic.** Defineixes una mètrica principal i, si vols, més condicions. L'aplicació proposa i avalua sola fins que es compleixen totes a validació. La millor ronda queda en esborrany: desar-la és cosa teva. Necessita una mesura. D'una xarxa que no es mesura, l'LLM proposa ronda a ronda i ningú no n'ha mesurat l'efecte.
 - **Protocols.** Tu decideixes què rep l'LLM i com es llegeix la seva resposta, amb una plantilla de text i, si cal, Python. Consulta [Protocols d'intercanvi amb l'LLM](site/src/content/docs/ca/docs/protocols.md).
 
 **Sense repetir.** L'historial que rep l'LLM diu quins canvis s'han provat a cada ronda. Si el conjunt que s'avaluaria (amb els canvis fets a mà i sense els desmarcats) ja s'ha provat, amb els 4 decimals que veu l'LLM, o no canvia cap pes, la proposta no és vàlida i no s'avalua. Només es compara amb les rondes que el backend encara té a la memòria: si es reinicia, les anteriors no compten.
@@ -83,7 +83,7 @@ La iteració viu a la memòria del backend: continua si tanques la pàgina, per�
 
 ## Exportar un model
 
-D'una xarxa pròpia, «Exporta» baixa un paquet: un `.zip` amb la fitxa i els pesos de la versió. La resta d'aquest apartat és sobre l'MLP 2D.
+D'una xarxa pròpia, «Exporta» baixa un paquet: un `.zip` amb la fitxa, els pesos de la versió, el codi i l'avaluació. La resta d'aquest apartat és sobre l'MLP 2D.
 
 «Exporta» baixa la versió triada com un model complet (format `weightspace-mlp-2d-2`): mides, activacions, pesos i dades. Per tornar-lo a obrir, copia el fitxer a `data/models` i recarrega la pàgina. La versió exportada n'és l'«Original».
 
@@ -109,11 +109,12 @@ cd frontend; npm ci; npm run dev        # interfície amb recàrrega, amb el bac
 ```
 
 - `backend/weightspace/store.py`: nucli comú (millores i versions).
-- `backend/weightspace/adapters.py`: el que el nucli demana a un model, l'MLP 2D i qualsevol fitxer de pesos. L'autoencoder FDD hi serà un altre adaptador.
+- `backend/weightspace/adapters.py`: el que el nucli demana a un model, l'MLP 2D i qualsevol fitxer de pesos.
 - `backend/weightspace/weights.py`, `recognise.py`, `generic.py`, `imports.py` i `package.py`: llegir i escriure un fitxer de pesos, reconèixer-ne les capes, i obrir, importar i empaquetar models.
 - `backend/weightspace/card.py`: la fitxa d'una xarxa (`model.toml`). L'MLP 2D es converteix en una fitxa en memòria.
-- `backend/weightspace/network.py`: la xarxa per defecte, construïda a partir d'una fitxa.
-- `backend/weightspace/evaluation.py`: l'avaluació de classificació incorporada.
+- `backend/weightspace/network.py`: la xarxa d'una fitxa, a partir de les capes o d'un `.py`.
+- `backend/weightspace/datasets.py`, `measuring.py`, `bench.py`, `runner.py` i `remote.py`: mesurar-la, aquí, en un procés o amb un servidor.
+- `backend/weightspace/evaluations.py`: la biblioteca d'avaluacions.
 - `backend/weightspace/results.py`: la forma d'un resultat i com se'n comparen dos.
 - `backend/weightspace/llm.py`: connexió amb els LLM.
 - `backend/weightspace/rounds.py`: rondes i iteració automàtica.
