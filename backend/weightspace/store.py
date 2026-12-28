@@ -7,20 +7,21 @@ import math
 import os
 import threading
 import time
-from collections.abc import Collection
+from collections.abc import Callable, Collection
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
 import torch
 
-from . import __version__, matrices, package
+from . import __version__, matrices, measures, package
 from .adapters import Adapter, State
 from .edits import apply_ops, check_op, covers, fixed, own
 from .generic import open_model
 from .i18n import tr
 from .package import RESERVED  # noqa: F401  (the names of protocols leave them out too)
 from .problem import Problem
-from .results import Result
+from .results import Result, told
 
 ORIGINAL = "original"
 # Of a saved version: 2 has operations, 3 whole matrices, 4 its trace, 5 results in the common shape (`results.py`) and 6 changes to
@@ -29,12 +30,18 @@ FORMAT = 6
 STEP = ("id", "name", "created", "changes", "ops", "excluded")  # What the trace keeps of each earlier version.
 
 
-def drain(steps) -> dict[str, Any]:
-    while True:
-        try:
-            next(steps)
-        except StopIteration as end:
-            return end.value
+def drain(steps, tick: Callable[[float], None] | None = None) -> dict[str, Any]:
+    """The result of a measurement. `tick` is told its progress and may raise to give it up: closing it is what stops it."""
+    try:
+        while True:
+            try:
+                progress = next(steps)
+            except StopIteration as end:
+                return end.value
+            if tick:
+                tick(progress)
+    finally:
+        steps.close()
 
 
 def check_changes(state: State, changes: list[dict[str, Any]], locked: Collection[str] = ()) -> list[dict[str, Any]]:
@@ -126,8 +133,8 @@ class Workspace:
             self.versions[v["id"]] = v
 
     def _both(self, state: State) -> dict[str, Any]:
-        """Nothing if the model cannot be measured."""
-        if not self.adapter.can.measure:
+        """Nothing if the model cannot be measured, or if that takes its time."""
+        if not self.adapter.can.measure or self.adapter.can.on_demand:
             return {}
         return {s: drain(self.adapter.evaluate(state, s)) for s in ("val", "test")}
 
@@ -136,9 +143,85 @@ class Workspace:
             raise Problem(f"There is no version “{vid}”.", f"No existeix la versió «{vid}».", 404)
         return self.versions[vid]
 
+    def current(self, key: str) -> bool:
+        """Whether what has this key was measured with the network and the evaluation of now."""
+        if not hasattr(self.adapter, "measured_with"):
+            return True
+        now = self.adapter.measured_with
+        return now is not None and key == measures.key_of(now)
+
+    def fresh(self, result: Result | None) -> bool:
+        """Results from before 0.4.0 do not say what they were measured with, and count as of now."""
+        return not result or "measured_with" not in result or self.current(measures.key_of(result["measured_with"]))
+
+    def _records(self, vid: str) -> list[measures.Record]:
+        try:
+            with self.lock:
+                found = measures.read(measures.file(self.dir, vid))[0]
+        except OSError:
+            return []
+        return [r for r in found if r.get("model_sha256") == self.sha]
+
     def evaluation(self, vid: str) -> dict[str, Result]:
-        """The results of a version, in the shape of now. Its file keeps the one it was saved with."""
-        return {s: r if "metrics" in r else self.adapter.upgrade(r) for s, r in self.version(vid)["evaluation"].items()}
+        """The results of now of a version, in the shape of now: those it was saved with and those measured later."""
+        out = {s: r if "metrics" in r else self.adapter.upgrade(r) for s, r in self.version(vid)["evaluation"].items() if self.fresh(r)}
+        for r in self._records(vid):
+            if r["kind"] != measures.OUTSIDE and self.current(r["key"]):
+                out.update(r["evaluation"])
+        return out
+
+    def others(self, vid: str) -> list[dict[str, Any]]:
+        """What was measured with something else, or outside: the newest first."""
+        v = self.version(vid)
+        out = [r for r in reversed(self._records(vid)) if r["kind"] == measures.OUTSIDE or not self.current(r["key"])]
+        found = {r["key"]: r for r in out}
+        for split, result in v["evaluation"].items():
+            if self.fresh(result):
+                continue
+            key = measures.key_of(result["measured_with"])
+            if key not in found:
+                found[key] = {"key": key, "kind": "old", "name": "", "created": v["created"] or "", "metrics": [], "evaluation": {}}
+                out.append(found[key])
+            found[key]["evaluation"].setdefault(split, result)
+        return [{**{k: x for k, x in r.items() if k != "model_sha256"}, "metrics": told(r["metrics"]),
+                 "kind": measures.OUTSIDE if r["kind"] == measures.OUTSIDE else "old"} for r in out]
+
+    def _keep(self, vid: str, record: dict[str, Any]) -> None:
+        with self.lock:
+            self.version(vid)  # It may have been deleted meanwhile.
+            new = {**record, "created": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "model_sha256": self.sha}
+            measures.change(measures.file(self.dir, vid), lambda records: measures.merged(records, new))
+
+    def record(self, vid: str, split: str, result: Result, metrics: list[dict[str, Any]] | None = None) -> None:
+        """Keeps a measurement made here. `metrics` are their definitions when it was made."""
+        key = measures.key_of(result.get("measured_with") or getattr(self.adapter, "measured_with", None))
+        self._keep(vid, {"key": key, "kind": "current", "name": getattr(self.adapter, "measured_name", ""),
+                         "metrics": measures.definitions(self.adapter) if metrics is None else metrics, "evaluation": {split: result}})
+
+    def outside(self, vid: str, name: str, results: dict[str, Result], metrics: list[dict[str, Any]]) -> None:
+        """Keeps what was measured outside the application. The same name adds to what it already brought."""
+        self._keep(vid, {"key": measures.outside_key(name), "kind": measures.OUTSIDE, "name": name, "metrics": metrics, "evaluation": results})
+
+    def remove_outside(self, vid: str, key: str) -> None:
+        def without(records: list[measures.Record]) -> list[measures.Record]:
+            kept = [r for r in records if (r["key"], r["kind"]) != (key, measures.OUTSIDE)]
+            if len(kept) == len(records):
+                raise Problem("This version has no such results.", "Aquesta versió no té aquests resultats.", 404)
+            return kept
+
+        with self.lock:
+            self.version(vid)
+            measures.change(measures.file(self.dir, vid), without)
+
+    def val(self, vid: str, tick: Callable[[float], None] | None = None) -> Result:
+        """The result of now on validation: measured, and kept, if there is none."""
+        if found := self.evaluation(vid).get("val"):
+            return found
+        metrics = measures.definitions(self.adapter)
+        result = drain(self.adapter.evaluate(self.state(vid), "val"), tick)
+        with suppress(Problem):  # It has been measured all the same.
+            self.record(vid, "val", result, metrics)
+        return result
 
     def trace(self, vid: str) -> list[dict[str, Any]]:
         """Every step from the original to a version, with it. Versions from before the trace follow their parents."""
@@ -208,7 +291,8 @@ class Workspace:
         return out
 
     def _size(self) -> int:
-        return sum(p.stat().st_size for p in self.dir.glob("v*.json")) + sum(self._files().values())
+        return (sum(p.stat().st_size for p in self.dir.glob("v*.json")) + sum(p.stat().st_size for p in self.dir.glob("measures/v*.json"))
+                + sum(self._files().values()))
 
     def deletion(self, ids: set[str]) -> dict[str, Any]:
         """What deleting these versions would free, and what would stay because of others."""
@@ -216,7 +300,7 @@ class Workspace:
         heirs, held = self._heirs(ids), self.drafts.protected()
         files, kept = self._files(), self._needed(set(self.versions) - ids)
         own = self._needed(ids)
-        size = sum((self.dir / f"{k}.json").stat().st_size for k in ids)
+        size = sum((self.dir / f"{k}.json").stat().st_size + measures.size(self.dir, k) for k in ids)
         # The trace that some get now also takes space.
         size -= sum(len(json.dumps(v, ensure_ascii=False).encode()) - (self.dir / f"{k}.json").stat().st_size
                     for k, v in heirs.items() if v is not self.versions[k])
@@ -247,6 +331,8 @@ class Workspace:
                 for k in sorted(ids, key=lambda k: -int(k[1:])):
                     matrices.remove(self.dir / f"{k}.json")
                     del self.versions[k]
+                    with suppress(OSError):  # A number is not given again: what stays behind harms nobody.
+                        matrices.remove(measures.file(self.dir, k))
             except OSError:
                 raise Problem("Some version could not be deleted: its file is in use or cannot be changed. Those that are still in the list are whole.",
                               "Alguna versió no s'ha pogut esborrar: el fitxer està en ús o no es pot canviar. Les que continuen a la llista estan senceres.",
@@ -263,13 +349,18 @@ class Workspace:
 
     def save(self, base: str, changes: list[dict[str, Any]], name: str, val: dict[str, Any] | None,
              provenance: list[dict[str, Any]], ops: list[dict[str, Any]] = (),
-             excluded: list[dict[str, Any]] = ()) -> dict[str, Any]:
+             excluded: list[dict[str, Any]] = (), metrics: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+        """`val` is its result on validation, if it was measured, and `metrics` the definitions there were then."""
         whole = {ref: matrices.load(ref) for ref in matrices.refs_of(ops)}
         state = resolve(self.state(base), ops, changes, excluded)
         # Only a discarded weight that an operation touches is needed to rebuild the weights.
         held = [{"param": c["param"], "index": c["index"]} for c in excluded
                 if any(covers(op, c["param"], c["index"]) for op in ops)]
-        results = {"val": val, "test": drain(self.adapter.evaluate(state, "test"))} if self.adapter.can.measure else {}
+        results: dict[str, Any] = {}
+        if self.adapter.can.measure and not self.adapter.can.on_demand:
+            results = {"val": val, "test": drain(self.adapter.evaluate(state, "test"))}
+        elif self.adapter.can.measure and val:
+            results = {"val": val}
         with self.lock:
             n = self._last() + 1
             before = self.trace(base)
@@ -288,6 +379,9 @@ class Workspace:
             self._write(v)
         for ref in whole:
             self.drafts.drop(ref)
+        if self.adapter.can.on_demand and "val" in results:
+            with suppress(Problem):  # The version is saved, and its file has the result.
+                self.record(v["id"], "val", val, metrics)
         return v
 
     def export(self, vid: str, path: Path) -> None:

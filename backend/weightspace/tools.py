@@ -16,6 +16,7 @@ from .i18n import speak
 from .maps import differs, largest
 from .problem import Problem
 from .results import score
+from .store import drain
 
 MAX_OUTPUT = 8000
 MAX_VALUES = 2048
@@ -243,12 +244,7 @@ class Tools:
     # ---- trials
 
     def _measure(self, state: State) -> dict[str, Any]:
-        steps = self.adapter.evaluate(state, "val", **self._part)
-        while True:
-            try:
-                next(steps)
-            except StopIteration as end:
-                return end.value
+        return drain(self.adapter.evaluate(state, "val", **self._part))
 
     def _try(self, statements: list[str]) -> str:
         most = self.limits.statements
