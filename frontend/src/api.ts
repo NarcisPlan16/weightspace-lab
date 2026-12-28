@@ -41,7 +41,9 @@ export interface Step { n: number; tool: string; args: string; result: string; r
 export type Parts = Record<'explore' | 'confirm', Summary>
 export interface Version {
   id: string; name: string; parent: string | null; created: string | null; changes: Change[]
-  provenance?: Proposal[]; evaluation: Record<Split, Result>
+  provenance?: Proposal[]
+  /** Empty for a model that is not measured. */
+  evaluation: Partial<Record<Split, Result>>
   /** Only versions made with operations have them. */
   ops?: Op[]
   /** The steps before this one, from the original, so that it does not need the versions it comes from. Old ones and first ones lack it. */
@@ -68,6 +70,24 @@ export interface Model {
   structure: { inputs: string[]; layers: Layer[]; tree: Block[]; flow: 'series' | 'unknown'; params: number; note: string }
   versions: Version[]; metrics: Metric[]
   origin: Origin | null
+  /** Null for the 2D MLP, which is all code. */
+  card: Card | null
+  notes: Note[]
+}
+export type Task = 'classification' | 'regression' | 'reconstruction' | 'other'
+export type LayerType = 'linear' | 'convolution' | 'embedding' | 'normalization' | 'activation' | 'dropout' | 'other'
+/** Where what a card says of a layer comes from: all from its tensors, partly a guess, or the user. */
+export type Source = 'recognised' | 'assumed' | 'user'
+export interface LayerCard { type: LayerType; params?: string; activation?: string; source?: Source }
+export interface Card {
+  name: string; task: Task; description?: string; inputs?: string[]; evaluation?: string
+  network: { kind: 'layers' | 'python' | 'unknown'; layers?: LayerCard[]; entry?: string }
+}
+export interface Note { level: 'assumed' | 'warning'; text: string }
+/** What an import would save. A 2D MLP has no card. */
+export interface Inspection {
+  name: string; exists: boolean; free_name: string; files: string[]; bytes: number
+  card: Card | null; structure: Model['structure']; notes: Note[]
 }
 export interface Metric {
   id: string; label: string; unit: string; better: 'max' | 'min'; min: number; max: number; integer: boolean; example: number
@@ -128,22 +148,42 @@ export async function matrixSlice(model: string, ref: string, row: number, col: 
 
 interface Job<T> { id: string; status: 'running' | 'done' | 'failed' | 'cancelled'; progress: number; result: T; error: string | null; data?: unknown }
 
+const offline = () => new Error(t('No connection to the backend. Check that it is running and try again.',
+  'No hi ha connexió amb el backend. Comprova que estigui en marxa i torna-ho a provar.'))
+const refused = (status: number, data: { error?: string } | null) => new Error(data?.error ?? t(`The backend replied with error ${status}. Check that it is running.`,
+  `El backend ha respost amb l'error ${status}. Comprova que estigui en marxa.`))
+
 export async function call<T>(path: string, body?: unknown, method = body === undefined ? 'GET' : 'POST'): Promise<T> {
   let r: Response
   try {
-    r = await fetch('/api' + path, {
+    // Names of models and parameters go in the path as they are. The browser encodes spaces, but `%` and `#` would be read as its own.
+    r = await fetch('/api' + path.replaceAll('%', '%25').replaceAll('#', '%23'), {
       method, headers: { 'Accept-Language': lang, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
       body: body === undefined ? undefined : JSON.stringify(body),
     })
-  } catch {
-    throw new Error(t('No connection to the backend. Check that it is running and try again.',
-      'No hi ha connexió amb el backend. Comprova que estigui en marxa i torna-ho a provar.'))
-  }
+  } catch { throw offline() }
   const data = await r.json().catch(() => null)
-  if (!r.ok) throw new Error(data?.error ?? t(`The backend replied with error ${r.status}. Check that it is running.`,
-    `El backend ha respost amb l'error ${r.status}. Comprova que estigui en marxa.`))
+  if (!r.ok) throw refused(r.status, data)
   return data as T
 }
+
+/** Sends a file as it is, telling how many of its bytes have gone: `fetch` cannot. */
+export const upload = (path: string, file: File, signal: AbortSignal, onProgress: (sent: number) => void) => new Promise<void>((ok, no) => {
+  const x = new XMLHttpRequest()
+  x.open('PUT', '/api' + path)
+  x.setRequestHeader('Accept-Language', lang)
+  x.upload.onprogress = e => onProgress(e.loaded)
+  x.onload = () => {
+    if (x.status < 300) return ok()
+    let data = null
+    try { data = JSON.parse(x.responseText) } catch { /* not from the application */ }
+    no(refused(x.status, data))
+  }
+  x.onerror = () => no(offline())
+  x.onabort = () => no(new DOMException('', 'AbortError'))
+  signal.addEventListener('abort', () => x.abort())
+  x.send(file)
+})
 
 /** Starts a job and waits for it. Returns null if it is cancelled. */
 export async function run<T>(path: string, body: unknown, onStart: (id: string) => void, onProgress?: (p: number) => void, onData?: (d: unknown) => void): Promise<T | null> {
