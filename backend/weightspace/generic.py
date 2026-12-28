@@ -471,11 +471,15 @@ class Generic(Telling):
     def prepare(self) -> None:
         """Learns, if it is not known yet, what is needed before an LLM is told anything: above all whether there are halves."""
         if self.can.measure and self._known_info() is None:
-            self.info()
+            try:
+                self.info()
+            except Problem as e:
+                raise self._private(e, self._usable())
 
     def _private(self, e: Problem, evaluation: dict[str, Any] | None) -> Problem:
-        """Code and servers of the user see data that an LLM must not, and may quote it in what they print or raise."""
-        if self.card.network.kind == "python" or evaluation and evaluation["kind"] != "builtin":
+        """What fails may quote data that an LLM must not see: the user's code and servers in what they print or raise, and a data
+        file that cannot be read in the row it names."""
+        if evaluation or self.card.network.kind == "python" or self._evaluation():
             e.told = TOLD
         return e
 

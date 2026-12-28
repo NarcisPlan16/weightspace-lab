@@ -152,3 +152,22 @@ def test_a_full_disk_while_measuring_is_explained(tmp_path, trained, monkeypatch
     with pytest.raises(Problem) as failed:
         list(w.adapter.evaluate(w.state("original"), "val"))
     assert failed.value.status == 507
+
+
+def test_a_data_file_that_breaks_is_not_quoted_to_the_llm(tmp_path, trained):
+    build(tmp_path, trained)
+    folder = tmp_path / "evaluations/rec"
+    head = ",".join([*(f"s{i}" for i in range(6)), "split"])
+    good = [",".join([*(f"0.{i}{j}" for j in range(6)), "val" if i % 2 else "test"]) for i in range(1, 9)]
+    (folder / "data.csv").write_text("\n".join([head, *good]), "utf-8")
+    spec = (folder / "evaluation.toml").read_text("utf-8").replace("data.npz", "data.csv")
+    (folder / "evaluation.toml").write_text(spec, "utf-8")
+    w = opened(tmp_path)
+    w.adapter.prepare()
+    tools = Tools(w.adapter, w.state("original"))
+    assert "Error" not in tools.run("activations", {"layer": "0", "points": [0]})
+    (folder / "data.csv").write_text("\n".join([head, *good, "SECRET,0,0,0,0,0,test"]), "utf-8")
+    for tool, args in (("activations", {"layer": "0", "points": [0]}), ("top_neurons", {"layer": "0", "by": "error_influence"}),
+                       ("try", {"statements": ["2.bias[0] = 1"]})):
+        said = tools.run(tool, args)
+        assert said.startswith("Error:") and "SECRET" not in said and "row" not in said, said
