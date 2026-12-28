@@ -74,6 +74,18 @@ def test_what_was_learnt_is_kept_until_something_changes(tmp_path, trained, open
     assert a.measured_with["network"] == result["measured_with"]["network"]
 
 
+def test_going_back_to_an_evaluation_keeps_what_was_learnt_of_it(tmp_path, trained, opened):
+    build(tmp_path, trained)
+    a = opened(tmp_path)
+    measured(a)
+    spec = tmp_path / "evaluations/rec/evaluation.toml"
+    spec.write_text(SPEC + "[options]\nthreshold = 0.1\n", "utf-8")
+    measured(a)
+    spec.write_text(SPEC, "utf-8")
+    again = opened(tmp_path)
+    assert [m["id"] for m in again.metrics()] == ["mse", "mae"] and again.can.inspect and again._bench is None
+
+
 def test_the_network_print_leaves_out_the_shape_and_takes_the_code_in(tmp_path, trained, opened):
     build(tmp_path, trained, code=True)
     a = opened(tmp_path)

@@ -61,6 +61,7 @@ export default function Evaluation(p: Props) {
             {options.map(v => <option key={v.id} value={v.id}>{v.name}</option>)}
           </select></label>}
       </div>
+      {!other && model.known?.ok === false && <KnownResult model={model} onCard={p.onCard} />}
       <Blocked model={model} onEvaluations={p.onEvaluations} onCard={p.onCard} onAllowed={() => void p.onRefresh()} />
       {!has && !(model.can.measure && draft) && <p><strong>{t('Not measured', 'Sense mesurar')}</strong></p>}
       {!model.can.measure && !model.running?.error && !chosen && <>
@@ -78,7 +79,7 @@ export default function Evaluation(p: Props) {
         `No hi ha cap resultat ${de(ref_.name)} mesurat de la mateixa manera, i per això no hi ha diferència.`)}</p>}
       {has && <Panel model={other?.metrics.length ? { ...model, metrics: other.metrics } : model} now={now} ref_={compared} missing={missing} />}
       {has && !other && <Assumed model={model} onCard={p.onCard} />}
-      {!other && <KnownResult model={model} onCard={p.onCard} />}
+      {!other && model.known?.ok !== false && <KnownResult model={model} onCard={p.onCard} />}
       {model.card && !draft && <button className="link add-outside" ref={add} aria-haspopup="dialog" onClick={() => setAdding(true)}>{t('Add results measured outside', 'Afegeix resultats mesurats fora')}</button>}
       {adding && <OutsideDialog model={model} version={version} onClose={() => setAdding(false)} onAdded={async (name, v) => {
         await p.onRefresh()

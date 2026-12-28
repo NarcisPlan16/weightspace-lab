@@ -160,14 +160,16 @@ function Explorer({ active, model, names, picker, onModel, onVersion, onImport, 
   useEffect(() => setDrafts(ds => still(model, ds)), [model, drafts])
 
   // What was measured with another evaluation or network says nothing now.
-  const measuredWith = model.evaluating?.key ?? null
-  const was = useRef<string | null | undefined>(undefined)
+  const chosenEvaluation = model.evaluating?.id ?? null, measuredWith = model.evaluating?.key ?? null
+  const was = useRef<{ id: string | null; key: string | null }>(undefined)
   useEffect(() => {
-    if (was.current === measuredWith) return
-    was.current = measuredWith
+    const before = was.current
+    was.current = { id: chosenEvaluation, key: measuredWith }
+    // A key that was not known yet is only being learnt, perhaps by the measurement that has just failed: nothing goes.
+    if (before && before.id === chosenEvaluation && (before.key === measuredWith || before.key === null)) return
     setDrafts(ds => Object.fromEntries(Object.entries(ds).map(([k, d]) => [k, unmeasure(d, measuredWith)])))
     setUnmeasured({})
-  }, [measuredWith])
+  }, [chosenEvaluation, measuredWith])
 
   const version = model.versions.find(v => v.id === sel)!
   const draft = drafts[sel] ?? EMPTY
@@ -326,6 +328,7 @@ function Explorer({ active, model, names, picker, onModel, onVersion, onImport, 
       setDrafts(ds => { const { [base]: _, ...rest } = ds; return rest })
       pick(v.id)
       setNotice({ text: saved(model, v) })
+      justSaved.current = true
       if (model.can.on_demand && measurable(model) && lacking(model, v).length) void measureVersion(v.id, lacking(model, v), v.name)
     } catch (e) {
       // Without a valid evaluation in the backend, it must be possible to evaluate again.
@@ -334,6 +337,13 @@ function Explorer({ active, model, names, picker, onModel, onVersion, onImport, 
     }
     setSaving(false)
   }
+  /** The form that had the focus goes away once the version is saved. */
+  const justSaved = useRef(false)
+  useEffect(() => {
+    if (saving || !justSaved.current) return
+    justSaved.current = false
+    keepFocus('footer.bar button.primary', '[role=tab][aria-selected=true]')
+  }, [saving])
   /** If its matrices were deleted, the present draft stays as it was. */
   const restore = async (r: Round) => {
     const base = sel
@@ -472,11 +482,16 @@ function Explorer({ active, model, names, picker, onModel, onVersion, onImport, 
         job={measuring[sel]} failed={unmeasured[sel]} onMeasure={splits => void measureVersion(sel, splits, unmeasured[sel]?.saved)} onCancel={cancelMeasure}
         change={change} canCompare={model.can.run && !measure && on > 0} comparing={comparing} onCompare={() => void compareOutput()}
         onEvaluations={() => setEvaluations(true)} onCard={() => setCarding(true)} onRefresh={refresh} />
-      {evaluations && <Evaluations model={model} onClose={() => setEvaluations(false)} onModel={onCard} />}
-      {carding && <CardDialog model={model} onClose={() => setCarding(false)} onSaved={m => { setAt(TOP); onCard(m) }} />}
+      {evaluations && <Evaluations model={model} onClose={() => { setEvaluations(false); keepFocus('.eval-with button, .evaluation .choose') }} onModel={onCard} />}
+      {carding && <CardDialog model={model} onClose={() => { setCarding(false); keepFocus('.card-bar button, .eval-with button, .evaluation .choose') }} onSaved={m => { setAt(TOP); onCard(m) }} />}
     </div>
   )
 }
+
+/** After a dialog closes: if what opened it is no longer there, the focus goes to what is in its place. */
+const keepFocus = (...selectors: string[]) => setTimeout(() => {
+  if (document.activeElement === document.body) selectors.map(s => document.querySelector<HTMLElement>(s)).find(Boolean)?.focus()
+})
 
 /** Without those of versions that are no longer there. */
 function still<T>(model: Model, drafts: Record<string, T>) {

@@ -60,7 +60,7 @@ export default function Lines({ view, ref_ }: ViewProps) {
     const pad = ys[0] === ys[1] ? Math.abs(ys[0]) / 10 || 1 : 0
     const lo = ys[0] - pad, hi = ys[1] + pad
     const ticks = [lo, ...lo < 0 && hi > 0 && Math.min(-lo, hi) > (hi - lo) / 8 ? [0] : [], hi]
-    const left = 8 + 6 * Math.max(...ticks.map(n => num(n).length))
+    const left = 8 + 6.6 * Math.max(...ticks.map(n => num(n).length))
     const X = (n: number) => xs[0] === xs[1] ? (left + W - 6) / 2 : left + (n - xs[0]) / (xs[1] - xs[0]) * (W - 6 - left)
     const Y = (n: number) => H - BOTTOM - (n - lo) / (hi - lo) * (H - BOTTOM - TOP)
     const paths = (of: Lines) => of.series.map(s => trace(s.y, i => X(at(of, i)), Y))
