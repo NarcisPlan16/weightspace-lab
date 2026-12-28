@@ -54,15 +54,18 @@ export function saved(model: Model, v: Version) {
 }
 
 /** What a request for weights takes off the computer. `fresh`: the current patch is evaluated and goes too.
-    `tools`: the LLM can query and try during the round. */
-export function sent(model: Model, fresh: boolean, tools: boolean) {
+    `tools`: the LLM can query and try during the round. `along`: what else of the draft goes. */
+export function sent(model: Model, fresh: boolean, tools: boolean, along: { earlier?: boolean; discarded?: boolean } = {}) {
   const n = noun(model), { examples, halves, measure } = model.can
+  const also = (along.earlier ? t(', what earlier rounds tried', ', el que han provat les rondes anteriors') : '')
+    + (along.discarded ? t(', the changes you discarded', ', els canvis que has descartat') : '')
   if (!measure) return (tools ? t("The version's weights (or, if the network is large, figures that summarise them), what is known about the network, what the LLM asks for", 'Els pesos de la versió (o, si la xarxa és gran, xifres que els resumeixen), el que se sap de la xarxa, el que l’LLM demani')
     : t("The version's weights, what is known about the network", 'Els pesos de la versió, el que se sap de la xarxa'))
-    + (fresh ? t(', the current patch', ', la millora actual') : '') + ' ' + t('and your goal.', 'i el teu objectiu.') + ' '
+    + (fresh ? t(', the current patch', ', la millora actual') : '') + also + ' ' + t('and your goal.', 'i el teu objectiu.') + ' '
     + (model.can.run ? t('No effect of any change is measured or sent.', "No es mesura ni s'envia l'efecte de cap canvi.")
       : t('The network is not run, so no effect of any change is measured or sent.', "La xarxa no s'executa: no es mesura ni s'envia l'efecte de cap canvi."))
-  const effect = fresh ? t(', the effect of the current patch', ", l'efecte de la millora actual") : ''
+  const effect = (fresh ? t(', the effect of the current patch', ", l'efecte de la millora actual") : '') + also
+  if (model.card) return sentOfCard(model, fresh, tools, also)
   const test = examples ? t(`the test ${n.many} are not included.`, `els ${n.molts} de prova no hi són.`) : t('the test set is not included.', 'la prova no hi és.')
   if (!tools) return (examples ? t(`The version's weights, the validation ${n.many} listed`, `Els pesos de la versió, els ${n.molts} de validació de la llista`)
     : t("The version's weights, the validation figures listed", 'Els pesos de la versió, les xifres de validació de la llista'))
@@ -77,9 +80,39 @@ export function sent(model: Model, fresh: boolean, tools: boolean) {
   return t("The version's weights (or, if the network is large, figures that summarise them), ", 'Els pesos de la versió (o, si la xarxa és gran, xifres que els resumeixen), ')
     + data + effect + t(', plus your goal.', ', més el teu objectiu.') + ' ' + out
 }
+/** The same for a model with a card, which tells more of itself: what backend/weightspace/telling.py writes. */
+function sentOfCard({ can: { halves, inspect }, evaluating }: Model, fresh: boolean, tools: boolean, also: string) {
+  const server = evaluating?.kind === 'endpoint'
+  const weights = tools ? t("The version's weights (or, if the network is large, figures that summarise them)", 'Els pesos de la versió (o, si la xarxa és gran, xifres que els resumeixen)')
+    : t("The version's weights", 'Els pesos de la versió')
+  const known = t('what the card and the evaluation say of the network (name, description, names of the inputs, layers, what is assumed and the metrics)',
+    "el que la fitxa i l'avaluació diuen de la xarxa (nom, descripció, noms de les entrades, capes, el que se suposa i les mètriques)")
+  const half = halves ? t('of the exploration half of validation', "de la meitat d'exploració de la validació") : t('of validation', 'de validació')
+  const figures = tools && halves ? t(`the figures ${half}`, `les xifres ${half}`) : t('the figures on validation', 'les xifres de validació')
+  const examples = server ? t(`some examples ${half} as the server reports them (output and error, not their inputs) and, if there are groups, figures by group`,
+    `alguns exemples ${half} tal com els dona el servidor (sortida i error, no les entrades) i, si hi ha grups, les xifres per grups`)
+    : inspect ? t(`some examples ${half} with their values (inputs, expected and given output, and error) and, if there are groups, figures by group`,
+      `alguns exemples ${half} amb els seus valors (entrades, sortida esperada i obtinguda, i error) i, si hi ha grups, les xifres per grups`)
+    : t(`some examples ${half} and, if there are groups, figures by group`, `alguns exemples ${half} i, si hi ha grups, les xifres per grups`)
+  const asked = !tools ? '' : inspect ? t(', what the LLM asks for (weights, activations and trials) computed on the same examples', ", el que l'LLM demani (pesos, activacions i proves) calculat amb els mateixos exemples")
+    : t(', what the LLM asks for (weights and trials) computed on the same data', ", el que l'LLM demani (pesos i proves) calculat amb les mateixes dades")
+  const effect = fresh ? t(', the current patch with its effect (figures before and after, and examples it changes)', ', la millora actual amb el seu efecte (xifres abans i després, i exemples que canvia)') : ''
+  const describe = evaluating?.kind === 'python' ? t(' If evaluation.py has a “describe” function, what it writes about those examples is sent instead of that list.',
+    " Si evaluation.py té una funció «describe», s'envia el que escrigui d'aquests exemples en lloc de la llista.") : ''
+  const out = !halves ? t('Nothing of the test set is included.', 'No hi va res de la prova.')
+    : tools ? t('The confirmation half and the test set are not included.', 'La meitat de confirmació i la prova no hi són.')
+    : t('Nothing of the test set is included, and of the confirmation half only its part in the validation figures.', 'No hi va res de la prova, i de la meitat de confirmació només la part que li toca de les xifres de validació.')
+  return `${weights}; ${known}; ${figures}; ${examples}${asked}${effect}${also}; ${t('and your goal.', 'i el teu objectiu.')} ${out}${describe}`
+}
 /** What an automatic iteration adds to the later requests. */
 export function later(model: Model, tools: boolean) {
-  const n = noun(model), { examples, halves } = model.can
+  const n = noun(model), { card } = model, { examples, halves, inspect } = model.can
+  if (card && !tools) {
+    const where = halves ? t('of the exploration half', "de la meitat d'exploració") : t('of validation', 'de validació')
+    const values = inspect ? t(', with their values', ', amb els seus valors') : ''
+    return t(`the patches tried, every figure each one gave on validation and which examples ${where} it changed${values}`,
+      `les millores provades, totes les xifres que ha donat cadascuna a la validació i quins exemples ${where} ha canviat${values}`)
+  }
   if (!tools) return examples ? t(`the patches tried and the validation ${n.many} they fixed or broke`, `les millores provades i els ${n.molts} de validació que han arreglat o espatllat`)
     : t('the patches tried and what each one gave on validation', 'les millores provades i què ha donat cadascuna a la validació')
   const gave = examples ? t('what they fixed or broke', 'què han arreglat o espatllat') : t('what they gave', 'què han donat')
@@ -138,7 +171,9 @@ export function Panel({ model, now, ref_, missing = onSaving }: PanelProps) {
         )}
         {d && !d.fixed.length && <p className="note">{t(`No ${n.one} was fixed`, `No hi ha cap ${n.un} arreglat`)}{d.broken.length ? t(', only regressions', ', només regressions')
           : model.view.boundary ? t('. The classification is the same', '. La classificació és la mateixa') : t('. The examples come out the same', '. Els exemples surten igual')}.</p>}
-      </> : <Metrics model={model} now={now} ref_={ref_} missing={missing} />}
+      </> : null}
+      {/* Hits alone say little of a model with a card: its metrics go too. */}
+      {(!tally(r) || model.card) && <Metrics model={model} now={now} ref_={ref_} missing={missing} />}
       {r.views?.map((view, i) => {
         const Known = VIEWS[view.kind]
         // The nth view of a kind is compared with the nth of that kind.

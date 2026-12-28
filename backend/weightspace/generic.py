@@ -27,6 +27,7 @@ from .blocks import outline
 from .card import Card
 from .i18n import speak, tr
 from .llm import is_local
+from .measuring import NAMES
 from .network import can_run
 from .problem import Problem
 from .remote import Remote
@@ -378,7 +379,11 @@ class Generic(Telling):
         k = self.card.known
         if not k:
             return None
-        label = next((m["label"] for m in self.metrics() if m["id"] == k.metric), k.metric)
+        label = next((m["label"] for m in self.metrics() if m["id"] == k.metric), None)
+        if not label:  # Not measured yet: a built-in task still has a name for it.
+            found = self._usable()
+            builtin = NAMES.get(found["spec"].get("task", ""), {}) if found and found["kind"] == "builtin" else {}
+            label = tr(*builtin[k.metric]) if k.metric in builtin else k.metric
         value = ((original or {}).get(k.split) or {}).get("metrics", {}).get(k.metric)
         return {"metric": k.metric, "label": label, "value": k.value, "split": k.split, "measured": value,
                 "ok": None if value is None else abs(value - k.value) <= k.tolerance * abs(k.value) + 1e-12}

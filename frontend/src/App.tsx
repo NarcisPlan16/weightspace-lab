@@ -1,7 +1,7 @@
 import { ChevronDown, FileText, FolderInput, Play, Save, Trash2, TriangleAlert, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { LANGUAGES, lang, setLang, t, type Lang } from './i18n'
-import { call, run, type Author, type DraftOp, type Layer, type Model, type AutoRound, type OutputChange, type Parts, type Result, type Run, type Split, type Version } from './api'
+import { call, run, watch, type Author, type DraftOp, type Layer, type Model, type AutoRound, type OutputChange, type Parts, type Result, type Run, type Split, type Version } from './api'
 import { assumed, CardDialog } from './Card'
 import Evaluation from './Evaluation'
 import Evaluations from './Evaluations'
@@ -224,6 +224,8 @@ function Explorer({ active, model, names, picker, onModel, onVersion, onImport, 
       if (localStorage.getItem(seen)) return
       if (news.length) setDrafts(ds => ({ ...ds, [run.base]: addRun(ds[run.base] ?? EMPTY, run, news, figures) }))
       if (run.status === 'done' && all.length === run.total) {
+        // It may have ended because what measures changed.
+        if (run.reason === 'error') void refresh()
         const best = all.find(r => r.n === run.best)
         if (best) setDrafts(ds => {
           const d = ds[run.base] ?? EMPTY
@@ -247,20 +249,33 @@ function Explorer({ active, model, names, picker, onModel, onVersion, onImport, 
   /** What measuring adds to the versions comes with the model, and with it whether the known figure matches. */
   const refresh = () => call<Model>(`/models/${model.name}`).then(onCard, e => setError((e as Error).message))
   const without = <T,>(all: Record<string, T>, vid: string) => { const { [vid]: _, ...rest } = all; return rest }
-  /** `saved`: the name of a version just saved, to say that it is there even if this fails. */
-  const measureVersion = async (vid: string, splits: Split[], saved = '') => {
+  /** One measurement at a time per version: whoever asks while it runs waits for it. */
+  const pending = useRef<Record<string, Promise<string>>>({})
+  /** Resolves to why it failed, or to nothing. `saved`: the name of a version just saved, to say that it is there even if this fails.
+      `job`: one that was already running when the page was opened. */
+  const measureVersion = (vid: string, splits: Split[], saved = '', job = '') => pending.current[vid] ??= (async () => {
     setUnmeasured(f => without(f, vid))
-    setMeasuring(m => ({ ...m, [vid]: { id: '', progress: 0 } }))
-    const failed = (error: string) => setUnmeasured(f => ({ ...f, [vid]: { error, splits, saved } }))
+    setMeasuring(m => ({ ...m, [vid]: { id: job, progress: 0 } }))
+    let why = ''
+    const progress = (progress: number) => setMeasuring(m => m[vid] ? { ...m, [vid]: { ...m[vid], progress } } : m)
     try {
-      const r = await run<Version>(`/models/${model.name}/versions/${vid}/measure`, { splits },
-        id => setMeasuring(m => ({ ...m, [vid]: { id, progress: 0 } })), progress => setMeasuring(m => m[vid] ? { ...m, [vid]: { ...m[vid], progress } } : m))
-      if (!r) failed(t('Measurement cancelled.', 'Mesura cancel·lada.'))
-    } catch (e) { failed((e as Error).message) }
+      const r = job ? await watch<Version>(job, progress)
+        : await run<Version>(`/models/${model.name}/versions/${vid}/measure`, { splits }, id => setMeasuring(m => ({ ...m, [vid]: { id, progress: 0 } })), progress)
+      if (!r) why = t('Measurement cancelled.', 'Mesura cancel·lada.')
+    } catch (e) { why = (e as Error).message }
+    if (why) setUnmeasured(f => ({ ...f, [vid]: { error: why, splits, saved } }))
     // Each split is stored as soon as it is ready, also when a later one fails.
     await refresh()
     setMeasuring(m => without(m, vid))
-  }
+    delete pending.current[vid]
+    return why
+  })()
+  // After a reload, what is being measured is followed, on the version it belongs to.
+  useEffect(() => {
+    const [first] = model.measuring ?? []
+    if (first) setSel(first.version)
+    for (const j of model.measuring ?? []) void measureVersion(j.version, j.splits, '', j.job)
+  }, [])
   const cancelMeasure = () => { const j = measuring[sel]; if (j?.id) void call(`/jobs/${j.id}/cancel`, undefined, 'POST').catch(e => setError(e.message)) }
   const compareOutput = async () => {
     setComparing(true); setError('')
@@ -440,6 +455,7 @@ function Explorer({ active, model, names, picker, onModel, onVersion, onImport, 
           {tab === 'matrix' && layer && <Matrix model={model} version={sel} layer={layer} draft={draft} changed={changed} onAdd={addByHand} focusRow={row} onEdit={(c, v) => { setRow(null); setNotice(null); update(sel, d => editByHand(d, c, v)) }} />}
           <div hidden={tab !== 'patch'}>
             <Patch model={model} base={sel} baseName={version.name} draft={draft} fresh={!!ev && !stale && on > 0} run={auto} keep={() => keep(sel, draft)}
+              measuring={measuring[sel]} onMeasure={splits => measureVersion(sel, splits)} onCancelMeasure={cancelMeasure} onRefresh={refresh}
               onRun={r => void follow(r)} onError={setError}
               onRecover={r => void restore(r)}
               onProposal={propose}

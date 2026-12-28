@@ -62,6 +62,17 @@ class Network:
             return self.forward(x)
 
 
+# The names of the figures of the built-in tasks, which are known before anything is measured.
+NAMES = {
+    "classification": {"accuracy": ("Accuracy", "Precisió"), "loss": ("Loss (cross-entropy)", "Pèrdua (entropia creuada)")},
+    "regression": {"mse": ("Mean squared error", "Error quadràtic mitjà"), "mae": ("Mean absolute error", "Error absolut mitjà"),
+                   "r2": ("R²", "R²")},
+    "reconstruction": {"mse": ("Reconstruction error (squared)", "Error de reconstrucció (quadràtic)"),
+                       "mae": ("Reconstruction error (absolute)", "Error de reconstrucció (absolut)"),
+                       "fdr": ("Detected faults (FDR)", "Fallades detectades (FDR)"), "far": ("False alarms (FAR)", "Falses alarmes (FAR)")},
+}
+
+
 def _both(en: str, ca: str) -> dict[str, str]:
     return {"en": en, "ca": ca}
 
@@ -301,8 +312,8 @@ class Measurer:
         classes = self._classes(self._y("val")).unique().tolist()
         recalls = [_percent(f"recall_{c}", f"Hits of class {self._class_name(c)}", f"Encerts de la classe {self._class_name(c)}")
                    for c in classes] if len(classes) <= MAX_RECALLS else []
-        return [_percent("accuracy", "Accuracy", "Precisió"), *recalls,
-                _metric("loss", "Loss (cross-entropy)", "Pèrdua (entropia creuada)", example=0.2), self._broken()]
+        names = NAMES["classification"]
+        return [_percent("accuracy", *names["accuracy"]), *recalls, _metric("loss", *names["loss"], example=0.2), self._broken()]
 
     def _scores(self, out: torch.Tensor, y: torch.Tensor) -> tuple[bool, bool]:
         """Whether there is a single output per example, and whether the outputs are already probabilities."""
@@ -392,9 +403,9 @@ class Measurer:
     def _regression_metrics(self) -> list[dict[str, Any]]:
         if self.dataset.take("val").y is None:
             raise Problem("Regression needs “y”, the target of each example.", "La regressió necessita «y», l'objectiu de cada exemple.", 422)
-        return [_metric("mse", "Mean squared error", "Error quadràtic mitjà", example=0.1),
-                _metric("mae", "Mean absolute error", "Error absolut mitjà", example=0.2),
-                _metric("r2", "R²", "R²", better="max", low=None, high=1, example=0.9)]
+        names = NAMES["regression"]
+        return [_metric("mse", *names["mse"], example=0.1), _metric("mae", *names["mae"], example=0.2),
+                _metric("r2", *names["r2"], better="max", low=None, high=1, example=0.9)]
 
     def _regression(self, out: torch.Tensor, data: Data) -> dict[str, Any]:
         a, b = self._aligned(out, data.y, "y")
@@ -427,15 +438,15 @@ class Measurer:
         return y.reshape(-1)
 
     def _reconstruction_metrics(self) -> list[dict[str, Any]]:
-        out = [_metric("mse", "Reconstruction error (squared)", "Error de reconstrucció (quadràtic)", example=0.1),
-               _metric("mae", "Reconstruction error (absolute)", "Error de reconstrucció (absolut)", example=0.2)]
+        names = NAMES["reconstruction"]
+        out = [_metric("mse", *names["mse"], example=0.1), _metric("mae", *names["mae"], example=0.2)]
         y = self._labels()
         if y is None or self.options.get("threshold") is None:
             return out
         if (y != 0).any():
-            out.append(_percent("fdr", "Detected faults (FDR)", "Fallades detectades (FDR)"))
+            out.append(_percent("fdr", *names["fdr"]))
         if (y == 0).any():
-            out.append(_percent("far", "False alarms (FAR)", "Falses alarmes (FAR)", "min"))
+            out.append(_percent("far", *names["far"], "min"))
         return [*out, self._broken()]
 
     def _reconstruction(self, out: torch.Tensor, data: Data) -> dict[str, Any]:

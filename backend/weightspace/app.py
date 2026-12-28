@@ -295,7 +295,7 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
 
     log = Log(proposals, lambda x: RUNNING if running(x["model"]) else DRAFT if drafts.is_blind() or f"log:{x['id']}" in drafts.protected() else None, recording)
     flying: dict[tuple[str, str], int] = {}
-    measuring: dict[tuple[Any, ...], Job] = {}
+    measuring: dict[tuple[Any, ...], tuple[Job, list[str]]] = {}
 
     def lock_of(name: str, vid: str) -> str | None:
         """Why a version cannot be deleted now."""
@@ -490,7 +490,12 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
                 "card": card, "notes": [{"level": n["level"], "text": tr(n["en"], n["ca"])} for n in notes], "name": name, "sha256": w.sha, "family": a.family, "can": asdict(a.can), "structure": a.structure(),
                 "origin": a.origin, "view": a.view(),
                 "weight_tokens": weight_tokens(a.state),
-                "metrics": a.metrics(), "versions": [shown(w, v) for v in w.versions.values()]}
+                "metrics": a.metrics(), "versions": [shown(w, v) for v in w.versions.values()], "measuring": under_way(name)}
+
+    def under_way(name: str) -> list[dict[str, Any]]:
+        """The measurements running now, for a page that was reloaded and does not know of them."""
+        return [{"version": key[1], "job": job.id, "splits": splits} for key, (job, splits) in list(measuring.items())
+                if key[0] == name and job.status == "running"]
 
     @app.put("/api/models/{name}/card")
     def put_card(name: str, body: CardIn):
@@ -569,8 +574,8 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
         state = w.state(vid)
         # A page that was reloaded does not know of its job: asking again gives the same one, which can then be cancelled.
         key = (name, vid, str(w.adapter.measured_with), *body.splits, body.again)
-        if (old := measuring.get(key)) and old.status == "running":
-            return old.view()
+        if (old := measuring.get(key)) and old[0].status == "running":
+            return old[0].view()
 
         def work(job: Job):
             done = {} if body.again else w.evaluation(vid)
@@ -580,7 +585,8 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
                 w.record(vid, split, result, measures.definitions(w.adapter))
             return shown(w, w.version(vid))
 
-        job = measuring[key] = start_on(name, vid, work, new=False)
+        job = start_on(name, vid, work, new=False)
+        measuring[key] = job, body.splits
         return job.view()
 
     @app.post("/api/models/{name}/versions/{vid}/outside")

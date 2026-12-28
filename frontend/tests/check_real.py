@@ -402,9 +402,9 @@ def path_of_the_user(u: User, base: str, server: str, known: float):
             expect(u.aside().locator(".measure progress")).to_be_visible()
             page.wait_for_timeout(2500)
             u.shot("endless")
-            page.reload()  # The measurement goes on in the application: asking again finds it, to follow or cancel it.
+            page.reload()  # The measurement goes on in the application, and the page follows it by itself, to cancel it too.
             u.model("digits")
-            u.aside().locator(".measure button").filter(has_text="Measure").first.click()
+            expect(u.aside().locator(".measure progress")).to_be_visible()
             u.aside().locator(".measure").get_by_role("button", name="Cancel").click()
             expect(u.aside().locator(".measure progress")).to_have_count(0, timeout=60_000)
             expect(u.aside()).to_contain_text("cancel")

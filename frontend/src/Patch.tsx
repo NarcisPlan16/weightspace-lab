@@ -1,10 +1,11 @@
 import { X } from 'lucide-react'
 import { Fragment, useEffect, useRef, useState } from 'react'
-import { call, type Change, type DraftChange, type DraftOp, type Model, type Op, type Proposal, type Protocol, type Run } from './api'
+import { call, type Change, type DraftChange, type DraftOp, type Model, type Op, type Proposal, type Protocol, type Run, type Split } from './api'
 import Ask, { pref, setPref } from './Ask'
 import { BeforeAfter } from './Heatmap'
 import { grouped, lang, t } from './i18n'
 import { de, fmt, items, key, label, layerOf, opKey, opLabel, opSize, paramOf, reading, signature, signed, sliceName, statement, words, type Draft, type Round } from './model'
+import type { Measuring } from './Measures'
 import Protocols, { DEFAULT } from './Protocols'
 import { Provenance } from './Provenance'
 import RunPanel from './RunPanel'
@@ -20,6 +21,11 @@ export interface Props {
   onToggle: (keys: string[], on: boolean) => void; onRemove: (k: string) => void
   /** Without measures: has the backend keep the patch, to send it, and returns its id. */
   keep: () => Promise<string>
+  /** The measurement of the open version, if one is running. */
+  measuring?: Measuring
+  /** Measures the open version. Resolves to why it could not, or to nothing. */
+  onMeasure: (splits: Split[]) => Promise<string>
+  onCancelMeasure: () => void; onRefresh: () => Promise<unknown>
 }
 export default function Patch(p: Props) {
   const [protocols, setProtocols] = useState<Protocol[] | null>(null)
@@ -57,9 +63,10 @@ export default function Patch(p: Props) {
 function Rounds({ model, draft, onRecover }: Props) {
   const { rounds } = draft
   if (!rounds.length) return null
-  // Stored rounds may come with or without figures. With marked examples they are counted, and otherwise the first metric is shown.
+  // Stored rounds may come with or without figures. With marked examples they are counted. The first metric is shown where there
+  // are none, and always for a model with a card: its hits alone say little.
   const [metric] = model.metrics
-  const marked = rounds.some(r => r.examples), measured = !marked && rounds.some(r => r.metrics?.[metric?.id] !== undefined)
+  const marked = rounds.some(r => r.examples), measured = (!marked || !!model.card) && rounds.some(r => r.metrics?.[metric?.id] !== undefined)
   const sig = signature(draft), top = Math.max(...rounds.map(r => r.examples?.ok ?? 0))
   return (
     <section>
@@ -74,7 +81,7 @@ function Rounds({ model, draft, onRecover }: Props) {
                 <td className="num">{r.examples.ok}/{r.examples.total}{r.examples.ok === top && <small>{t('Most correct', 'Més encerts')}</small>}{r.parts && <small>{partsText(r.parts, model)}</small>}</td>
                 <td className="num good">{r.fixed === undefined ? '…' : signed(r.fixed)}</td><td className="num bad">{r.broken === undefined ? '…' : r.broken ? `−${r.broken}` : '0'}</td>
               </>)}
-              {measured && <td className="num">{r.metrics?.[metric.id] === undefined ? '…' : reading(metric, r.metrics[metric.id])}{r.parts && <small>{partsText(r.parts, model)}</small>}</td>}
+              {measured && <td className="num">{r.metrics?.[metric.id] === undefined ? '…' : reading(metric, r.metrics[metric.id])}{!marked && r.parts && <small>{partsText(r.parts, model)}</small>}</td>}
               <td className="num">{items(r).filter(c => c.on).length}</td>
               <td className="num">{r.sig === sig ? <strong>{t('Current', 'Actual')}</strong> : <button className="link" aria-label={t(`Restore round ${i + 1}`, `Recupera la ronda ${i + 1}`)} onClick={() => onRecover(r)}>{t('Restore', 'Recupera')}</button>}</td>
             </tr>
