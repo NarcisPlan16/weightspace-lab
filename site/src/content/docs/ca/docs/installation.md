@@ -69,7 +69,9 @@ Tot es desa a `data/` (no es puja a Git). La variable `WEIGHTSPACE_DATA` permet 
 | Carpeta | Contingut |
 |---|---|
 | `data/models` | Models: fitxers `.pt`, `.pth` o `.safetensors`, les seves fitxes i carpetes amb un `model.toml`. |
-| `data/versions` | Versions desades de cada model, en JSON. |
+| `data/versions` | Les versions desades de cada model, en JSON, i a `measures/` el que s'ha mesurat després. |
+| `data/evaluations` | Una carpeta per avaluació, amb les dades si s'hi han copiat. |
+| `data/allowed.json` | Els servidors on has permès enviar els pesos de cada model. |
 | `data/proposals` | Què s'ha enviat a cada LLM, què ha respost i què se n'ha mesurat. |
 | `data/drafts` | Matrius senceres que ha proposat un LLM i que no són a cap versió. |
 | `data/settings.json` | El que has triat a **Configuració**. |

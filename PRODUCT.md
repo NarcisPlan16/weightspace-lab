@@ -29,6 +29,8 @@ Every weight edit is a reversible version, tied to its evaluation, whether a per
 
 ## Capabilities and Constraints
 - PyTorch models. Opens any file of PyTorch weights (`.pt`, `.pth`, `.safetensors`, a folder or a package) to explore, edit, compare, save versions and export. Files that need to run code are refused.
+- Runs and measures a network it can compute: from its layers, or from a `network.py` of the user. The measure is an evaluation: a built-in task with a data file, an `evaluation.py`, or an endpoint of the user's own. A known figure of the original weights checks that the network is computed well.
+- The code of the user is not isolated, and this is said before it is allowed. Weights go to a non-local endpoint only once the user authorises it; keys of LLM providers never do.
 - Without an evaluation, edits are kept and shown as not measured. What is assumed about a network (such as its activations) is said, on screen and to the LLM.
 - Planned families: MLP, autoencoder for FDD (Tennessee Eastman) and small open-weight LLMs.
 - End-to-end order: first a 2D classification MLP; then the FDD autoencoder with TEP; then small LLMs as the inspected model.
@@ -37,12 +39,12 @@ Every weight edit is a reversible version, tied to its evaluation, whether a per
 - WeightSpace Lab does not train: models come already trained.
 - A patch proposed by the LLM can be accepted only in part.
 - The user can define how the model is told to the LLM and how its reply is read: a protocol, written as a template and, if needed, Python. It can propose statements or whole matrices. A whole matrix is accepted or discarded at once.
-- One adapter per family defines the evaluation: decision boundary and accuracy; reconstruction, alarm, FDR and FAR; answers and tests.
+- The evaluation is chosen per model, and is not tied to its family: classification, regression, reconstruction with alarms (FDR, FAR), or what an `evaluation.py` or an endpoint measures. Results measured differently are never compared.
 - Large matrices are shown summarised and in pieces.
 - The original model is never modified. Patches are saved separately.
 - The computation happens in the backend. Long evaluations show progress and can be cancelled.
 - The FDD detector is trained on normal operation only. The interface must tell apart edits that have seen faults from those that have not.
-- Terms: model, card, package, adapter, patch, version, evaluation, protocol.
+- Terms: model, card, package, adapter, patch, version, evaluation, endpoint, known figure, protocol.
 - Languages: English (default) and Catalan, in the app, the website and the README. Code and LLM instructions in English.
 - To be decided: maximum LLM size and hardware.
 
@@ -55,7 +57,7 @@ Every weight edit is a reversible version, tied to its evaluation, whether a per
 1. No change is presented as an improvement without its measured effect.
 2. From the overview to a single weight without losing context.
 3. Everything can be undone and reproduced.
-4. The core is shared; what is specific to a model lives in its adapter.
+4. The core is shared; what is specific to a model lives in its card, its evaluation or its adapter.
 5. Both improvements and regressions are shown.
 
 ## Brand Commitments

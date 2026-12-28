@@ -6,7 +6,7 @@ import Mermaid from '../../../../components/Mermaid.astro';
 
 Frontend en React i TypeScript (Vite). Backend en Python amb FastAPI i PyTorch. El càlcul es fa al backend.
 
-<Mermaid label="Diagrama dels components" code={"flowchart LR\n  UI[Interfície React] -->|/api| APP[app.py]\n  APP --> STORE[store.py: millores i versions]\n  APP --> ROUNDS[rounds.py]\n  APP --> LIB[library.py]\n  LIB --> PROTO[protocol.py / template.py / worker.py]\n  ROUNDS --> PROTO\n  STORE --> ADAPT[adapters.py]\n  ROUNDS --> ADAPT\n  ROUNDS --> LLM[llm.py]\n  ADAPT --> CARD[card.py]\n  APP --> PKG[package.py]\n  PKG --> CARD\n  ADAPT --> WEIGHTS[weights.py]\n  ADAPT --> REC[recognise.py]\n  REC --> CARD\n  ADAPT --> NET[network.py]\n  ADAPT --> EVAL[evaluation.py]\n  NET --> ACT[activations.py]\n  EVAL --> RES[results.py]\n  ROUNDS --> RES\n  STORE --> DATA[(data/)]\n  LLM --> EXT[Claude, Ollama o compatible amb OpenAI]"} />
+<Mermaid label="Diagrama dels components" code={"flowchart LR\n  UI[Interfície React] -->|/api| APP[app.py]\n  APP --> STORE[store.py: millores i versions]\n  APP --> ROUNDS[rounds.py]\n  APP --> LIB[library.py]\n  LIB --> PROTO[protocol.py / template.py / worker.py]\n  ROUNDS --> PROTO\n  STORE --> ADAPT[adapters.py]\n  ROUNDS --> ADAPT\n  ROUNDS --> LLM[llm.py]\n  ADAPT --> CARD[card.py]\n  APP --> PKG[package.py]\n  PKG --> CARD\n  ADAPT --> WEIGHTS[weights.py]\n  ADAPT --> REC[recognise.py]\n  REC --> CARD\n  ADAPT --> NET[network.py]\n  ADAPT --> EVAL[evaluation.py]\n  ADAPT --> BENCH[bench.py / runner.py]\n  BENCH --> NET\n  BENCH --> MEAS[measuring.py / datasets.py]\n  ADAPT --> REMOTE[remote.py]\n  APP --> EVALS[evaluations.py]\n  NET --> ACT[activations.py]\n  EVAL --> RES[results.py]\n  ROUNDS --> RES\n  STORE --> DATA[(data/)]\n  LLM --> EXT[Claude, Ollama o compatible amb OpenAI]"} />
 
 ## Mòduls del backend (`backend/weightspace`)
 
@@ -18,11 +18,11 @@ Frontend en React i TypeScript (Vite). Backend en Python amb FastAPI i PyTorch. 
 | `card.py` | Llegeix, valida i escriu la fitxa d'una xarxa, `model.toml`. L'MLP 2D es converteix en una fitxa en memòria. Una fitxa també arriba com a JSON (`from_dict`, `to_dict`). |
 | `weights.py` | Llegeix i escriu un fitxer de pesos, `.pt`, `.pth` o `.safetensors`: cada tensor una vegada, les memòries internes, els noms compartits i la clau sota la qual eren. |
 | `recognise.py` | A partir dels tensors, la fitxa i les capes d'una xarxa, amb notes sobre el que se suposa, i la comprovació que una fitxa encaixa amb els pesos. |
-| `package.py` | On és cada model de `data/models`, quins noms pot tenir, i els paquets: un `.zip` amb `model.toml` i un fitxer de pesos. |
+| `package.py` | On és cada model de `data/models`, quins noms pot tenir, i els paquets: un `.zip` amb `model.toml`, els pesos, el codi i l'avaluació. |
 | `imports.py` | Models que arriben de la interfície: els fitxers esperen a part fins que es desen. |
-| `generic.py` | L'adaptador de qualsevol fitxer de pesos, que s'explora i s'edita però no s'executa ni es mesura. |
-| `network.py` | La xarxa per defecte, construïda a partir d'una fitxa. |
-| `evaluation.py` | L'avaluació de classificació incorporada. |
+| `generic.py` | L'adaptador de qualsevol fitxer de pesos: s'explora i s'edita sempre, i s'executa i es mesura quan la fitxa i l'avaluació ho permeten. |
+| `network.py` | La xarxa d'una fitxa: les capes una darrere l'altra, o el mòdul que construeix un `.py` de la seva carpeta. |
+| `evaluation.py` | L'avaluació de classificació de l'MLP 2D. |
 | `results.py` | La forma d'un resultat, la mateixa per a qualsevol xarxa, i com se'n comparen dos. |
 | `blocks.py` | El model en blocs dins de blocs: agrupa les capes i plega les repetides. |
 | `llm.py` | Connexió amb els LLM. |
@@ -43,6 +43,18 @@ Frontend en React i TypeScript (Vite). Backend en Python amb FastAPI i PyTorch. 
 | `jobs.py` | Feines llargues amb progrés i cancel·lació. |
 | `problem.py` | Errors que s'expliquen a l'usuari, en els dos idiomes. |
 | `i18n.py` | Idioma de cada petició, a partir de `Accept-Language`. |
+| `datasets.py` | Llegeix un fitxer de dades i separa validació, test i les dues meitats. |
+| `measuring.py` | Les tasques incorporades i l'`evaluation.py`. |
+| `bench.py` | Ajunta xarxa, dades i mesura per al que s'ha de calcular. |
+| `runner.py`, `runner_child.py`, `processes.py` | El mateix en un procés a part, per al codi de l'usuari, amb temps màxim. No hi ha aïllament. |
+| `remote.py` | Mesurar amb un servidor. |
+| `evaluations.py`, `routes_evaluations.py` | La biblioteca de `data/evaluations`. |
+| `measures.py` | Les mesures fetes després de desar una versió, desades al seu costat. |
+| `allowed.py` | Els servidors on l'usuari ha permès enviar pesos. |
+
+## Com encaixa la mesura
+
+La fitxa diu com es calcula la xarxa (`network.py`) i quina avaluació la mesura (`evaluations.py`). `generic.py` tria qui calcula: un `Bench` dins l'aplicació, un `Runner` si hi ha codi de l'usuari, o un `Remote` si l'avaluació és un servidor. Tots tres donen el mateix [resultat](#resultats), que passa per `check_result`. Cadascun porta les empremtes de la xarxa i de l'avaluació, i així no es comparen resultats mesurats de maneres diferents.
 
 ## Idiomes
 
@@ -69,7 +81,7 @@ Avaluar una versió o una ronda dona la mateixa forma per a qualsevol xarxa:
 | `split` | `val` o `test`. |
 | `metrics` | El valor de cada mètrica, per `id`. En una versió antiga en pot faltar alguna. |
 | `examples` | Si la xarxa en té: `{id, ok, output}` per a cadascun. `id` és la seva posició dins del conjunt i `ok` diu si l'encerta. |
-| `views` | Dades per als panells de la interfície. A l'MLP 2D, `{kind: "boundary", grid}`. |
+| `views` | Dades per als panells de la interfície: `table`, `lines`, `distribution`, `confusion` o `boundary`. |
 | `part` | La meitat de la validació, si només se n'ha mesurat una: `explore` o `confirm`. |
 | `measured_with` | Empremtes de la xarxa i de l'avaluació. |
 
@@ -98,7 +110,7 @@ El nucli (`app.py`, `store.py`, `rounds.py`) només coneix les interfícies d'`a
 | Membre d'`Adapter` | Què és |
 |---|---|
 | `family`, `state`, `origin` | Nom de la família, els pesos i d'on ve el model (o `None`). |
-| `can` | Booleans: `run` (calcular-ne la sortida), `measure` (avaluar pesos), `inspect` (mirar-ne les neurones), `examples` (els resultats diuen com va cada exemple) i `halves` (la validació es parteix en `explore` i `confirm`). L'MLP 2D ho pot fer tot; un fitxer de pesos no es pot executar ni mesurar. |
+| `can` | Booleans: `run` (calcular-ne la sortida), `measure` (avaluar pesos), `inspect` (mirar-ne les neurones), `examples` (els resultats diuen com va cada exemple) i `halves` (la validació es parteix en `explore` i `confirm`). L'MLP 2D ho pot fer tot; en un fitxer de pesos depèn de la fitxa i l'avaluació. `on_demand` diu que mesurar pot trigar, i per això es fa en una feina. |
 | `structure()` | `family`, `inputs`, `layers`, `tree`, `flow`, `params` i `note`. `tree` posa les capes en blocs i `flow` és `series` o `unknown`: amb `unknown` no es dibuixen fletxes. |
 | `view()` | Dades fixes que necessiten les vistes dels seus resultats, per tipus de vista. L'MLP 2D dona `boundary`, amb `points` i `bounds`; `{}` si no n'hi ha cap. |
 | `evaluate(state, split, part)` | Va informant del progrés i torna el [resultat](#resultats) de `val` o `test`. `part` només es passa si `can.halves`. |
@@ -145,6 +157,12 @@ Per afegir una família:
 | `POST /api/models/{name}/versions` | Desa una versió. |
 | `GET /api/models/{name}/matrices/{ref}` | Fragment d'una matriu proposada. |
 | `GET /api/models/{name}/matrices/{ref}/map` | La mateixa matriu per zones. |
+| `POST /api/models/{name}/versions/{vid}/measure` | Feina que mesura una versió a les parts de `splits`. |
+| `POST /api/models/{name}/versions/{vid}/outside`, `DELETE .../outside/{key}` | Afegeix o esborra resultats mesurats fora. |
+| `GET /api/models/{name}/versions/{vid}/neurons` | Els valors d'una capa amb un exemple de validació. |
+| `POST /api/models/{name}/endpoint/allow` | Permet enviar els pesos al servidor de l'avaluació. |
+| `GET /api/evaluations`, `POST /api/evaluations`, `POST /api/evaluations/inspect` | Llista les avaluacions, n'afegeix una i diu què tenen els fitxers pujats. |
+| `PUT`, `DELETE /api/evaluations/{id}`, `POST .../duplicate`, `GET .../download` | Edita, esborra, copia i baixa una avaluació. |
 | `GET /api/protocols` | Llista de protocols. |
 | `POST /api/protocols/inspect` | Què conté un fitxer pujat. No desa ni executa res. |
 | `POST /api/protocols` | Puja un protocol. |

@@ -2,7 +2,7 @@
 title: "Open your network"
 ---
 
-WeightSpace Lab opens any file of PyTorch weights, knowing nothing else about the network. You can explore it, edit it, compare versions, save them and export. It does not run the network, so it measures nothing: evaluating your own network is not possible yet.
+WeightSpace Lab opens any file of PyTorch weights, knowing nothing else about the network. You can explore it, edit it, compare versions, save them and export. It can also run the network and measure it, if you say how to compute it and what it should give: see [Measure your network](/weightspace-lab/docs/measure-your-network/).
 
 ## What you can open
 
@@ -11,7 +11,7 @@ WeightSpace Lab opens any file of PyTorch weights, knowing nothing else about th
 | A `.pt` or `.pth` file | A state dict, also inside a training checkpoint under a key such as `state_dict`. |
 | A `.safetensors` file | |
 | A folder | One file of weights and its card, `model.toml`. |
-| A package, `.zip` | `model.toml` and one file of weights, alone or inside one folder. It is imported; anything else in it gets it rejected. |
+| A package, `.zip` | `model.toml`, one file of weights and, if it has them, `.py` files and an `evaluation/` folder, alone or inside one folder. It is imported; anything else in it gets it rejected. |
 
 ## If you have a whole model
 
@@ -28,7 +28,7 @@ torch.save(model.state_dict(), "weights.pt")
 
 Import it from the app, or copy it to `data/models` and reload the page.
 
-- **Import.** Choose the files. Before anything is saved, the app shows what it has understood: the name, the layers and tensors, the card, and what is assumed. If the name is taken, it offers a free one. A 2D MLP saved by WeightSpace Lab is imported as it is.
+- **Import.** Choose the files, with the `.py` files of the network if it has any. Code in them is shown first and only runs if you allow it. Before anything is saved, the app shows what it has understood: the name, the layers and tensors, the card, and what is assumed. If the name is taken, it offers a free one. A 2D MLP saved by WeightSpace Lab is imported as it is.
 - **Copy.** A file goes straight into `data/models`, with its card beside it if you have one: `mynet.pt` and `mynet.toml`. Or make a folder with the card and the weights:
 
 ```text
@@ -88,7 +88,11 @@ source = "recognised"
 | `task` | `classification`, `regression`, `reconstruction` or `other`. Required. |
 | `description` | What the network is for. |
 | `inputs` | A name for each input. |
-| `network.kind` | `layers` if the layers run as listed; `unknown` if they are known but not how they connect. Required. |
+| `evaluation` | The id of the [evaluation](/weightspace-lab/docs/measure-your-network/) that measures it. The app writes it. |
+| `network.kind` | `layers` if the layers run as listed; `python` if [`network.py`](#networkpy) builds it; `unknown` if they are known but not how they connect. Required. |
+| `network.entry` | With `python`, the file and the function: `network.py:build`. |
+| `network.shape`, `network.python` | See [network.py](#networkpy). |
+| `known` | A [figure you know](/weightspace-lab/docs/measure-your-network/#a-known-figure) of the original weights. |
 | `network.layers` | One table for each layer, `[[network.layers]]`, in order. |
 | `type` | `linear`, `convolution`, `embedding`, `normalization`, `activation`, `dropout` or `other`. Required in each layer. |
 | `params` | The prefix of the layer's tensors: `conv` for `conv.weight` and `conv.bias`. Layers of type `activation` and `dropout` have none. |
@@ -96,6 +100,46 @@ source = "recognised"
 | `source` | Where the layer comes from: `recognised` (all of it follows from the tensors), `assumed` (something is a guess) or `user` (you wrote it). |
 
 A card that does not fit the weights is not accepted, and the message says why. With `kind = "layers"`, each layer must take as many values as the one before gives: in the example, `head` has as many inputs as `conv` has output channels.
+
+## network.py
+
+The card alone computes networks whose layers run one after another and are `linear`, `normalization` (batch or layer normalization), `activation` or `dropout`. With convolutions, embeddings, branches or anything else, write a `network.py` with a function that returns a `torch.nn.Module`. Here is a small CNN, complete. Put both files and the weights (`weights.pt`) in one folder of `data/models`:
+
+```python title="network.py"
+from torch import nn
+
+
+class Net(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.conv = nn.Conv2d(1, 4, 3)
+        self.bn = nn.BatchNorm2d(4)
+        self.head = nn.Linear(4 * 6 * 6, 3)
+
+    def forward(self, x):
+        x = self.bn(self.conv(x)).relu()
+        return self.head(x.flatten(1))
+
+
+def build():
+    return Net()
+```
+
+```toml title="model.toml"
+name = "Small CNN"
+task = "classification"
+
+[network]
+kind = "python"
+entry = "network.py:build"
+shape = [1, 8, 8]
+```
+
+The names and shapes of the parameters and buffers of the module must be those of the file of weights; a common prefix such as `module.` or `model.` is tolerated. The module is not modified: the weights of each version are given to it when it runs, in evaluation mode. The [script of Measure your network](/weightspace-lab/docs/measure-your-network/#the-data-file) writes a `weights.pt` for it.
+
+`shape` is the shape of **one** input, without the batch. You only need it if it cannot be deduced from the layers or the data: a chain of linear layers says it itself. `python` is the full path of another interpreter, for code that needs libraries the app does not have; it must be Python 3.10 or later with torch and numpy. It is not included in exported packages.
+
+In the app, these are in **Card**, under **Running it**. What `network.py` does is not isolated: see [Security](/weightspace-lab/docs/measure-your-network/#security).
 
 ## Tensors with more than two dimensions
 
@@ -116,19 +160,19 @@ This halves, for output 3, the weight of every input at the first position of th
 
 ## Without a measure
 
-You can:
+A network that has no evaluation, or that cannot be computed, can still be:
 
-- explore the layers and every weight;
-- edit by hand, one weight or many at once;
-- ask an LLM for changes, [round by round](/weightspace-lab/docs/iterate-with-llm/#without-a-measure);
-- compare which weights two versions change;
-- save versions and export them.
+- explored, with every weight;
+- edited by hand, one weight or many at once;
+- sent to an LLM for changes, [round by round](/weightspace-lab/docs/iterate-with-llm/#without-a-measure);
+- compared, version to version;
+- saved and exported.
 
-You cannot evaluate: there are no metrics, no test set, no fixed or broken points and no automatic iteration. Changes are checked and saved, and shown as **not measured**. Nothing says that they are an improvement. The LLM can propose, but **nobody has measured the effect** of what it proposes.
+There are no metrics, no test set, no fixed or broken examples and no automatic iteration. Changes are checked and saved, and shown as **not measured**. Nothing says that they are an improvement. If it can be computed, you can see [how much the output changes](/weightspace-lab/docs/measure-your-network/#output-change-without-data), which is not a measure of quality.
 
 ## Export and use in PyTorch
 
-**Export** downloads the chosen version as a package: a `.zip` with the card and the weights. Unzip it and load the weights into your model:
+**Export** downloads the chosen version as a package: a `.zip` with the card, the weights, the `.py` files of the model and its evaluation. The data of the evaluation goes in only if you tick it, and a server evaluation is not included. Unzip it and load the weights into your model:
 
 ```python
 import torch

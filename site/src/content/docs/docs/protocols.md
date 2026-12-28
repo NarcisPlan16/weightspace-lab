@@ -169,7 +169,7 @@ The function you do not define is done by `protocol.md`. `protocol.md` is still 
 
 `reply_format` is not available through `ctx.field`.
 
-With [a network of your own](/weightspace-lab/docs/open-your-network/) nothing is measured: `ctx.metrics` is `{}`, `ctx.examples` is `[]`, the `metrics` of `best`, `previous` and `history` are `{}`, and `ctx.tools` has nothing that measures. Do not count on any of them. In `ctx.layers`, `inputs` and `outputs` can be `None` and `activation` empty.
+With a network that is not [measured](/weightspace-lab/docs/measure-your-network/), `ctx.metrics` is `{}`, `ctx.examples` is `[]`, the `metrics` of `best`, `previous` and `history` are `{}`, and `ctx.tools` has nothing that measures. Do not count on any of them. In `ctx.layers`, `inputs` and `outputs` can be `None` and `activation` empty.
 
 ### Example: weights as CSV
 

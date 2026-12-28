@@ -9,9 +9,13 @@ title: "Iterar amb un LLM"
 
 En automàtic confirmes la primera petició i els límits. Les altres es poden consultar.
 
+## La teva xarxa
+
+Qualsevol xarxa que es [mesura](/weightspace-lab/ca/docs/measure-your-network/) es pot iterar, en tots dos modes. De moment, el que s'explica a l'LLM d'una xarxa teva és text senzill: les capes, les xifres i alguns exemples, una línia cadascun. Les consultes i proves necessiten que la xarxa s'executi en aquest ordinador i dades, així que no van amb una avaluació de servidor.
+
 ## Sense mesura
 
-Amb [una xarxa pròpia](/weightspace-lab/ca/docs/open-your-network/) no es mesura res. L'LLM pot igualment proposar canvis ronda a ronda: es comproven i es poden desar, però **ningú no n'ha mesurat l'efecte**, i la petició següent no pot dir què han arreglat o espatllat. No hi ha iteració automàtica ni proves, i per tant no s'hi apliquen les parts d'aquesta pàgina sobre criteris, controls d'aturada i consultes.
+Amb una xarxa que no es mesura, no es mesura res. L'LLM pot igualment proposar canvis ronda a ronda: es comproven i es poden desar, però **ningú no n'ha mesurat l'efecte**, i la petició següent no pot dir què han arreglat o espatllat. No hi ha iteració automàtica ni proves, i per tant no s'hi apliquen les parts d'aquesta pàgina sobre criteris, controls d'aturada i consultes.
 
 ## Protocols
 

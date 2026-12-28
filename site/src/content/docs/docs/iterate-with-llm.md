@@ -9,9 +9,13 @@ title: "Iterate with an LLM"
 
 In automatic mode you confirm the first request and the limits. The others can be inspected.
 
+## Your own network
+
+Any network that is [measured](/weightspace-lab/docs/measure-your-network/) can be iterated on, in both modes. For now, what the LLM is told about your own network is plain text: its layers, the figures and some examples in a line each. Queries and trials need the network to run on this computer and data, so not a server evaluation.
+
 ## Without a measure
 
-With [a network of your own](/weightspace-lab/docs/open-your-network/) nothing is measured. The LLM can still propose changes round by round: they are checked and can be saved, but **nobody has measured their effect**, and the next request cannot say what they fixed or broke. There is no automatic iteration and no trials, so the parts of this page about criteria, stop controls and queries do not apply.
+With a network that is not measured, nothing is measured. The LLM can still propose changes round by round: they are checked and can be saved, but **nobody has measured their effect**, and the next request cannot say what they fixed or broke. There is no automatic iteration and no trials, so the parts of this page about criteria, stop controls and queries do not apply.
 
 ## Protocols
 
