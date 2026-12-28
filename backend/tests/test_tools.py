@@ -265,3 +265,10 @@ def test_examples_of_a_half_only_list_its_own_points():
             text = a.llm_examples(end.value)
             break
     assert "7.777" not in text and "Validation: " in text
+
+
+def test_statistics_leave_out_the_values_that_are_not_finite(model):
+    odd = {**model.state, "capa1.bias": torch.tensor([1.0, 3.0, float("nan"), float("inf")] + [1.0] * 4)}
+    out = Tools(model, odd).run("stats", {"target": "capa1.bias"})
+    assert "2 values are not finite; the others: 6 values, mean 1.333" in out
+    assert "nan" not in out and "inf" not in out

@@ -150,6 +150,9 @@ class Tools:
             cut = True
 
     def _figures(self, values: np.ndarray) -> str:
+        finite = values[np.isfinite(values)]
+        if len(finite) < values.size:
+            return f"{values.size - len(finite)} values are not finite" + (f"; the others: {self._figures(finite)}" if len(finite) else "")
         p = np.percentile(values, [0, 25, 50, 75, 100])
         marks = ", ".join(f"{q}% {_num(v)}" for q, v in zip((0, 25, 50, 75, 100), p))
         return f"{values.size} values, mean {_num(values.mean())}, std {_num(values.std())}, percentiles {marks}"

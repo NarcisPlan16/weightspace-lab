@@ -88,7 +88,7 @@ export function CardForm({ card, onChange, structure, notes }: FormProps) {
         <summary>{shown.length ? t(`The other ${plural(rest.length, 'layer', 'layers')}`, rest.length === 1 ? "L'altra capa" : `Les altres ${rest.length} capes`) : t(`All ${rest.length} layers`, `Totes les ${rest.length} capes`)}</summary>
         {others && <Layers none={none} rows={rest} onSet={(k, p) => put(new Map([[k, p]]))} label={t('Other layers', 'Altres capes')} />}
       </details>}
-      {rows.length > 0 && <p className="muted small">{t('An activation is a name, such as relu, or a formula in x. Leave it empty if there is none.', "Una activació és un nom, com relu, o una fórmula amb x. Deixa-la buida si no n'hi ha cap.")}</p>}
+      {rows.length > 0 && <p className="muted small">{t('An activation is a name, such as relu, or a formula in x. Leave it empty if there is none or you do not know it.', "Una activació és un nom, com relu, o una fórmula amb x. Deixa-la buida si no n'hi ha cap o si no la saps.")}</p>}
 
       <label className="stacked">{t('Task', 'Tasca')}
         <select value={card.task} onChange={e => onChange({ ...card, task: e.target.value as Task })}>{TASKS.map(([id, name]) => <option key={id} value={id}>{name()}</option>)}</select></label>

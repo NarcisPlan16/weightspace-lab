@@ -106,11 +106,11 @@ def test_only_plain_file_names(api, tmp_path, name):
     assert not list((tmp_path / "imports" / iid).iterdir()) and not list(tmp_path.rglob("x.pt"))
 
 
-def test_code_and_evaluations_are_for_the_next_version(api):
+def test_code_and_evaluations_are_not_let_in_yet(api):
     iid = start(api)
     for name in ("network.py", "evaluation.toml"):
         r = api.put(f"/api/imports/{iid}/files/{name}", content=b"x")
-        assert r.status_code == 422 and "pròxima versió" in r.json()["error"]
+        assert r.status_code == 422 and "encara no s'admeten" in r.json()["error"]
 
 
 @pytest.mark.parametrize("folder", ["", "my model/"])
@@ -148,7 +148,7 @@ def test_packages_that_are_not_let_in(api, tmp_path, case):
     iid = start(api, m__zip=content if isinstance(content, bytes) else zipped(content))
     r = inspect(api, iid)
     assert r.status_code == 422, r.text
-    assert ("pròxima versió" in r.json()["error"]) == (case in ("code", "evaluations"))
+    assert ("encara no s'admeten" in r.json()["error"]) == (case in ("code", "evaluations"))
     assert save(api, iid).status_code == 422 and not (tmp_path / "models").exists()
     assert [p.name for p in (tmp_path / "imports" / iid).iterdir()] == ["m.zip"] and not list(tmp_path.rglob("model.toml"))
 

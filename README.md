@@ -110,7 +110,7 @@ cd frontend; npm ci; npm run dev        # interface with hot reload, with the ba
 
 - `backend/weightspace/store.py`: shared core (patches and versions).
 - `backend/weightspace/adapters.py`: what the core asks of a model, the 2D MLP and any file of weights. The FDD autoencoder will be another adapter.
-- `backend/weightspace/weights.py`, `recognise.py` and `package.py`: read and write a file of weights, recognise its layers, and open and make packages.
+- `backend/weightspace/weights.py`, `recognise.py`, `generic.py`, `imports.py` and `package.py`: read and write a file of weights, recognise its layers, and open, import and package models.
 - `backend/weightspace/card.py`: the card of a network (`model.toml`). The 2D MLP is converted to one in memory.
 - `backend/weightspace/network.py`: the default network, built from a card.
 - `backend/weightspace/evaluation.py`: the built-in classification evaluation.

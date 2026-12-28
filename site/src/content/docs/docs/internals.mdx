@@ -14,11 +14,13 @@ Frontend in React and TypeScript (Vite). Backend in Python with FastAPI and PyTo
 |---|---|
 | `app.py` | HTTP API and in-memory state. |
 | `store.py` | Shared core: validate patches, versions, save and export models. |
-| `adapters.py` | What the core asks of a model, and the registry of families. `MLP2D`, which converts each of its files into a card, a network and an evaluation, and the adapter for any file of weights, which has no network to run. |
+| `adapters.py` | What the core asks of a model, and the registry of families. `MLP2D` converts each of its files into a card, a network and an evaluation. |
 | `card.py` | Reads, validates and writes the card of a network, `model.toml`. The 2D MLP is converted to one in memory. A card also arrives as JSON (`from_dict`, `to_dict`). |
 | `weights.py` | Reads and writes a file of weights, `.pt`, `.pth` or `.safetensors`: every tensor once, the internal memories, the shared names and the key they were under. |
 | `recognise.py` | From the tensors, the card and the layers of a network, with notes on what is assumed, and the check that a card fits the weights. |
-| `package.py` | Opens and makes packages: a `.zip` with `model.toml` and one file of weights. |
+| `package.py` | Where each model of `data/models` is, the names it may have, and the packages: a `.zip` with `model.toml` and one file of weights. |
+| `imports.py` | Models that arrive from the interface: their files wait apart until they are saved. |
+| `generic.py` | The adapter of any file of weights, which is explored and edited but not run or measured. |
 | `network.py` | The default network, built from a card. |
 | `evaluation.py` | The built-in classification evaluation. |
 | `results.py` | The shape of a result, the same for any network, and how two are compared. |

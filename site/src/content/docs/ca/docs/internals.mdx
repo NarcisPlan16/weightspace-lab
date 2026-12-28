@@ -14,11 +14,13 @@ Frontend en React i TypeScript (Vite). Backend en Python amb FastAPI i PyTorch. 
 |---|---|
 | `app.py` | API HTTP i estat en memòria. |
 | `store.py` | Nucli comú: validar millores, versions, desar i exportar models. |
-| `adapters.py` | El que el nucli demana a un model, i el registre de famílies. `MLP2D`, que converteix cadascun dels seus fitxers en una fitxa, una xarxa i una avaluació, i l'adaptador de qualsevol fitxer de pesos, que no té cap xarxa per executar. |
+| `adapters.py` | El que el nucli demana a un model, i el registre de famílies. `MLP2D` converteix cadascun dels seus fitxers en una fitxa, una xarxa i una avaluació. |
 | `card.py` | Llegeix, valida i escriu la fitxa d'una xarxa, `model.toml`. L'MLP 2D es converteix en una fitxa en memòria. Una fitxa també arriba com a JSON (`from_dict`, `to_dict`). |
 | `weights.py` | Llegeix i escriu un fitxer de pesos, `.pt`, `.pth` o `.safetensors`: cada tensor una vegada, les memòries internes, els noms compartits i la clau sota la qual eren. |
 | `recognise.py` | A partir dels tensors, la fitxa i les capes d'una xarxa, amb notes sobre el que se suposa, i la comprovació que una fitxa encaixa amb els pesos. |
-| `package.py` | Obre i fa paquets: un `.zip` amb `model.toml` i un fitxer de pesos. |
+| `package.py` | On és cada model de `data/models`, quins noms pot tenir, i els paquets: un `.zip` amb `model.toml` i un fitxer de pesos. |
+| `imports.py` | Models que arriben de la interfície: els fitxers esperen a part fins que es desen. |
+| `generic.py` | L'adaptador de qualsevol fitxer de pesos, que s'explora i s'edita però no s'executa ni es mesura. |
 | `network.py` | La xarxa per defecte, construïda a partir d'una fitxa. |
 | `evaluation.py` | L'avaluació de classificació incorporada. |
 | `results.py` | La forma d'un resultat, la mateixa per a qualsevol xarxa, i com se'n comparen dos. |

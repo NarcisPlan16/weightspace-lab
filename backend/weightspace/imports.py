@@ -18,10 +18,10 @@ from typing import Any
 from starlette.concurrency import run_in_threadpool
 
 from . import card as cards
-from . import package, recognise, weights
+from . import package, weights
 from .generic import MAX_CARD, Generic, load_weights, own
 from .adapters import load_model
-from .i18n import num, tr
+from .i18n import tr
 from .problem import Problem
 
 KEPT = 86400  # Seconds that an import that was left behind stays.
@@ -42,9 +42,9 @@ def _full() -> Problem:
 
 
 def _not_yet(name: str) -> Problem:
-    return Problem(f"“{name[:80]}” cannot be imported: code and evaluations will come in the next version. A model is a file of "
+    return Problem(f"“{name[:80]}” cannot be imported: code and evaluations are not supported yet. A model is a file of "
                    f"weights and, if you like, its card, {cards.FILE}.",
-                   f"«{name[:80]}» no es pot importar: el codi i les avaluacions arribaran a la pròxima versió. Un model és un fitxer "
+                   f"«{name[:80]}» no es pot importar: el codi i les avaluacions encara no s'admeten. Un model és un fitxer "
                    f"de pesos i, si vols, la seva fitxa, {cards.FILE}.", 422)
 
 
