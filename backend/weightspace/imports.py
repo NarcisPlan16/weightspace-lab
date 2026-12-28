@@ -235,7 +235,7 @@ class Imports:
             a = load_model(path)
             described, notes, structure = None, [], a.structure()
         files = self.files(iid)
-        return {"name": name, "exists": free != name, "free_name": free, "files": files, "bytes": sum(x["bytes"] for x in files),
+        return {"name": name, "exists": free != name, "free_name": free, "files": [x["name"] for x in files], "bytes": sum(x["bytes"] for x in files),
                 "card": described, "structure": structure,
                 "notes": [{"level": n["level"], "text": tr(n["en"], n["ca"])} for n in notes]}
 

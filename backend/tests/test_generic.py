@@ -216,7 +216,7 @@ def test_the_card(api, make, tmp_path):
     sha = api.get("/api/models/cnn").json()["sha256"]
     card.update(name="Digits", description="Small digits.")
     r = api.put("/api/models/cnn/card", json={"card": card})
-    assert r.status_code == 200 and r.json()["card"]["name"] == "Digits" and r.json()["structure"]["note"] == "Small digits."
+    assert r.status_code == 200 and r.json()["card"]["name"] == "Digits" and r.json()["card"]["description"] == "Small digits."
     assert [x["id"] for x in r.json()["versions"]] == ["original", v["id"]] and r.json()["sha256"] == sha
     assert cards.read((tmp_path / "models/cnn.toml").read_text()).name == "Digits"
     assert make().get("/api/models/cnn").json()["card"]["description"] == "Small digits."

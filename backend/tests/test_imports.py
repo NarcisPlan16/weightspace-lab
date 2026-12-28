@@ -118,7 +118,7 @@ def test_a_package(api, tmp_path, folder):
     iid = start(api, digits__zip=zipped({f"{folder}model.toml": CARD, f"{folder}weights.pt": pt(), "__MACOSX/x": "x",
                                          f"{folder}.DS_Store": "x"}))
     seen = inspect(api, iid)
-    assert seen.status_code == 200 and seen.json()["name"] == "digits" and seen.json()["files"][0]["name"] == "digits.zip"
+    assert seen.status_code == 200 and seen.json()["name"] == "digits" and seen.json()["files"] == ["digits.zip"]
     assert save(api, iid, "digits").status_code == 200
     assert sorted(p.name for p in (tmp_path / "models/digits").iterdir()) == ["model.toml", "weights.pt"]
 

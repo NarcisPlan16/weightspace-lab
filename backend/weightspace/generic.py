@@ -131,7 +131,7 @@ class Generic:
         tree = outline(layers, flow)
         _unique(tree, {x["id"] for x in layers})
         return {"family": self.family, "inputs": self.card.inputs, "layers": layers, "tree": tree, "flow": flow,
-                "params": sum(x["size"] for x in layers), "note": self.card.description}
+                "params": sum(x["size"] for x in layers), "note": ""}
 
     def view(self) -> dict[str, Any]:
         return {}
