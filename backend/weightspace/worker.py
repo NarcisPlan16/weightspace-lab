@@ -4,21 +4,17 @@ from __future__ import annotations
 
 import ast
 import json
-import os
 import queue
-import re
-import signal
 import subprocess
 import sys
 import tempfile
-import threading
 import time
-from collections import deque
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
+from . import processes
 from .context import Context
 from .problem import Problem
 from .protocol import Answer, Ask, Proposal, Request
@@ -55,37 +51,12 @@ def run(code: str, hook: str, ctx: Context, answer: str = "") -> tuple[str, dict
         np.savez(given, **{f"a{i}": (t.float() if t.is_floating_point() and t.element_size() < 4 else t).numpy() for i, t in enumerate(plain)})
         job = {"code": code, "hook": hook, "context": ctx.data(), "answer": answer, "weights": str(given),
                "names": list(ctx.weights), "results": str(results)}
-        # The provider's keys are not for the protocol.
-        env = {k: v for k, v in os.environ.items() if not re.search(r"KEY|TOKEN|SECRET|PASSWORD", k, re.I)}
-        p = subprocess.Popen([sys.executable, "-P", str(CHILD)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                             cwd=folder, env={**env, "PYTHONUTF8": "1"}, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), start_new_session=os.name == "posix")
-        lines: queue.Queue[bytes | None] = queue.Queue()
-        printed: deque[bytes] = deque(maxlen=20)
-
-        def listen() -> None:
-            for line in p.stdout:
-                lines.put(line)
-            lines.put(None)
-
-        def drain() -> None:
-            while piece := p.stderr.read1(4096):
-                printed.append(piece)
-
-        readers = [threading.Thread(target=f, daemon=True) for f in (listen, drain)]
-        for t in readers:
-            t.start()
+        p = processes.start([sys.executable, "-P", str(CHILD)], folder)
+        lines, printed, readers = processes.listen(p)
         try:
             done = _talk(p, lines, job, ctx)
         finally:
-            _kill(p)
-            for t in readers:
-                t.join(1)
-            # A program left running by the protocol may still hold a pipe, and closing it here would wait for that program.
-            for f in (p.stdin, *(f for t, f in zip(readers, (p.stdout, p.stderr)) if not t.is_alive())):
-                try:
-                    f.close()
-                except OSError:
-                    pass
+            processes.stop(p, readers)
         if "failed" in done:
             line, text = done["failed"]["line"], done["failed"]["text"]
             said = b"".join(printed).decode("utf-8", "replace").strip()[-1000:]
@@ -102,23 +73,6 @@ def run(code: str, hook: str, ctx: Context, answer: str = "") -> tuple[str, dict
             with np.load(results, allow_pickle=False) as f:
                 data["weights"] = {name: f[f"a{i}"] for i, name in enumerate(data["weights"])}
         return out["kind"], data
-
-
-def _kill(p: subprocess.Popen) -> None:
-    """The process and those it started, as far as the system can tell."""
-    if os.name == "posix":
-        try:
-            os.killpg(p.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
-    elif p.poll() is None:
-        try:
-            subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True, timeout=10,
-                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        except (OSError, subprocess.TimeoutExpired):
-            pass
-    p.kill()
-    p.wait()
 
 
 def _talk(p: subprocess.Popen, lines: queue.Queue, job: dict[str, Any], ctx: Context) -> dict[str, Any]:
