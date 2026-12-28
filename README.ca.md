@@ -85,7 +85,7 @@ La iteració viu a la memòria del backend: continua si tanques la pàgina, per�
 
 «Exporta» baixa la versió triada com un model complet (format `weightspace-mlp-2d-2`): mides, activacions, pesos i dades. Per tornar-lo a obrir, copia el fitxer a `data/models` i recarrega la pàgina. La versió exportada n'és l'«Original».
 
-Els models creats a partir d'una proposta d'arquitectura amb la versió 0.3.0 o anterior s'obren igualment i l'historial en mostra l'origen (una exportació només el conserva si és de l'original), i les propostes d'arquitectura antigues continuen al registre; per demanar arquitectures, fes servir la versió 0.3.0.
+Els models creats a partir d'una proposta d'arquitectura amb la versió 0.3.0 o anterior s'obren igual, i la pestanya «Proposta» en mostra l'origen (una exportació només el conserva si és de l'original). Les propostes d'arquitectura antigues continuen al registre; per demanar arquitectures, fes servir la versió 0.3.0.
 
 **El fitxer porta les dades**, també els punts de prova, perquè sense elles no es pot avaluar. Tingues-ho present abans de compartir-lo.
 

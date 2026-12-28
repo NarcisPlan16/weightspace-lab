@@ -85,7 +85,7 @@ The iteration lives in the backend's memory: it goes on if you close the page, b
 
 "Export" downloads the chosen version as a complete model (format `weightspace-mlp-2d-2`): sizes, activations, weights and data. To open it again, copy the file to `data/models` and reload the page. The exported version is its "Original".
 
-Models created from an architecture proposal with version 0.3.0 or earlier still open and their history shows where they come from (an export keeps it only for the original), and old architecture proposals stay in the log; to ask for architectures, use version 0.3.0.
+Models created from an architecture proposal with version 0.3.0 or earlier still open, and the "Proposal" tab shows where they come from (an export keeps it only for the original). Old architecture proposals stay in the log; to ask for architectures, use version 0.3.0.
 
 **The file carries the data**, including the test points, because without them it cannot be evaluated. Keep that in mind before sharing it.
 
