@@ -4,6 +4,7 @@
     python check_ui.py BASE_URL       runs the checks; screenshots go to shots/ next to this file
 """
 import copy
+import hashlib
 import io
 import json
 import os
@@ -111,6 +112,29 @@ def transformer():
     return layers, tree
 
 
+def generic(i, kind, a, b, shapes, act="", **extra):
+    """A layer of a served sample of any kind: `shapes` are its tensors, by role. A shape ending in "!" is an internal memory."""
+    params = [{"name": f"{i}.{r}", "role": r, "shape": [n for n in shape if n != "!"], **({"buffer": True} if "!" in shape else {})} for r, shape in shapes.items()]
+    return {"id": i, "name": i, "type": kind, "inputs": a, "outputs": b, "activation": act, "source": "recognised",
+            "size": sum(torch.Size(p["shape"]).numel() for p in params), "params": params, **extra}
+
+
+def generics():
+    """A small CNN, a model with an LSTM, an embedding that shares its tensor with the head, and a model without layers."""
+    cnn = [generic("conv1", "Conv2d", 3, 8, {"weight": [8, 3, 3, 3], "bias": [8]}, "relu"),
+           generic("bn1", "BatchNorm", 8, 8, {"weight": [8], "bias": [8], "running_mean": [8, "!"], "running_var": [8, "!"], "num_batches_tracked": ["!"]}),
+           generic("conv2", "Conv2d", 40, 64, {"weight": [64, 40, 3, 3], "bias": [64]}),
+           generic("head", "Linear", 64, 10, {"weight": [10, 64], "bias": [10]})]
+    lstm = [generic("conv", "Conv1d", 4, 16, {"weight": [16, 4, 5]}),
+            generic("lstm", "Other", None, None, {"weight_ih_l0": [64, 16], "weight_hh_l0": [64, 16], "bias_ih_l0": [64]}),
+            generic("out", "Linear", 16, 2, {"weight": [2, 16]})]
+    tied = [generic("embed", "Embedding", 100, 16, {"weight": [100, 16]}),
+            generic("fc", "Linear", 16, 16, {"weight": [16, 16]}, "gelu", source="assumed"),
+            generic("head", "Linear", 16, 100, {})]
+    tied[0]["params"][0]["shared"] = ["head.weight"]
+    return {name: ([], layers, outline(layers), "unknown") for name, layers in (("cnn", cnn), ("lstm", lstm), ("tied", tied), ("empty", []))}
+
+
 def samples():
     """The models only served to the browser: the names of their inputs, their layers, their tree and how these connect."""
     dense = sample_layer("dense", "Linear", 4, 3, "relu", roles=("weight",))  # Without bias.
@@ -118,11 +142,16 @@ def samples():
     bare, normalised = [dense, head], [dense, sample_layer("norm", "LayerNorm", 3, 3), head]
     return {"transformer": ([f"t{i}" for i in range(512)], *transformer(), "unknown"),
             "unbiased": (list("abcd"), bare, outline(bare, "series"), "series"),
-            "normalised": (list("abcd"), normalised, outline(normalised, "series"), "series")}
+            "normalised": (list("abcd"), normalised, outline(normalised, "series"), "series"), **generics()}
 
 
-def mock(page, base):
-    """Serves the samples as more models, from the answers of the example one."""
+def spans(op):
+    return tuple(slice(*r) for r in (op["rows"], op["cols"], *op.get("rest", [])) if r is not None)
+
+
+def mock(page, base, asked=None):
+    """Serves the samples as more models, from the answers of the example one. It also does what the samples need of a backend
+    for tensors of more than two dimensions: `at`, `rest` and stored matrices. `asked` collects the bodies of `/diff`."""
     real = json.load(urlopen(base + "/api/models/mlp-2d"))
     original = real["versions"][0]
     changed = {"id": "v1", "name": "Version 1", "parent": "original", "created": None, "evaluation": original["evaluation"],
@@ -130,7 +159,7 @@ def mock(page, base):
                             "author": "manual", "proposed": None, "reason": ""}]}
     served, shapes = {}, {}
     for name, (inputs, layers, tree, flow) in samples().items():
-        served[name] = {**copy.deepcopy(real), "name": name, "sha256": name[0] * 64, "origin": None,
+        served[name] = {**copy.deepcopy(real), "name": name, "sha256": hashlib.sha256(name.encode()).hexdigest(), "origin": None,
                         "versions": [original, changed] if name == "transformer" else [original],
                         "structure": {"inputs": inputs, "layers": layers, "tree": tree, "flow": flow,
                                       "params": sum(x["size"] for x in layers), "note": "Sample with random weights."}}
@@ -146,6 +175,27 @@ def mock(page, base):
             cache[model, vid, name] = t
         return cache[model, vid, name]
 
+    def stored(model, vid, name):
+        """The matrix that takes the place of a parameter: all of it doubled."""
+        return tensor(model, vid, name) * 2
+
+    def sliced(t, at):
+        return t[(slice(None), slice(None), *at)] if t.dim() > 2 else t.reshape(1) if not t.dim() else t
+
+    def patched(model, body):
+        state = {k: tensor(model, body["base"], k).clone() for k in shapes[model]}
+        for op in body.get("ops", []):
+            if op["op"] == "matrix":
+                state[op["param"]] = stored(model, body["base"], op["param"])
+            elif "rest" in op:
+                part = state[op["param"]][spans(op)]
+                part.copy_(torch.full_like(part, op["value"]) if op["op"] == "set" else part * op["value"] if op["op"] == "mul" else part + op["value"])
+            else:
+                state = apply_ops(state, [op])
+        for c in body.get("changes", []):
+            state[c["param"]][tuple(c["index"])] = c["after"]
+        return state
+
     def handle(route):
         url = urlparse(route.request.url)
         parts = url.path.split("/")[2:]
@@ -156,20 +206,29 @@ def mock(page, base):
             return route.fulfill(json=served[model])
         if parts[-1] == "run":
             return route.fulfill(json=None)
-        if parts[-1] == "diff":  # A patch with operations: the backend counts what it changes.
+        q = parse_qs(url.query)
+        if parts[-1] == "diff":  # A patch with operations: the backend counts what it changes, and zones the slice asked for.
             body = route.request.post_data_json
-            against = {k: tensor(model, body["against"], k) for k in shapes[model]}
-            state = apply_ops({k: tensor(model, body["base"], k) for k in shapes[model]}, body.get("ops", []))
-            for c in body.get("changes", []):
-                state[c["param"]][tuple(c["index"])] = c["after"]
-            found = {k: differences(against[k], v) for k, v in state.items()}
-            return route.fulfill(json={"params": {k: v for k, v in found.items() if v["count"]}})
+            if asked is not None:
+                asked.append(body)
+            found = {}
+            for k, v in patched(model, body).items():
+                old = tensor(model, body["against"], k)
+                if int((old != v).sum()):
+                    at = body.get("at", {}).get(k, [0] * max(v.dim() - 2, 0))
+                    found[k] = {"count": int((old != v).sum()), "zones": differences(sliced(old, at), sliced(v, at))["zones"]}
+            return route.fulfill(json={"params": found})
         is_map = parts[-1] == "map"
-        t = tensor(model, parts[3], parts[5])
+        if parts[2] == "matrices":  # The only stored matrices are those of `conv1.weight`.
+            t = stored(model, "original", "conv1.weight")
+        elif parts[2] == "versions":
+            t = tensor(model, parts[3], parts[5])
+        else:
+            return route.continue_()
+        t = sliced(t, [int(x) for x in q["at"][0].split(",")] if "at" in q else [0] * max(t.dim() - 2, 0))
         if is_map:
             return route.fulfill(json=summarise(t, 32, 32))
         t = t.reshape(t.shape[0], -1)
-        q = parse_qs(url.query)
         row, col = int(q.get("row", [0])[0]), int(q.get("col", [0])[0])
         route.fulfill(json={"shape": list(t.shape), "row": row, "col": col, "window": 32, "max": float(t.abs().max()),
                             "values": t[row:row + 32, col:col + 32].tolist()})
@@ -191,7 +250,7 @@ def checks(base):
             flow(page, expect, width)
             assert not errors, errors
             page.close()
-            for review in (bare_layers, welcome, without_examples, old_drafts, origin, focus_while_loading, ranges, contrast, unknown_flow, sidebar_reveals, edit_evaluate_save, blocks_by_hand, query_and_try, protocols, whole_matrices, settings, manage, importing, unmeasured):
+            for review in (convolutions, other_kinds, bare_layers, welcome, without_examples, old_drafts, origin, focus_while_loading, ranges, contrast, unknown_flow, sidebar_reveals, edit_evaluate_save, blocks_by_hand, query_and_try, protocols, whole_matrices, settings, manage, importing, unmeasured):
                 page = browser.new_page(viewport={"width": width, "height": height}, locale="en-US")
                 errors = []
                 page.on("pageerror", lambda e: errors.append(str(e)))
@@ -518,6 +577,284 @@ def bare_layers(page, expect):
     expect(page.locator(".heat h3")).to_have_text(["Pesos 3", "Biaixos 3"])
     expect(page.locator("[data-cell='norm.weight:0,0']")).to_have_attribute("aria-label", re.compile(r"^Fila 1, pes: mitjana "))
     page.locator(".top .language").select_option("en")
+
+
+def convolutions(page, expect):
+    """Tensors of more than two dimensions: one slice at a time, shared by the map, the zone and the matrix, and internal memories."""
+    width = page.viewport_size["width"]
+    asked = []
+    mock(page, BASE, asked)
+
+    def shot(name):
+        page.wait_for_timeout(350)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), f"{name}: the page scrolls sideways"
+        page.screenshot(path=str(SHOTS / f"{name}-{width}.png"), full_page=True)
+
+    def form(where):
+        box = page.locator(f"{where} details.by-hand")
+        if box.get_attribute("open") is None:
+            box.locator("summary").click()
+        return box
+
+    def matrix_of(layer):
+        page.locator(".side button.dims").nth(layer).evaluate("e => e.click()")  # The sidebar may be folded.
+
+    spin = lambda where, name: page.locator(where).first.get_by_role("spinbutton", name=name)
+    cell = lambda: page.locator(".matrix table").first.locator("tbody tr").nth(1).locator("td").nth(2)
+
+    start(page, expect, "cnn")
+    expect(page.locator(".block-main[data-id=conv1]")).to_contain_text("Conv2d, 3 → 8")
+    expect(page.locator("svg.net")).to_have_count(0)
+    open_block(page, "conv1")
+    weights_ = page.locator(".heat").first
+    expect(weights_.locator("h3")).to_have_text("Weights 8 × 3 × 3 × 3")
+    expect(weights_.locator("[role=gridcell]")).to_have_count(8 * 3)
+    expect(weights_.get_by_role("spinbutton")).to_have_count(2)
+    expect(page.locator(".heat[data-vector=true]").get_by_role("spinbutton")).to_have_count(0)
+    first = page.locator("[data-cell='conv1.weight:0,0']")
+    expect(first).to_be_focused()
+
+    # A selector with the keyboard: arrows, a typed number, the ends and the buttons. Out of range stays inside.
+    before = first.get_attribute("aria-label")
+    row = spin(".heat", "Kernel row")
+    expect(row).to_have_attribute("aria-valuemax", "3")
+    row.focus()
+    page.keyboard.press("ArrowUp")
+    expect(row).to_have_value("2")
+    expect(first).not_to_have_attribute("aria-label", before)
+    expect(row).to_be_focused()
+    page.keyboard.press("End")
+    expect(row).to_have_value("3")
+    row.fill("9")
+    row.press("Enter")
+    expect(row).to_have_value("3")
+    row.fill("x")
+    row.press("Enter")
+    expect(row).to_have_value("3")
+    previous = weights_.get_by_role("button", name="Previous: kernel row")
+    previous.focus()
+    page.keyboard.press("Enter")
+    expect(row).to_have_value("2")
+    expect(previous).to_be_focused()
+    spin(".heat", "Kernel column").fill("2")
+    spin(".heat", "Kernel column").press("Enter")
+    shot("cnn-map")
+
+    # The matrix of the same parameter shows the same slice. A change in it is of that slice only.
+    matrix_of(0)
+    expect(spin(".matrix", "Kernel row")).to_have_value("2")
+    expect(spin(".matrix", "Kernel column")).to_have_value("2")
+    expect(page.locator(".matrix table").first.locator("thead th")).to_have_text(["Output channel", "input channel 1", "input channel 2", "input channel 3"])
+    old = cell().inner_text()
+    cell().dblclick()
+    expect(cell().locator("input")).to_have_attribute("aria-label", "New value, output channel 2, input channel 3")
+    cell().locator("input").fill("5")
+    cell().locator("input").press("Enter")
+    expect(cell()).to_have_attribute("data-state", "on")
+    expect(cell()).to_contain_text(old)
+    expect(page.locator(".matrix .elsewhere")).to_have_count(1)
+    expect(page.locator(".matrix .elsewhere")).to_have_text("")
+    spin(".matrix", "Kernel column").press("ArrowUp")
+    expect(page.locator(".matrix .elsewhere")).to_have_text("1 change in other slices")
+    expect(cell()).not_to_have_attribute("data-state", "on")
+    expect(cell()).not_to_contain_text("5.000")
+    shot("cnn-matrix")
+    page.get_by_role("tab", name="Proposal").click()
+    expect(page.locator(".changes tbody tr")).to_contain_text("conv1, output channel 2")
+    expect(page.locator(".changes tbody tr")).to_contain_text("weight, input channel 3, kernel row 2, kernel column 2")
+    expect(page.locator(".changes code")).to_have_text("conv1.weight[1,2,1,1]")
+
+    # The map marks the change only in its slice.
+    page.get_by_role("tab", name="Structure").click()
+    expect(spin(".heat", "Kernel column")).to_have_value("3")
+    expect(page.locator(".cells [data-mod=true]")).to_have_count(0)
+    expect(weights_.locator(".elsewhere")).to_have_text("1 change in other slices")
+    spin(".heat", "Kernel column").press("ArrowDown")
+    expect(page.locator(".cells [data-mod=true]")).to_have_count(1)
+    expect(page.locator("[data-cell='conv1.weight:1,2']")).to_have_attribute("data-mod", "true")
+    expect(weights_.locator(".elsewhere")).to_have_text("")
+
+    # By hand on a zone: its ranges and only the slice shown, said in words.
+    page.locator(".crumbs").get_by_role("button", name="Model").click()
+    open_block(page, "conv2")
+    spin(".heat", "Kernel row").press("ArrowUp")
+    spin(".heat", "Kernel column").press("ArrowUp")
+    zone = page.locator("[data-cell='conv2.weight:0,0']")
+    expect(zone).to_have_attribute("aria-label", re.compile(r"^Output channels 1–2, input channel 1: "))
+    zone.focus()
+    page.keyboard.press("Enter")
+    expect(page.locator(".crumbs [aria-current]")).to_have_text("Output channels 1–2, input channel 1")
+    expect(page.locator(".blocks").get_by_role("spinbutton", name="Kernel row")).to_have_value("2")
+    box = form(".blocks")
+    expect(box.locator("summary")).to_contain_text("Weights, output channels 1–2, input channel 1, kernel row 2, kernel column 2")
+    box.get_by_label("Value").fill("2")
+    expect(box).to_contain_text("Touches 2 weights.")
+    box.get_by_role("button", name="Add to the patch").click()
+    expect(page.locator("footer.bar")).to_contain_text("Added to the patch.")
+    shot("cnn-zone")
+    page.locator(".blocks").get_by_role("spinbutton", name="Kernel row").press("ArrowDown")
+    expect(page.locator(".blocks .elsewhere")).to_have_text("2 changes in other slices")
+    page.locator(".blocks").get_by_role("spinbutton", name="Kernel row").press("ArrowUp")
+    expect(page.locator(".blocks .elsewhere")).to_have_text("")
+    assert asked[-1]["at"]["conv2.weight"] == [1, 1], asked[-1].get("at")
+    assert asked[-1]["ops"] == [{"param": "conv2.weight", "rows": [0, 2], "cols": [0, 1], "rest": [[1, 2], [1, 2]], "op": "mul", "value": 2, "author": "manual", "reason": ""}], asked[-1]["ops"]
+    page.locator(".crumbs").get_by_role("button", name="conv2").click()
+    expect(zone).to_have_attribute("data-mod", "true")
+    expect(zone).to_have_text("2")
+
+    # On the whole layer, all its slices; on one output channel, the whole first index.
+    page.locator(".crumbs").get_by_role("button", name="Model").click()
+    expect(page.locator(".block .badge")).to_have_text(["1 weight changed", "2 weights changed"])
+    page.locator(".block-main[data-id=conv2]").click()
+    box = form(".facts")
+    box.get_by_label("Value").fill("2")
+    expect(box).to_contain_text("Touches 23,104 weights.")
+    box.get_by_label("Applies to").select_option(label="One output channel")
+    box.get_by_label("Output channel", exact=True).fill("65")
+    box.get_by_role("button", name="Add to the patch").click()
+    expect(box.get_by_role("alert")).to_have_text("Enter an output channel between 1 and 64.")
+    box.get_by_label("Output channel", exact=True).fill("3")
+    expect(box).to_contain_text("Touches 361 weights.")
+    box.get_by_role("button", name="Add to the patch").click()
+    page.get_by_role("tab", name="Proposal").click()
+    ops = page.locator(".changes tr[data-op]")
+    expect(ops).to_have_count(3)
+    expect(ops.nth(0)).to_contain_text("conv2, output channels 1–2, input channel 1, kernel row 2, kernel column 2: × 2")
+    expect(ops.nth(0)).to_contain_text("conv2.weight[0:2, 0, 1, 1] *= 2")
+    expect(ops.nth(1)).to_contain_text("conv2, output channel 3: × 2")
+    expect(ops.nth(1)).to_contain_text("conv2.weight[2, :, :, :] *= 2")
+    expect(ops.nth(1)).to_contain_text("360 weights")
+
+    # Internal memories: seen, not edited, and left out of the changes by hand.
+    page.get_by_role("tab", name="Structure").click()
+    open_block(page, "bn1")
+    expect(page.locator(".heat h3")).to_have_text(["Weights 8", "Biases 8", "running_mean 8", "running_var 8", "num_batches_tracked 1"])
+    expect(page.get_by_text("Internal memory: it can be seen but not edited.")).to_have_count(3)
+    box = form(".facts")
+    expect(box).to_contain_text("Touches 16 weights.")
+    page.locator("[data-cell='bn1.running_mean:0,0']").focus()
+    page.keyboard.press("Enter")
+    expect(page.locator(".crumbs [aria-current]")).to_have_text("Row 1")
+    expect(page.locator(".blocks details.by-hand")).to_have_count(0)
+    matrix_of(1)
+    memory = page.locator(".matrix table").nth(2)
+    expect(memory).to_have_attribute("aria-readonly", "true")
+    expect(memory.locator("td[aria-readonly=true]")).to_have_count(8)
+    memory.locator("td").first.focus()
+    page.keyboard.press("Enter")
+    page.keyboard.press("5")
+    memory.locator("td").first.dblclick()
+    expect(memory.locator("input")).to_have_count(0)
+    expect(page.locator(".matrix table").first.locator("[aria-readonly]")).to_have_count(0)
+    shot("cnn-memories")
+
+    # The draft survives a reload, with its slices counted from the first one.
+    start(page, expect, "cnn")
+    expect(page.locator(".block .badge")).to_have_count(2)
+    page.get_by_role("tab", name="Proposal").click()
+    expect(ops).to_have_count(3)
+    expect(page.locator(".changes code").last).to_have_text("conv1.weight[1,2,1,1]")
+    page.locator(".top .language").select_option("ca")
+    expect(ops.nth(0)).to_contain_text("conv2, canals de sortida 1–2, canal d'entrada 1, fila 2 del nucli, columna 2 del nucli: × 2")
+    expect(page.locator(".changes tbody tr").last).to_contain_text("conv1, canal de sortida 2")
+    matrix_of(0)
+    expect(spin(".matrix", "Fila del nucli")).to_have_value("1")
+    expect(page.locator(".matrix .elsewhere")).to_have_text("1 canvi en altres talls")
+    shot("cnn-catalan")
+    page.locator(".top .language").select_option("en")
+
+    # A stored matrix for a tensor of four dimensions: before and after, slice by slice.
+    page.evaluate("""sha => localStorage.setItem(`weightspace-drafts-${sha}`, JSON.stringify({ original: { changes: [], chain: [], library: {}, rounds: [],
+        ops: [{ param: 'conv1.weight', rows: [0, 8], cols: [0, 3], rest: [[0, 3], [0, 3]], op: 'matrix', value: null, ref: 'sample', author: 'llm', reason: '', on: true }] } }))""",
+                  hashlib.sha256(b"cnn").hexdigest())
+    start(page, expect, "cnn")
+    page.get_by_role("tab", name="Proposal").click()
+    expect(ops).to_contain_text("conv1.weight (8 × 3 × 3 × 3)")
+    page.get_by_role("button", name=re.compile("^See before and after")).click()
+    twin = page.locator(".twin")
+    expect(twin.locator(".cells")).to_have_count(2)
+    expect(twin).to_contain_text("Rows: output channels. Columns: input channels.")
+    paint = lambda: twin.locator(".cells").first.inner_html()
+    old = paint()
+    twin.get_by_role("spinbutton", name="Kernel column").press("ArrowUp")
+    expect(twin.get_by_role("spinbutton", name="Kernel column")).to_have_value("2")
+    page.wait_for_function("old => document.querySelector('.twin .cells').innerHTML !== old", arg=old)
+    shot("cnn-before-after")
+    matrix_of(0)
+    expect(spin(".matrix", "Kernel column")).to_have_value("2")
+    expect(cell()).to_have_attribute("data-state", "on")
+    now, was = page.evaluate("""() => { const td = document.querySelector('.matrix td'), n = x => Number(x.replace('−', '-'))
+        return [n(td.firstChild.textContent), n(td.querySelector('s').textContent)] }""")
+    assert abs(now - 2 * was) < 0.002, (now, was)
+
+
+def other_kinds(page, expect):
+    """Layers that are not a chain of Linear ones: any size, shared tensors, a guessed activation and models with no layers."""
+    width = page.viewport_size["width"]
+
+    def shot(name):
+        page.wait_for_timeout(350)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), f"{name}: the page scrolls sideways"
+        page.screenshot(path=str(SHOTS / f"{name}-{width}.png"), full_page=True)
+
+    def matrix_of(layer):
+        page.locator(".side button.dims").nth(layer).evaluate("e => e.click()")
+
+    start(page, expect, "lstm")
+    card = page.locator(".block-main[data-id=lstm]")
+    expect(card).to_contain_text("Other, 64 × 16, 64 × 16, 64")
+    expect(card).not_to_contain_text("→")
+    card.click()
+    expect(page.locator(".facts dt")).to_have_text(["Identifier", "Type", "Size", "Parameters"])
+    shot("lstm-blocks")
+    matrix_of(1)
+    expect(page.locator(".pane-head p").first).to_have_text("Other, 64 × 16, 64 × 16, 64. Double-click or press Enter to edit a weight.")
+    expect(page.locator(".matrix table").first.locator("thead th").first).to_have_text("Row")
+    box = page.locator("#panel details.by-hand")
+    box.locator("summary").click()
+    box.get_by_label("Applies to").select_option(label="One row")
+    expect(box).to_contain_text("Touches 33 weights.")
+    box.get_by_label("Value").fill("2")
+    box.get_by_role("button", name="Add to the patch").click()
+    page.get_by_role("tab", name="Proposal").click()
+    expect(page.locator(".changes tr[data-op]").first).to_contain_text("lstm, row 1, weight_ih_l0: × 2")
+    matrix_of(0)
+    selector = page.locator(".matrix .slices").get_by_role("spinbutton")
+    expect(selector).to_have_attribute("aria-label", "Dimension 3")
+    expect(selector).to_have_attribute("aria-valuemax", "5")
+    shot("lstm-conv1d")
+
+    start(page, expect, "tied")
+    expect(page.locator(".block-main[data-id=fc]")).to_contain_text("Linear, 16 → 16")
+    page.locator(".block-main[data-id=fc]").click()
+    expect(page.locator(".facts")).to_contain_text("gelu (assumed)")
+    expect(page.locator(".facts")).to_contain_text("the file of weights does not say which activation follows")
+    shot("tied-blocks")
+    open_block(page, "embed")
+    expect(page.get_by_text("Shared with head.weight: a change applies to both.")).to_be_visible()
+    expect(page.locator("svg.net")).to_have_count(0)
+    matrix_of(0)
+    expect(page.get_by_text("Shared with head.weight: a change applies to both.")).to_be_visible()
+    expect(page.locator(".matrix table thead th").first).to_have_text("Entry")
+    expect(page.locator(".matrix table thead th").nth(1)).to_have_text("column 1")
+    expect(page.locator(".window span").first).to_have_text("Entries 1–32 of 100, columns 1–16 of 16")
+    expect(page.locator("#panel details.by-hand option").nth(1)).to_have_text("One entry")
+    shot("tied-matrix")
+    expect(page.locator(".side button.dims")).to_have_count(2)  # The head has no tensor of its own.
+    toggle = page.locator(".side-toggle")
+    if toggle.is_visible():
+        toggle.click()
+    page.locator(".side nav").first.get_by_role("button", name="head", exact=True).click()
+    if toggle.is_visible():
+        toggle.click()
+    page.get_by_role("tab", name="Matrix").click()
+    expect(page.locator(".pane-head p").first).to_have_text("Linear, 16 → 100. This layer has no parameters of its own.")
+    expect(page.locator("#panel details.by-hand")).to_have_count(0)
+
+    page.locator(".model select").select_option("empty")
+    expect(page.get_by_text("This model has no layers to show.")).to_be_visible()
+    page.get_by_role("tab", name="Matrix").click()
+    expect(page.locator("#panel table")).to_have_count(0)
 
 
 def welcome(page, expect):

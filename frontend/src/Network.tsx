@@ -1,11 +1,11 @@
 import { useEffect, useState, type FocusEvent } from 'react'
 import { call, matrixSlice, type Layer, type Model, type Slice } from './api'
 import { grouped, t } from './i18n'
-import { fmt, inputName, key, matrixOf, matrixWeight, paramIn, valueAt, type Changed, type Draft } from './model'
+import { capital, fmt, inputName, key, matrixOf, matrixWeight, paramIn, valueAt, words, type Changed, type Draft } from './model'
 
 /** A layer, or the piece of it between `rows` (its neurons) and `cols` (its inputs). */
 export interface Part { l: Layer; rows: [number, number]; cols: [number, number] }
-export const whole = (l: Layer): Part => ({ l, rows: [0, l.outputs], cols: [0, l.inputs] })
+export const whole = (l: Layer): Part => ({ l, rows: [0, l.outputs!], cols: [0, l.inputs!] })
 
 /** A rectangle of a matrix, asked for in the windows the backend serves. */
 async function piece(get: (row: number, col: number) => Promise<Slice>, [r0, r1]: [number, number], [c0, c1]: [number, number]) {
@@ -25,10 +25,11 @@ async function piece(get: (row: number, col: number) => Promise<Slice>, [r0, r1]
   return { values, max }
 }
 
-/** Rows or columns `from` + 1 to `to`, in words. */
-export function range(side: 'row' | 'col', from: number, to: number) {
-  const one = to - from === 1
-  const word = side === 'row' ? one ? t('Row', 'Fila') : t('Rows', 'Files') : one ? t('Column', 'Columna') : t('Columns', 'Columnes')
+/** Rows or columns `from` + 1 to `to`, in words. A convolution and an embedding call theirs by what they hold. */
+export function range(side: 'row' | 'col', from: number, to: number, l?: Layer) {
+  const one = to - from === 1, w = l && /^(Conv|Embedding)/.test(l.type) ? words(l) : null
+  const word = w ? capital(side === 'row' ? one ? w.row : w.rows : one ? w.col : w.cols)
+    : side === 'row' ? one ? t('Row', 'Fila') : t('Rows', 'Files') : one ? t('Column', 'Columna') : t('Columns', 'Columnes')
   return `${word} ${grouped(from + 1)}${one ? '' : `–${grouped(to)}`}`
 }
 

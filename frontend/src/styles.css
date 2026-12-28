@@ -293,3 +293,16 @@ input[type=radio] { width: 16px; height: 16px; min-height: 0; margin: 0; padding
   .card-layers th, .card-layers td { display: block; padding: 0; border: 0; } .card-layers td:nth-child(n) { width: auto; } .card-layers tbody th { grid-column: 1 / -1; }
   .card-layers td::before { content: attr(data-label); display: block; font-size: 12px; color: var(--ink-2); }
 }
+
+/* Slices of tensors of more than two dimensions, and what there is to know about a tensor. */
+.slices { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; }
+.stepper { display: flex; align-items: center; gap: 4px; font-size: 13px; font-weight: 550; } .stepper > span:first-child { margin-right: 4px; }
+.stepper > span:first-child { min-width: 8.5em; }
+.stepper input { width: 6ch; padding: 4px 6px; text-align: center; font-variant-numeric: tabular-nums; font-weight: 400; } .stepper .of { font-weight: 400; color: var(--ink-2); white-space: nowrap; }
+.elsewhere { font-size: 13px; font-weight: 600; color: var(--accent); } .elsewhere:empty { display: none; }
+.param-note { max-width: 60ch; font-size: 13px; color: var(--ink-2); overflow-wrap: anywhere; }
+.matrix td[aria-readonly=true] { cursor: default; } .matrix td[aria-readonly=true]:hover { box-shadow: none; }
+.matrix > .slices, .matrix > .param-note, .heat > .slices, .heat > .param-note { width: 0; min-width: 100%; }
+.twin > .slices { flex-basis: 100%; } .twin .slices span { display: inline; height: auto; box-shadow: none; font-size: inherit; font-weight: inherit; line-height: inherit; }
+.block-main span, .layer-main span { overflow-wrap: anywhere; }
+@media (max-width: 640px) { .stepper .icon { width: 44px; height: 44px; } .stepper input { min-height: 44px; } .stepper { flex-wrap: wrap; } }
