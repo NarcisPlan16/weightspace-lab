@@ -139,3 +139,16 @@ def test_a_run_does_not_compare_figures_of_two_evaluations(make, tmp_path, train
     run = c.post(f"/api/previews/{pre.json()['id']}/start").json()
     run = settle(c, "run", run["id"])
     assert run["reason"] == "error" and not any(x["val"] for x in run["rounds"]), run
+
+
+def test_a_full_disk_while_measuring_is_explained(tmp_path, trained, monkeypatch):
+    build(tmp_path, trained, code=True)
+    w = opened(tmp_path)
+
+    def full(*args, **kwargs):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(torch, "save", full)
+    with pytest.raises(Problem) as failed:
+        list(w.adapter.evaluate(w.state("original"), "val"))
+    assert failed.value.status == 507
