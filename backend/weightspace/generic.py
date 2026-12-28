@@ -477,9 +477,8 @@ class Generic(Telling):
                 raise self._private(e, self._usable())
 
     def _private(self, e: Problem, evaluation: dict[str, Any] | None) -> Problem:
-        """What fails may quote data that an LLM must not see: the user's code and servers in what they print or raise, and a data
-        file that cannot be read in the row it names."""
-        if evaluation or self.card.network.kind == "python" or self._evaluation():
+        """Code and servers of the user see data that an LLM must not, and may quote it in what they print or raise."""
+        if self.card.network.kind == "python" or evaluation and evaluation["kind"] != "builtin":
             e.told = TOLD
         return e
 
