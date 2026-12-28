@@ -31,6 +31,7 @@ from weightspace.adapters import load_model  # noqa: E402
 from weightspace.library import DEFAULT, Library, stamp  # noqa: E402
 from weightspace.llm import CONTEXT, DEFAULTS, LLM, MAX_CHANGES, MAX_TOKENS, Failure, load_providers, price_of  # noqa: E402
 from weightspace.problem import Problem  # noqa: E402
+from weightspace.results import summary  # noqa: E402
 from weightspace.rounds import Run  # noqa: E402
 from weightspace.store import Workspace, drain, resolve  # noqa: E402
 
@@ -85,7 +86,7 @@ def measure(w: Workspace, state: dict) -> dict[str, int | None]:
     out = {}
     for label, (split, part) in SPLITS.items():
         try:
-            out[label] = drain(w.adapter.evaluate(state, split, **({"part": part} if part else {})))["correct"]
+            out[label] = summary(drain(w.adapter.evaluate(state, split, **({"part": part} if part else {}))))["examples"]["ok"]
         except Problem:  # Values that are not finite.
             out[label] = None
     return out

@@ -108,7 +108,7 @@ def test_a_whole_matrix_goes_from_the_reply_to_the_version(api, fake, tmp_path):
     assert j["result"]["protocol"]["files"]["protocol.md"].startswith("---") and j["result"]["system"].startswith("Edit.")
     e = outcome_of(api, api.post(f"{M}/evaluate", json={"base": "original", "changes": [], "ops": [a, b], "proposal": j["result"]["id"]}))
     v = api.post(f"{M}/versions", json={"evaluation": e["result"]["evaluation"], "proposals": [j["result"]["id"]]}).json()
-    assert v["format"] == 3 and v["provenance"][0]["protocol"]["name"] == "mine"
+    assert v["format"] == 5 and v["provenance"][0]["protocol"]["name"] == "mine"
     assert weights(api, "v1", "capa1.weight").tolist() == WHOLE
 
 
@@ -466,7 +466,7 @@ def test_an_old_version_without_every_metric_still_works_with_python(api, tmp_pa
     put(tmp_path, code="def request(ctx):\n    return Request(messages=str(sorted(ctx.metrics)))")
     from weightspace import context
     real = context.Context._ref.func
-    context.Context._ref.func = lambda self: {k: v for k, v in real(self).items() if k != "loss"}
+    context.Context._ref.func = lambda self: (r := real(self)) | {"metrics": {k: v for k, v in r["metrics"].items() if k != "loss"}}
     try:
         text = api.post(f"{M}/protocols/mine/preview", json={"base": "original", "goal": ""}).json()["text"]
     finally:
