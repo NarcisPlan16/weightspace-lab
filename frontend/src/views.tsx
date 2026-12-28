@@ -81,7 +81,7 @@ export function sent(model: Model, fresh: boolean, tools: boolean, along: { earl
     + data + effect + t(', plus your goal.', ', més el teu objectiu.') + ' ' + out
 }
 /** The same for a model with a card, which tells more of itself: what backend/weightspace/telling.py writes. */
-function sentOfCard({ can: { halves, inspect }, evaluating }: Model, fresh: boolean, tools: boolean, also: string) {
+function sentOfCard({ can: { halves, inspect }, evaluating, versions }: Model, fresh: boolean, tools: boolean, also: string) {
   const server = evaluating?.kind === 'endpoint'
   const weights = tools ? t("The version's weights (or, if the network is large, figures that summarise them)", 'Els pesos de la versió (o, si la xarxa és gran, xifres que els resumeixen)')
     : t("The version's weights", 'Els pesos de la versió')
@@ -89,10 +89,11 @@ function sentOfCard({ can: { halves, inspect }, evaluating }: Model, fresh: bool
     "el que la fitxa i l'avaluació diuen de la xarxa (nom, descripció, noms de les entrades, capes, el que se suposa i les mètriques)")
   const half = halves ? t('of the exploration half of validation', "de la meitat d'exploració de la validació") : t('of validation', 'de validació')
   const figures = tools && halves ? t(`the figures ${half}`, `les xifres ${half}`) : t('the figures on validation', 'les xifres de validació')
-  const examples = server ? t(`some examples ${half} as the server reports them (output and error, not their inputs) and, if there are groups, figures by group`,
+  // A server may report none, and then none are sent: the app has no inputs of its own to list.
+  const examples = server && !versions.some(v => v.evaluation.val?.examples?.length) ? '' : server ? t(`some examples ${half} as the server reports them (output and error, not their inputs) and, if there are groups, figures by group`,
     `alguns exemples ${half} tal com els dona el servidor (sortida i error, no les entrades) i, si hi ha grups, les xifres per grups`)
-    : inspect ? t(`some examples ${half} with their values (inputs, expected and given output, and error) and, if there are groups, figures by group`,
-      `alguns exemples ${half} amb els seus valors (entrades, sortida esperada i obtinguda, i error) i, si hi ha grups, les xifres per grups`)
+    : inspect ? t(`some examples ${half} with their values (inputs and, where there are any, expected and given output and error) and, if there are groups, figures by group`,
+      `alguns exemples ${half} amb els seus valors (entrades i, quan n'hi ha, sortida esperada, sortida obtinguda i error) i, si hi ha grups, les xifres per grups`)
     : t(`some examples ${half} and, if there are groups, figures by group`, `alguns exemples ${half} i, si hi ha grups, les xifres per grups`)
   const asked = !tools ? '' : inspect ? t(', what the LLM asks for (weights, activations and trials) computed on the same examples', ", el que l'LLM demani (pesos, activacions i proves) calculat amb els mateixos exemples")
     : t(', what the LLM asks for (weights and trials) computed on the same data', ", el que l'LLM demani (pesos i proves) calculat amb les mateixes dades")
@@ -102,7 +103,7 @@ function sentOfCard({ can: { halves, inspect }, evaluating }: Model, fresh: bool
   const out = !halves ? t('Nothing of the test set is included.', 'No hi va res de la prova.')
     : tools ? t('The confirmation half and the test set are not included.', 'La meitat de confirmació i la prova no hi són.')
     : t('Nothing of the test set is included, and of the confirmation half only its part in the validation figures.', 'No hi va res de la prova, i de la meitat de confirmació només la part que li toca de les xifres de validació.')
-  return `${weights}; ${known}; ${figures}; ${examples}${asked}${effect}${also}; ${t('and your goal.', 'i el teu objectiu.')} ${out}${describe}`
+  return `${[weights, known, figures, examples].filter(Boolean).join('; ')}${asked}${effect}${also}; ${t('and your goal.', 'i el teu objectiu.')} ${out}${describe}`
 }
 /** What an automatic iteration adds to the later requests. */
 export function later(model: Model, tools: boolean) {
