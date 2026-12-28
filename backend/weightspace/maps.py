@@ -21,10 +21,23 @@ def plane(t: torch.Tensor, at: list[int] | None = None) -> torch.Tensor:
     return t[(slice(None), slice(None), *at)] if rest else t
 
 
+def differs(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
+    """Where two tensors hold different values. NaN, unequal to itself, is the same as NaN."""
+    d = a != b
+    return d & ~(a.isnan() & b.isnan()) if a.is_floating_point() else d
+
+
+def largest(t: torch.Tensor) -> float:
+    """The largest absolute value among the finite ones. 0 if there is none."""
+    t = t[torch.isfinite(t)]
+    return float(t.double().abs().max()) if t.numel() else 0.0
+
+
 def summarise(t: torch.Tensor, rows: int, cols: int) -> dict[str, Any]:
     """Splits a matrix in at most rows × cols zones and gives the signed mean and the largest absolute value of each.
 
-    `rows` and `cols` of the result are the limits of the zones. A vector is one column.
+    `rows` and `cols` of the result are the limits of the zones. A vector is one column. A zone with some value that is not
+    finite has no mean and no peak.
     """
     t = t.detach().reshape(t.shape[0], -1).double()
     (ri, rlim), (ci, clim) = (_zones(n, most) for n, most in zip(t.shape, (rows, cols)))
@@ -37,13 +50,20 @@ def summarise(t: torch.Tensor, rows: int, cols: int) -> dict[str, Any]:
         return x
 
     sizes = torch.outer(rlim.diff(), clim.diff())
-    return {"shape": list(t.shape), "rows": rlim.tolist(), "cols": clim.tolist(), "mean": (fold(t, "sum") / sizes).tolist(),
-            "peak": fold(t.abs(), "amax").tolist(), "max": float(t.abs().max())}
+    bad = ~torch.isfinite(t)
+    spoilt = fold(bad.double(), "sum") > 0
+    held = t.masked_fill(bad, 0)
+
+    def zones(x: torch.Tensor) -> list[list[float | None]]:
+        return [[None if b else v for v, b in zip(row, spoils)] for row, spoils in zip(x.tolist(), spoilt.tolist())]
+
+    return {"shape": list(t.shape), "rows": rlim.tolist(), "cols": clim.tolist(), "mean": zones(fold(held, "sum") / sizes),
+            "peak": zones(fold(held.abs(), "amax")), "max": largest(t)}
 
 
 def differences(a: torch.Tensor, b: torch.Tensor, rows: int = 32, cols: int = 32, at: list[int] | None = None) -> dict[str, Any]:
     """How many values differ between two tensors of the same shape, in all and in each zone of `summarise` of the matrix `at`."""
-    differ = a != b
+    differ = differs(a, b)
     d = plane(differ, at)
     d = d.reshape(d.shape[0], -1)
     (_, rlim), (ci, clim) = (_zones(n, most) for n, most in zip(d.shape, (rows, cols)))

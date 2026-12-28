@@ -1,4 +1,4 @@
-import { matrixValue, type AutoRound, type Change, type DraftChange, type DraftOp, type Layer, type Metric, type Model, type Op, type Param, type Parts, type Proposal, type Result, type Run, type Summary, type TraceStep, type Version } from './api'
+import { matrixValue, revive, spell, type AutoRound, type Change, type DraftChange, type DraftOp, type Layer, type Metric, type Model, type Op, type Param, type Parts, type Proposal, type Result, type Run, type Summary, type TraceStep, type Version } from './api'
 import { decimal, t } from './i18n'
 
 export interface Draft {
@@ -52,7 +52,7 @@ function readRound({ correct, total, parts, ...r }: Round & { correct?: number; 
 /** Reads the stored drafts. Those from before rounds have no `chain`, and those from before operations no `ops`. */
 export function readDrafts(text: string | null): Record<string, Draft> {
   try {
-    const all = JSON.parse(text ?? '{}') as Record<string, Partial<Draft> & { proposals?: Proposal[] }>
+    const all = JSON.parse(text ?? '{}', revive) as Record<string, Partial<Draft> & { proposals?: Proposal[] }>
     return Object.fromEntries(Object.entries(all).map(([k, { proposals, ...d }]) => {
       const old = (proposals ?? []).filter(p => p.id)
       const draft: Draft = { ...EMPTY, chain: old.map(p => p.id), library: Object.fromEntries(old.map(p => [p.id, p])), ...d }
@@ -63,7 +63,7 @@ export function readDrafts(text: string | null): Record<string, Draft> {
 /** Evaluations live in the backend's memory, so they are not stored. */
 export const writeDrafts = (ds: Record<string, Draft>) => JSON.stringify(Object.fromEntries(Object.entries(ds)
   .filter(([, d]) => items(d).length || d.rounds.length)
-  .map(([k, d]) => [k, { ...d, evaluation: undefined, rounds: d.rounds.map(r => ({ ...r, evaluation: undefined })) }])))
+  .map(([k, d]) => [k, { ...d, evaluation: undefined, rounds: d.rounds.map(r => ({ ...r, evaluation: undefined })) }])), spell)
 
 export const key = (c: { param: string; index: number[] }) => `${c.param}[${c.index.join(',')}]`
 /** Everything a patch lists, each with its box. */
@@ -81,14 +81,15 @@ export const matrixOf = (ops: DraftOp[], param: string) => {
   return o?.op === 'matrix' ? o.ref : null
 }
 
-/** What the ticked operations make of a weight that had the value `v`. NaN while the value of a matrix is not here yet. */
-export function valueAt(ops: DraftOp[], param: string, index: number[], v: number) {
+/** What the ticked operations make of a weight that had the value `from`. Undefined while the value of a matrix is not here yet. */
+export function valueAt(ops: DraftOp[], param: string, index: number[], from: number) {
+  let v: number | undefined = from
   for (const o of ops) if (o.on && covers(o, param, index)) {
-    if (o.op === 'matrix') { v = matrixValue(o.ref, index[0], index[1], index.slice(2)) ?? NaN; continue }
+    if (o.op === 'matrix') { v = matrixValue(o.ref, index[0], index[1], index.slice(2)); continue }
     // A list runs along the only side of the range with more than one weight.
     const k = spansOf(o).reduce((sum, [a], d) => sum + index[d] - a, 0)
     const x = Array.isArray(o.value) ? o.value[k] : o.value
-    v = o.op === 'set' ? x : o.op === 'mul' ? v * x : v + x
+    v = o.op === 'set' ? x : v === undefined ? v : o.op === 'mul' ? v * x : v + x
   }
   return v
 }
@@ -100,7 +101,9 @@ export function signature(d: { changes: DraftChange[]; ops: DraftOp[] }) {
   return [...d.changes.filter(c => c.on).map(c => `${key(c)}=${c.after}`).sort(), ...ops.map(opKey), ...held.sort()].join(';')
 }
 
-export const fmt = (n: number, d = 3) => decimal(n.toFixed(d).replace('-', '−'))
+export const fmt = (n: number, d = 3) => Number.isFinite(n) ? decimal(n.toFixed(d).replace('-', '−')) : Number.isNaN(n) ? 'NaN' : n > 0 ? '∞' : '−∞'
+/** Whether two weights hold different values. NaN, unequal to itself, is the same as NaN. */
+export const differs = (a: number, b: number) => a !== b && !(Number.isNaN(a) && Number.isNaN(b))
 export const signed = (n: number, d = 0) => (n > 0 ? '+' : '') + fmt(n, d)
 /** The Catalan «de», with an apostrophe when needed: d'Original, de Versió 1. */
 export const de = (name: string) => /^h?[aeiouàèéíòóú]/i.test(name) ? `d'${name}` : `de ${name}`
@@ -208,7 +211,7 @@ export function differing(versions: Version[], a: string, b: string, draft: Draf
   const out = new Map<string, string>()
   for (const k of new Set([...A.keys(), ...B.keys()])) {
     const x = A.get(k), y = B.get(k), o = (x ?? y)!
-    if ((x?.value ?? o.original) !== (y?.value ?? o.original)) out.set(k, o.param)
+    if (differs(x?.value ?? o.original, y?.value ?? o.original)) out.set(k, o.param)
   }
   return out
 }
@@ -258,7 +261,7 @@ export function addOp(d: Draft, op: DraftOp): Draft {
     if (!covers(op, c.param, c.index)) return [c]
     // The newest decision wins: a discarded change stops mattering, and a set value needs no other.
     if (!c.on || op.op === 'set' || op.op === 'matrix') return []
-    const after = valueAt([op], c.param, c.index, c.after)
+    const after = valueAt([op], c.param, c.index, c.after)!
     return [{ ...c, after, author: 'manual' as const, proposed: c.author === 'llm' ? c.after : c.proposed }]
   })
   return { ...d, changes, ops: [...d.ops, op] }

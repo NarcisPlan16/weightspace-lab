@@ -125,6 +125,12 @@ export interface Protocol {
   code: boolean; builtin: boolean; path: string | null; ext: '.md' | '.zip'; max_statements: number | null; error: string | null
 }
 export interface Preview { id: string; local: boolean; url: string; request: unknown }
+/** JSON has no numbers that are not finite: the backend writes them as these words, and so do the stored drafts. */
+const WORDS: Partial<Record<string, number>> = { NaN: NaN, inf: Infinity, '-inf': -Infinity }
+const read = (x: unknown): unknown => Array.isArray(x) ? x.map(read) : typeof x === 'string' ? WORDS[x] ?? x : x
+export const revive = (key: string, x: unknown) => key === 'values' || key === 'before' || key === 'after' ? read(x) : x
+export const spell = (_: string, x: unknown) => typeof x !== 'number' || Number.isFinite(x) ? x : Number.isNaN(x) ? 'NaN' : x > 0 ? 'inf' : '-inf'
+
 export interface Slice { shape: [number, number]; row: number; col: number; window: number; max: number; values: number[][] }
 
 /** Where a model made from an architecture proposal comes from. */
@@ -166,7 +172,7 @@ export async function call<T>(path: string, body?: unknown, method = body === un
       body: body === undefined ? undefined : JSON.stringify(body),
     })
   } catch { throw offline() }
-  const data = await r.json().catch(() => null)
+  const data = await r.text().then(x => JSON.parse(x, revive)).catch(() => null)
   if (!r.ok) throw refused(r.status, data)
   return data as T
 }

@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { call, matrixSlice, type DraftOp, type Layer, type Model, type Param, type Slice } from './api'
 import ByHand, { layerTargets, neuronsOf } from './ByHand'
 import { decimal, t } from './i18n'
-import { activationOf, assumedNote, capital, fmt, inputName, key, mainParam, matrixOf, paramTitle, parseNumber, sizeOf, valueAt, valueName, words, type Changed, type Draft } from './model'
+import { activationOf, assumedNote, capital, differs, fmt, inputName, key, mainParam, matrixOf, paramTitle, parseNumber, sizeOf, valueAt, valueName, words, type Changed, type Draft } from './model'
 import { range } from './Network'
 import { ParamNotes, SlicePicker, sliceOf, useSlices } from './Slices'
 
@@ -12,6 +12,9 @@ interface Props {
   onAdd: (ops: DraftOp[]) => void
   onEdit: (c: { param: string; index: number[]; before: number }, after: number) => void
 }
+
+/** A value as it is typed. One that is not finite cannot be: it leaves the field empty. */
+const written = (x: number) => Number.isFinite(x) ? decimal(String(Number(x.toFixed(5)))) : ''
 
 export default function Matrix(p: Props) {
   const { layer, model } = p
@@ -96,16 +99,17 @@ function Grid({ model, version, layer, draft, changed, focusRow, onEdit, param: 
   const index = (i: number, j: number) => vector ? [s.row + i] : [s.row + i, s.col + j, ...rest]
   const move = (i: number, j: number) => { refocus.current = true; setCur([Math.max(0, Math.min(nr - 1, i)), Math.max(0, Math.min(nc - 1, j))]) }
   const begin = (i: number, j: number, text?: string) => {
-    if (readOnly || Number.isNaN(patched(i, j))) return
+    const shown = byKey.get(key({ param, index: index(i, j) }))?.after ?? patched(i, j)
+    if (readOnly || shown === undefined) return
     setCur([i, j]); setBad(false); setWhole(text === undefined)
-    setEdit(text ?? decimal(String(Number((byKey.get(key({ param, index: index(i, j) }))?.after ?? patched(i, j)).toFixed(5)))))
+    setEdit(text ?? written(shown))
   }
   const commit = (viaKey: boolean) => {
     if (edit === null) return
     const [i, j] = cur, c = byKey.get(key({ param, index: index(i, j) }))
-    const shown = c?.after ?? patched(i, j)
+    const shown = c?.after ?? patched(i, j)!
     // A matrix may have values beyond what can be typed: leaving one as it was is not an error.
-    if (edit === decimal(String(Number(shown.toFixed(5))))) { setEdit(null); setBad(false); refocus.current = viaKey; return }
+    if (edit === written(shown)) { setEdit(null); setBad(false); refocus.current = viaKey; return }
     const n = parseNumber(edit)
     if (n === null) { if (viaKey) setBad(true); else { setEdit(null); setBad(false) } return }
     if (n !== Number(shown.toFixed(5))) onEdit({ param, index: index(i, j), before: s.values[i][j] }, n)
@@ -136,8 +140,8 @@ function Grid({ model, version, layer, draft, changed, focusRow, onEdit, param: 
                 <th scope="row">{s.row + i + 1}</th>
                 {row.map((v0, j) => {
                   const c = byKey.get(key({ param, index: index(i, j) }))
-                  const v = patched(i, j), waiting = Number.isNaN(v), byOp = !c && !waiting && v !== v0, here = cur[0] === i && cur[1] === j, editing = here && edit !== null
-                  const tint = Math.round(34 * Math.abs(v0) / (s.max || 1))
+                  const v = patched(i, j), byOp = !c && v !== undefined && differs(v, v0), here = cur[0] === i && cur[1] === j, editing = here && edit !== null
+                  const tint = Number.isFinite(v0) ? Math.round(34 * Math.abs(v0) / (s.max || 1)) : 0
                   return (
                     <td key={j} tabIndex={here && !editing ? 0 : -1} aria-readonly={readOnly || undefined} data-state={c ? (c.on ? 'on' : 'off') : byOp ? 'on' : undefined}
                       style={c?.on || byOp ? undefined : { background: `color-mix(in oklab, var(${v0 < 0 ? '--c0' : '--c1'}) ${tint}%, var(--surface))` }}
@@ -159,7 +163,7 @@ function Grid({ model, version, layer, draft, changed, focusRow, onEdit, param: 
                               if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); commit(true) }
                               if (e.key === 'Escape') { e.stopPropagation(); refocus.current = true; setEdit(null); setBad(false) }
                             }} />
-                        : <>{waiting ? '…' : fmt(v)}{byOp && <small><span className="sr">{t('before', 'abans')} </span><s>{fmt(v0)}</s></small>}{c && <small>{c.on ? <><span className="sr">{t('before', 'abans')} </span><s>{fmt(v0)}</s></> : `${t('out', 'fora')}: ${fmt(c.after)}`}</small>}</>}
+                        : <>{v === undefined ? '…' : fmt(v)}{byOp && <small><span className="sr">{t('before', 'abans')} </span><s>{fmt(v0)}</s></small>}{c && <small>{c.on ? <><span className="sr">{t('before', 'abans')} </span><s>{fmt(v0)}</s></> : `${t('out', 'fora')}: ${fmt(c.after)}`}</small>}</>}
                     </td>
                   )
                 })}

@@ -12,8 +12,13 @@ from torch import nn
 
 from test_app import fake, make, wait  # noqa: F401
 from weightspace import card as cards
+from weightspace import matrices
+from weightspace.compact import compact, weight_tokens
 from weightspace.context import Context
+from weightspace.edits import whole
+from weightspace.rounds import patch_key
 from weightspace.store import Workspace
+from weightspace.tools import Tools
 
 
 class Autoencoder(nn.Module):
@@ -412,3 +417,53 @@ def test_protocols_are_tried_and_storage_is_listed(net, fake, tmp_path):
     [version] = net.get("/api/storage/versions").json()
     [entry] = net.get("/api/storage/log").json()
     assert version["model"] == "net" and entry["used"] == [version["name"]] and net.get("/api/storage/matrices").status_code == 200
+
+
+def test_weights_that_are_not_finite(api, tmp_path):
+    torch.manual_seed(0)
+    module = CNN()
+    with torch.no_grad():
+        module.conv.weight[0, 0, 0, 0], module.conv.weight[1, 0, 0, 0], module.head.bias[0] = float("nan"), float("inf"), float("-inf")
+        module.bn.running_mean[0] = float("nan")
+    torch.save(module.state_dict(), tmp_path / "models/cnn.pt")
+    r = api.get("/api/models/cnn")
+    assert r.status_code == 200 and r.json()["weight_tokens"] > 0
+    at = "/api/models/cnn/versions/original/params"
+    w = api.get(f"{at}/conv.weight").json()
+    finite = module.conv.weight[:, :, 0, 0]
+    assert w["values"][0][0] == "NaN" and w["values"][1][0] == "inf" and w["max"] == pytest.approx(float(finite[torch.isfinite(finite)].abs().max()))
+    assert api.get(f"{at}/head.bias").json()["values"][0] == ["-inf"]
+    assert api.get(f"{at}/bn.running_mean").json()["values"][0] == ["NaN"]
+    m = api.get(f"{at}/conv.weight/map").json()
+    assert m["mean"][0] == [None] and m["peak"][1] == [None] and m["mean"][2][0] is not None and m["max"] == w["max"]
+
+    def diff(**body):
+        return api.post("/api/models/cnn/diff", json={"base": "original", "against": "original", "changes": [], **body})
+
+    # NaN is the same as NaN: only what is set counts.
+    fix = op("conv.weight", [0, 2], [0, 1], "set", 0.5, rest=[[0, 1], [0, 1]])
+    assert diff(ops=[]).json() == {"params": {}}
+    assert diff(ops=[fix]).json()["params"]["conv.weight"]["count"] == 2
+    assert diff(ops=[op("conv.weight", [2, 3], [0, 1], "mul", 1.0, rest=[[0, 1], [0, 1]])]).json() == {"params": {}}
+    for how in ("mul", "add"):
+        r = diff(ops=[{**fix, "op": how}])
+        assert r.status_code == 422 and "no és finit" in r.json()["error"], r.text
+    result = evaluate(api, "cnn", changes=[change("head.bias", [0], 1.0)], ops=[fix])
+    saved = api.post("/api/models/cnn/versions", json={"evaluation": result["evaluation"], "name": "Fixed"})
+    assert saved.status_code == 200, saved.text
+    assert api.get("/api/models/cnn").json()["versions"][1]["changes"][0]["before"] == "-inf"
+
+    state = module.state_dict()
+    assert patch_key(state, {k: v.clone() for k, v in state.items()}) == ""
+    assert patch_key(state, {**state, "head.bias": state["head.bias"].nan_to_num()}) != ""
+    ref = matrices.Drafts(tmp_path / "drafts").put(state["conv.weight"].clone())
+    whole_ = whole(state, "conv.weight", ref, {})
+    assert whole_["count"] == 0
+    assert weight_tokens({k: v.repeat(1000) for k, v in state.items() if v.dim() == 1}) > 0
+    tools = Tools(Workspace(tmp_path / "models/cnn.pt", tmp_path).adapter, state)
+    for name, args in (("stats", {"target": "conv"}), ("stats", {"target": "head.bias"}), ("read", {"param": "conv.weight"})):
+        assert "conv.weight" in (out := tools.run(name, args)) or "head.bias" in out, out
+    # A finite weight keeps its figures: the scale does not come from what is not finite.
+    assert " 0 0" not in compact("x", torch.tensor([float("nan"), 0.25, -0.125]))
+    tried = tools.run("try", {"statements": ["conv.weight[0:2, 0, 0, 0] = 0.5"]})
+    assert "Weights changed: 2" in tried, tried

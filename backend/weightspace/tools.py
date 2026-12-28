@@ -13,6 +13,7 @@ from .adapters import Adapter
 from .compact import compact
 from .edits import LIMITS, Limits, Op, State, apply_ops, parse_statement, size, statement
 from .i18n import speak
+from .maps import differs, largest
 from .problem import Problem
 from .results import score
 
@@ -264,19 +265,19 @@ class Tools:
             new = after[name]
             if new is old and asked[name] is self.base[name]:
                 continue
-            differs = new != old
-            kept += int(((asked[name] != self.base[name]) & (asked[name] != new)).sum())
-            count = int(differs.sum())
+            moved = differs(new, old)
+            kept += int((differs(asked[name], self.base[name]) & differs(asked[name], new)).sum())
+            count = int(moved.sum())
             if not count:
                 continue
             total += count
-            a, b = old[differs].double(), new[differs].double()
+            a, b = old[moved].double(), new[moved].double()
             groups.append(f"{name}: {count} changed, largest |value| {_num(float(a.abs().max()))} -> {_num(float(b.abs().max()))} "
-                          f"among them (largest in the whole parameter before: {_num(float(old.abs().max()))})")
+                          f"among them (largest in the whole parameter before: {_num(largest(old))})")
             # The biggest jumps first: a slip of magnitude is among them.
-            where = differs.reshape(-1).nonzero()[:, 0]
+            where = moved.reshape(-1).nonzero()[:, 0]
             for k in (b - a).abs().argsort(descending=True)[:SAMPLE].tolist():
-                index = [int(i) for i in torch.unravel_index(where[k], differs.shape)]
+                index = [int(i) for i in torch.unravel_index(where[k], moved.shape)]
                 changed.append((abs(float(b[k] - a[k])), f"{name}{index}: {_num(float(a[k]))} -> {_num(float(b[k]))}"))
         lines.append(f"Weights changed: {total}")
         if kept:

@@ -36,7 +36,8 @@ def patch_key(base: State, new: State) -> str:
     for name in sorted(base):
         if new[name] is base[name]:
             continue
-        a, b = (torch.round(t[name].double() * 1e4).long() for t in (base, new))
+        # What is not finite gets a whole number of its own, apart from the rest.
+        a, b = (torch.round(t[name].double() * 1e4).nan_to_num(nan=9e18, posinf=8e18, neginf=-8e18).long() for t in (base, new))
         if not torch.equal(a, b):
             touched = True
             digest.update(name.encode("utf-8", "replace") + b"\0" + b.numpy().tobytes())
