@@ -11,17 +11,19 @@ export const noun = (model: Model) => model.view.boundary ? { one: 'point', many
   : { one: 'example', many: 'examples', un: 'exemple', molts: 'exemples' }
 
 /** The result of a version in a few characters. Without marked examples, its first metric. Empty if there is neither. */
-export function score({ metrics: [m] }: Model, val: Result) {
+export function score({ metrics: [m] }: Model, val?: Result) {
+  if (!val) return ''
   const hits = tally(val)
   return hits ? `${hits.ok}/${hits.total}` : m && m.id in val.metrics ? reading(m, val.metrics[m.id]) : ''
 }
 /** What those characters are. */
 export function caption(model: Model) {
   const val = model.versions[0].evaluation.val
-  return tally(val) ? t('Correct on validation', 'Encerts de validació') : score(model, val) ? model.metrics[0].label : ''
+  return val && tally(val) ? t('Correct on validation', 'Encerts de validació') : score(model, val) ? model.metrics[0].label : ''
 }
 /** The difference against another version, next to the score. */
-export function delta({ metrics: [m] }: Model, val: Result, before: Result) {
+export function delta({ metrics: [m] }: Model, val?: Result, before?: Result) {
+  if (!val || !before) return ''
   const hits = tally(val), old = tally(before)
   if (hits) return old ? ` (${signed(hits.ok - old.ok)})` : ''
   if (!m || !(m.id in val.metrics) || !(m.id in before.metrics)) return ''
@@ -35,7 +37,9 @@ export function evaluated(model: Model, val: Result) {
   return t(`Patch evaluated.${what}`, `Millora avaluada.${what}`)
 }
 export function saved(model: Model, v: Version) {
-  const { val, test } = v.evaluation, a = tally(val), b = tally(test)
+  const { val, test } = v.evaluation
+  if (!val || !test) return t(`${v.name} saved. Nothing has been measured.`, `${v.name} desada. No s'ha mesurat res.`)
+  const a = tally(val), b = tally(test)
   if (a && b) return t(`${v.name} saved. Correct: ${a.ok} of ${a.total} on validation and ${b.ok} of ${b.total} on test.`,
     `${v.name} desada. Encerts: ${a.ok} de ${a.total} a validació i ${b.ok} de ${b.total} a la prova.`)
   const x = score(model, val), y = score(model, test), label = model.metrics[0]?.label
@@ -46,7 +50,11 @@ export function saved(model: Model, v: Version) {
 /** What a request for weights takes off the computer. `fresh`: the current patch is evaluated and goes too.
     `tools`: the LLM can query and try during the round. */
 export function sent(model: Model, fresh: boolean, tools: boolean) {
-  const n = noun(model), { examples, halves } = model.can
+  const n = noun(model), { examples, halves, measure } = model.can
+  if (!measure) return (tools ? t("The version's weights (or, if the network is large, figures that summarise them), what is known about the network, what the LLM asks for", 'Els pesos de la versió (o, si la xarxa és gran, xifres que els resumeixen), el que se sap de la xarxa, el que l’LLM demani')
+    : t("The version's weights, what is known about the network", 'Els pesos de la versió, el que se sap de la xarxa'))
+    + (fresh ? t(', the current patch', ', la millora actual') : '') + ' ' + t('and your goal.', 'i el teu objectiu.') + ' '
+    + t('The network is not run, so no effect of any change is measured or sent.', "La xarxa no s'executa: no es mesura ni s'envia l'efecte de cap canvi.")
   const effect = fresh ? t(', the effect of the current patch', ", l'efecte de la millora actual") : ''
   const test = examples ? t(`the test ${n.many} are not included.`, `els ${n.molts} de prova no hi són.`) : t('the test set is not included.', 'la prova no hi és.')
   if (!tools) return (examples ? t(`The version's weights, the validation ${n.many} listed`, `Els pesos de la versió, els ${n.molts} de validació de la llista`)

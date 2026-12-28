@@ -13,7 +13,7 @@ import sys
 import tempfile
 import zipfile
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -191,7 +191,7 @@ def checks(base):
             flow(page, expect, width)
             assert not errors, errors
             page.close()
-            for review in (bare_layers, welcome, without_examples, old_drafts, origin, focus_while_loading, ranges, contrast, unknown_flow, sidebar_reveals, edit_evaluate_save, blocks_by_hand, query_and_try, protocols, whole_matrices, settings, manage):
+            for review in (bare_layers, welcome, without_examples, old_drafts, origin, focus_while_loading, ranges, contrast, unknown_flow, sidebar_reveals, edit_evaluate_save, blocks_by_hand, query_and_try, protocols, whole_matrices, settings, manage, importing, unmeasured):
                 page = browser.new_page(viewport={"width": width, "height": height}, locale="en-US")
                 errors = []
                 page.on("pageerror", lambda e: errors.append(str(e)))
@@ -542,6 +542,296 @@ def welcome(page, expect):
     page.get_by_role("button", name="Open the example MLP").click()
     expect(page.locator("svg.net")).to_be_visible()
     assert asked == ["POST"], asked
+
+
+ODD = "tiny net #1 50%"  # A name that only works encoded.
+
+
+def opened(count=2):
+    """What the backend says of an imported network of `count` linear layers, the first activation and every fifth one assumed."""
+    sizes = [4, *([3] * (count - 1)), 2]
+    layers = [sample_layer(f"net.{n}", "Linear", a, b, "relu" if n < count - 1 else "") for n, (a, b) in enumerate(zip(sizes, sizes[1:]))]
+    cards = [{"type": "linear", "params": x["id"], "activation": x["activation"], "source": "assumed" if n % 5 == 0 else "recognised"} for n, x in enumerate(layers)]
+    for x, c in zip(layers, cards):
+        x["source"] = c["source"]
+    return {"card": {"name": "tiny", "task": "other", "description": "", "network": {"kind": "layers", "layers": cards}},
+            "structure": {"inputs": list("abcd"), "layers": layers, "tree": outline(layers, "series"), "flow": "series",
+                          "params": sum(x["size"] for x in layers), "note": ""},
+            "notes": [{"level": "assumed", "text": "The file does not say which activations there are: ReLU is assumed."},
+                      {"level": "warning", "text": "One tensor is not a number and was left out."}]}
+
+
+def fits(page, where):
+    """Nothing sticks out of the page or of the open dialog."""
+    wide = page.evaluate("""() => { const d = document.querySelector('dialog[open]')
+        return [document.documentElement.scrollWidth - innerWidth, d ? d.scrollWidth - d.clientWidth : 0] }""")
+    assert max(wide) <= 0, (where, wide)
+
+
+def both(page, name):
+    fits(page, name)
+    page.screenshot(path=str(SHOTS / f"{name}-{page.viewport_size['width']}.png"))
+
+
+def importing(page, expect):
+    """Choosing, sending, reviewing and saving a model, with the backend made up."""
+    seen = {"files": [], "deleted": 0, "saved": [], "hold": False, "fail": "", "count": 2, "exists": False}
+    held = []
+
+    def handle(route):
+        request = route.request
+        path = urlparse(request.url).path.split("/api/imports")[1].split("/")[1:]
+        if request.method == "DELETE":
+            seen["deleted"] += 1
+            return route.fulfill(json={})
+        if not path:
+            return route.fulfill(json={"id": "i1"})
+        if len(path) > 1 and path[1] == "files":
+            seen["files"].append(unquote(path[2]))
+            return held.append(route) if seen["hold"] else route.fulfill(json={"files": []})
+        if path[-1] == "inspect":
+            if seen["fail"]:
+                return route.fulfill(status=422, json={"error": seen["fail"]})
+            info = {"name": "mlp-2d", "exists": True, "free_name": "mlp-2d-2", "files": seen["files"], "bytes": 2_400_000, "card": None,
+                    "structure": opened()["structure"], "notes": []} if seen["exists"] else {
+                    "name": "tiny", "exists": False, "free_name": "tiny", "files": seen["files"], "bytes": 2_400_000, **opened(seen["count"])}
+            return route.fulfill(json=info)
+        seen["saved"].append(request.post_data_json)
+        refused, seen["fail_save"] = seen["fail_save"], ""
+        if refused:
+            return route.fulfill(status=422, json={"error": refused})
+        route.fulfill(json={"name": "mlp-2d"})
+
+    seen["fail_save"] = ""
+    page.route("**/api/imports**", handle)
+    folder = Path(tempfile.mkdtemp()) / "autoencoder"
+    (folder / "runs").mkdir(parents=True)
+    for name in ("model.toml", "weights.safetensors", "notes.txt", "runs/old.pt"):
+        (folder / name).write_text("x")
+    file = {"name": "my net #2.pt", "mimeType": "application/octet-stream", "buffer": b"x" * 100_000}
+    page.goto(BASE)
+    expect(page.locator("svg.net")).to_be_visible()
+    button = page.get_by_role("button", name="Import a model")
+    dialog = page.get_by_role("dialog", name="Import a model")
+    inputs = dialog.locator("input[type=file]")
+    # With the keyboard: the dialog opens on choosing a file, and Escape leaves it.
+    button.focus()
+    page.keyboard.press("Enter")
+    expect(dialog.get_by_role("button", name="Choose a file")).to_be_focused()
+    both(page, "import-choose")
+    page.keyboard.press("Escape")
+    expect(dialog).to_have_count(0)
+    expect(button).to_be_focused()
+    assert not seen["deleted"], "there was nothing to delete"
+    button.click()
+    # What cannot be imported is not sent.
+    inputs.first.set_input_files({"name": "notes.txt", "mimeType": "text/plain", "buffer": b"x"})
+    expect(dialog.get_by_role("alert")).to_contain_text("cannot be imported")
+    dialog.locator(".drop").evaluate("""el => { const data = new DataTransfer(); for (const n of ['a.pt', 'b.pth']) data.items.add(new File(['x'], n))
+        el.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: data })) }""")
+    expect(dialog.get_by_role("alert")).to_contain_text("A model has one file of weights, and there are 2")
+    assert not seen["files"]
+    # Sending can be cancelled.
+    seen["hold"] = True
+    inputs.first.set_input_files(file)
+    expect(dialog.get_by_role("progressbar")).to_be_visible()
+    both(page, "import-sending")
+    dialog.get_by_role("button", name="Cancel").click()
+    expect(dialog.get_by_role("button", name="Choose a file")).to_be_focused()
+    page.wait_for_timeout(100)
+    assert seen["deleted"] == 1 and seen["files"] == ["my net #2.pt"], seen
+    for r in held:
+        r.abort()
+    # What the backend refuses is said, and the import is deleted.
+    seen.update(hold=False, files=[], fail="The file holds a whole model, not only its weights.")
+    inputs.first.set_input_files(file)
+    expect(dialog.get_by_role("alert")).to_contain_text("holds a whole model")
+    page.wait_for_timeout(100)
+    assert seen["deleted"] == 2, seen
+    # Of a folder, only the card and the weights are sent.
+    seen.update(files=[], fail="")
+    inputs.nth(1).set_input_files(folder)
+    expect(dialog.get_by_label("Name", exact=True)).to_be_focused()
+    assert sorted(seen["files"]) == ["model.toml", "weights.safetensors"], seen["files"]
+    expect(dialog).to_contain_text("2 layers and 23 weights.")
+    expect(dialog).to_contain_text("ReLU is assumed.")
+    expect(dialog.locator(".card-layers tbody tr")).to_have_count(2)
+    expect(dialog.locator(".source").first).to_have_text("Assumed")
+    both(page, "import-review")
+    dialog.get_by_label("Type of net.1").select_option("other")
+    expect(dialog.locator(".source").nth(1)).to_have_text("Set by you")
+    dialog.get_by_role("button", name="Everything is right").click()
+    expect(dialog.get_by_text("Nothing is left as assumed.")).to_be_focused()
+    expect(dialog.locator(".source").first).to_have_text("Set by you")
+    dialog.get_by_label("Activation of net.0").fill("tanh")
+    dialog.get_by_label("Activation of net.0").press("Enter")  # It does not save.
+    dialog.get_by_label("Task").select_option("regression")
+    dialog.get_by_label("Name of input 2").fill("height")
+    dialog.get_by_label("Description").fill("Guesses a price.")
+    assert not seen["saved"]
+    seen["fail_save"] = "That name cannot be a file."
+    dialog.get_by_role("button", name="Save the model").click()
+    expect(dialog.get_by_role("alert")).to_have_text("That name cannot be a file.")
+    dialog.get_by_role("button", name="Save the model").click()
+    expect(dialog).to_have_count(0)
+    card = seen["saved"][-1]["card"]
+    assert seen["saved"][-1]["name"] == "tiny" and card["task"] == "regression" and card["description"] == "Guesses a price." and card["inputs"] == ["a", "height", "c", "d"], card
+    assert [(x["type"], x.get("activation"), x["source"]) for x in card["network"]["layers"]] == [("linear", "tanh", "user"), ("other", None, "user")], card
+    assert seen["deleted"] == 2, "a saved import is not deleted"
+    expect(page.locator(".top .model select")).to_be_focused()
+    # A large network shows what is assumed, and the rest folded. Dropped, and in Catalan.
+    seen.update(count=200, files=[])
+    page.locator(".language").select_option("ca")
+    page.get_by_role("button", name="Importa un model").click()
+    dialog = page.get_by_role("dialog", name="Importa un model")
+    both(page, "import-choose-ca")
+    dialog.locator(".drop").evaluate("""el => { const data = new DataTransfer(); data.items.add(new File(['x'], 'big.safetensors'))
+        el.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: data })) }""")
+    expect(dialog.locator(".card-layers tbody tr")).to_have_count(40)
+    expect(dialog.get_by_text("Les altres 160 capes")).to_be_visible()
+    both(page, "import-large-ca")
+    dialog.get_by_text("Les altres 160 capes").click()
+    expect(dialog.locator(".card-layers tbody tr")).to_have_count(90)
+    dialog.get_by_role("button", name="Mostra'n 50 més de 110").click()
+    expect(dialog.locator(".card-layers tbody tr")).to_have_count(140)
+    dialog.locator(".card-layers").first.scroll_into_view_if_needed()
+    fits(page, "large")
+    dialog.get_by_role("button", name="Cancel·la").click()
+    expect(dialog).to_have_count(0)
+    page.wait_for_timeout(100)
+    assert seen["deleted"] == 3, seen
+    # A 2D MLP has no card, and its name is taken.
+    seen.update(exists=True, files=[])
+    page.get_by_role("button", name="Importa un model").click()
+    dialog.locator("input[type=file]").first.set_input_files(file)
+    expect(dialog.get_by_label("Nom", exact=True)).to_have_value("mlp-2d-2")
+    expect(dialog).to_contain_text("Ja hi ha un model que es diu «mlp-2d»")
+    expect(dialog.locator(".card-layers")).to_have_count(0)
+    both(page, "import-mlp-ca")
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(100)
+    assert seen["deleted"] == 4, seen
+    shutil.rmtree(folder.parent)
+
+
+def unmeasured(page, expect):
+    """A model that is not measured: its card, saving without evaluating, and rounds with an LLM."""
+    real = json.load(urlopen(BASE + "/api/models/mlp-2d"))
+    original = {**real["versions"][0], "evaluation": {}}
+    info = {**real, "name": ODD, "sha256": "b" * 64, "view": {}, "metrics": [], "versions": [original], "origin": None, "weight_tokens": 100,
+            "can": {"run": False, "measure": False, "inspect": False, "examples": False, "halves": False}, **opened()}
+    asked = {"evaluate": [], "preview": [], "versions": [], "card": []}
+    change = {"param": "net.1.bias", "index": [0], "before": 0, "after": 1, "author": "llm", "proposed": None, "reason": "r"}
+    made_up_llm(page, expect, change)
+
+    def handle(route):
+        request = route.request
+        url = urlparse(request.url)
+        path = unquote(url.path).split(f"/api/models/{ODD}")[1]
+        if not path:
+            return route.fulfill(json=info)
+        if path == "/run":
+            return route.fulfill(json=None)
+        if path == "/card":
+            asked["card"].append(request.post_data_json["card"])
+            info.update(card=asked["card"][-1], notes=info["notes"][1:])
+            return route.fulfill(json=info)
+        if path == "/preview":
+            asked["preview"].append(request.post_data_json)
+            return route.fulfill(json={"id": "p", "local": False, "url": "https://api.anthropic.com/v1/messages", "request": {"messages": []}})
+        if path == "/evaluate":
+            asked["evaluate"].append(request.post_data_json)
+            return route.fulfill(json={"id": "e", "status": "done", "progress": 1, "error": None,
+                                       "result": {"evaluation": f"{len(asked['evaluate']):032x}", "val": None}})
+        if path == "/versions":
+            asked["versions"].append(request.post_data_json)
+            v = {**original, "id": f"v{len(info['versions'])}", "name": request.post_data_json["name"] or f"Version {len(info['versions'])}",
+                 "parent": "original", "changes": [change]}
+            info["versions"] = [*info["versions"], v]
+            return route.fulfill(json=v)
+        if path == "/diff":
+            return route.fulfill(json={"params": {}})
+        shape = next(p["shape"] for x in info["structure"]["layers"] for p in x["params"] if p["name"] == path.split("/")[4])
+        t = torch.full(shape, 0.1)
+        if path.endswith("/map"):
+            return route.fulfill(json=summarise(t, 32, 32))
+        t = t.reshape(len(t), -1)
+        route.fulfill(json={"shape": list(t.shape), "row": 0, "col": 0, "window": 32, "max": 0.1, "values": t.tolist()})
+
+    page.route(lambda u: u.endswith("/api/models"), lambda r: r.fulfill(json=["mlp-2d", ODD]))
+    page.route(lambda u: f"/api/models/{ODD}" in unquote(u), handle)
+    page.goto(BASE)
+    expect(page.locator("svg.net")).to_be_visible()
+    expect(page.get_by_role("button", name="Card")).to_have_count(0)  # The 2D MLP has none.
+    page.locator(".model select").select_option(ODD)
+    evaluation = page.locator(".evaluation")
+    expect(evaluation.get_by_text("Not measured", exact=True)).to_be_visible()
+    expect(evaluation.locator("table")).to_have_count(0)
+    expect(page.locator(".vscore")).to_have_count(0)
+    expect(page.locator(".card-bar")).to_contain_text("Some of what is shown of this network is assumed.")
+    both(page, "unmeasured-structure")
+    # The card, from the keyboard. A confirmed one leaves no note about what is assumed.
+    page.get_by_role("button", name="Review it").focus()
+    page.keyboard.press("Enter")
+    dialog = page.get_by_role("dialog", name=f"Card of {ODD}")
+    expect(dialog.get_by_role("button", name="Save the card")).to_be_disabled()
+    both(page, "card")
+    dialog.get_by_role("button", name="Everything is right").click()
+    dialog.get_by_role("button", name="Save the card").click()
+    expect(dialog).to_have_count(0)
+    assert asked["card"][0]["network"]["layers"][0]["source"] == "user", asked["card"]
+    expect(page.locator(".card-bar p")).to_have_count(0)
+    # A round with an LLM: nothing to automate, and it says what goes and that its effect is not measured.
+    page.get_by_role("tab", name="Proposal").click()
+    ask = page.locator(".ask-slot")
+    expect(ask.get_by_role("button", name="Automatic")).to_have_count(0)
+    expect(ask.get_by_text("Criteria")).to_have_count(0)
+    ask.get_by_label("Goal for the LLM").fill("Halve it")
+    ask.get_by_role("button", name="Review the request").click()
+    expect(ask.locator(".preview")).to_contain_text("The network is not run, so no effect of any change is measured or sent.")
+    ask.get_by_role("button", name="Send to api.anthropic.com").click()
+    rounds = page.locator(".rounds tbody tr")
+    expect(rounds).to_have_count(1)
+    expect(page.get_by_role("heading", name="Rounds", exact=True)).to_be_visible()
+    assert asked["preview"][0]["auto"] is None and asked["preview"][0]["evaluation"] is None and len(asked["evaluate"]) == 1, asked
+    bar = page.locator("footer.bar")
+    expect(bar).to_contain_text("Nothing has been measured.")
+    expect(bar.get_by_role("button", name=re.compile("Evaluate"))).to_have_count(0)
+    expect(evaluation.locator("h2")).to_have_text("Evaluation of the patch")
+    expect(evaluation.locator(".warn")).to_have_count(0)
+    both(page, "unmeasured-proposal")
+    # The next one carries the current patch and the earlier round.
+    expect(ask).to_contain_text("The LLM will get the current patch, whose effect is not measured.")
+    ask.get_by_role("button", name="Review another round").click()
+    expect(ask.locator(".preview")).to_contain_text("the current patch")
+    body = asked["preview"][1]
+    assert body["evaluation"] == f"{2:032x}" and body["history"] == [f"{1:032x}"] or body["history"] == [body["evaluation"]], body
+    ask.get_by_role("button", name="Don't send it").click()
+    # Restoring a round.
+    page.get_by_role("button", name=re.compile("^Remove .* from the patch$")).click()
+    page.get_by_role("button", name="Restore round 1").click()
+    expect(bar).to_contain_text("Round restored.")
+    expect(bar).not_to_contain_text("Evaluate it again")
+    # Ctrl + Enter does nothing; Ctrl + S saves.
+    before = len(asked["evaluate"])
+    page.get_by_role("tab", name="Proposal").focus()
+    page.keyboard.press("Control+Enter")
+    page.wait_for_timeout(100)
+    assert len(asked["evaluate"]) == before and not asked["versions"], asked
+    page.keyboard.press("Control+s")
+    expect(bar).to_contain_text("Version 1 saved. Nothing has been measured.")
+    assert asked["versions"][0]["evaluation"] == f"{before + 1:032x}", asked
+    expect(page.locator(".vscore")).to_have_count(0)
+    both(page, "unmeasured-saved")
+    page.locator(".language").select_option("ca")
+    expect(evaluation.get_by_text("Sense mesurar", exact=True)).to_be_visible()
+    page.get_by_role("tab", name="Estructura").click()
+    page.get_by_role("button", name="Fitxa").click()
+    both(page, "card-ca")
+    page.keyboard.press("Escape")
+    page.get_by_role("tab", name="Proposta").click()
+    fits(page, "proposal-ca")
+    both(page, "unmeasured-proposal-ca")
 
 
 def made_up_llm(page, expect, change):
