@@ -18,7 +18,7 @@ from .i18n import both, speak, tr
 from .llm import CACHE_WRITE, LLM, MAX_TOKENS, Failure, Reply, Task, check_fits
 from .matrices import refs_of
 from .protocol import Request, converse, read_proposal
-from .results import score, summary
+from .results import score, summary, told
 from .store import Problem, Workspace, drain, resolve
 
 PAUSE = 5  # Seconds before retrying a failed request. Doubles with each consecutive error, up to a minute.
@@ -89,6 +89,10 @@ class Late(Exception):
     """Time ran out while working on a round."""
 
 
+class Changed(Problem):
+    """The network or the evaluation is not the one the run started with."""
+
+
 class Run:
     """Iterates unattended, proposing patches, up to the target or until a limit trips."""
 
@@ -98,6 +102,7 @@ class Run:
                  record: Callable[..., dict[str, Any]]):
         self.id, self.w, self.llm, self.spec = uuid.uuid4().hex, w, llm, spec
         self.keep, self.record = keep, record
+        self._definitions = w.adapter.definitions() if hasattr(w.adapter, "definitions") else []
         known = {m["id"]: m for m in self.metrics()}
         ids = [c["metric"] for c in spec["criteria"]]
         if any(i not in known for i in ids):
@@ -167,7 +172,16 @@ class Run:
         return next(m["label"] for m in self.metrics() if m["id"] == metric)
 
     def metrics(self) -> list[dict[str, Any]]:
-        return self.w.adapter.metrics()
+        live = self.w.adapter.metrics()
+        # With those of the start: the files may change meanwhile, and the adapter then knows none until it runs again.
+        have = {m["id"] for m in live}
+        return [*live, *told([m for m in self._definitions if m["id"] not in have])]
+
+    def _same(self, e: dict[str, Any]) -> None:
+        if any(e[k].get("measured_with") != self.ref["val"].get("measured_with") for k in ("val", "explore", "confirm") if k in e):
+            raise Changed("The network or the evaluation changed during the iteration, so the results cannot be compared. Start it again.",
+                          "La xarxa o l'avaluació han canviat durant la iteració, i els resultats no es poden comparar. Torna-la a començar.",
+                          409)
 
     def setup(self) -> None:
         """Sets `ref`, what results are compared with, and `best`, the starting point."""
@@ -222,8 +236,10 @@ class Run:
         new = resolve(state, ops, changes, excluded)
         # A slow measurement does not have to end for the run to be stopped or be out of time.
         tick = (lambda _: self.on_time()) if self.w.adapter.can.on_demand else None
-        return {**e, "val": drain(self.w.adapter.evaluate(new, "val"), tick),
-                **(parts_of(self.w, new, tick) if self.spec.get("tools") else {})}
+        e = {**e, "val": drain(self.w.adapter.evaluate(new, "val"), tick),
+             **(parts_of(self.w, new, tick) if self.spec.get("tools") else {})}
+        self._same(e)
+        return e
 
     def guard(self, *es: dict[str, Any] | None) -> None:
         """The matrices of these rounds are not deleted to free space, until the next iteration on this model."""
@@ -404,6 +420,9 @@ class Run:
                 self.record(s, text, reply.text, summary, tr("Time ran out.", "S'ha acabat el temps."), steps=self.steps)
                 return self.finish("time", "Time ran out while the last proposal was being measured.",
                                    "S'ha acabat el temps mentre es mesurava l'última proposta.")
+            except Changed as x:  # The reply is paid for.
+                self.record(s, text, reply.text, summary, x.message, steps=self.steps)
+                raise
             except Halt:  # The reply is paid for.
                 self.record(s, text, reply.text, summary, tr("Stopped by hand.", "Aturat a mà."), steps=self.steps)
                 raise

@@ -38,6 +38,8 @@ if TYPE_CHECKING:  # At run time it would be a cycle: the library of evaluations
 MAX_CARD = 1_000_000  # Bytes.
 NAMED = 100  # Inputs and internal memories that the LLM is told by name.
 SHOWN = 20  # Examples that the LLM is told one by one.
+TOLD = ("These weights could not be measured: the network or its evaluation failed, or gave values that are not finite. "
+        "The detail is only for the user.")
 
 
 @dataclass
@@ -334,7 +336,7 @@ class Generic:
         info = known or {}
         # Once validation had halves it goes on counting as split until something measures anew: a file edited in the middle of
         # a run must not give the confirmation half to whoever only explores.
-        halves = bool(info.get("halves")) if known else measure and not endpoint and self._halved
+        halves = bool(info.get("halves")) if known else measure and self._halved
         local = run and not endpoint and bool(info.get("sizes", {}).get("val"))
         return Can(run=run, measure=measure, inspect=local, examples=any(m["id"] == BROKEN for m in info.get("metrics", [])),
                    halves=halves, on_demand=True)
@@ -459,6 +461,12 @@ class Generic:
         if self.can.measure and self._known_info() is None:
             self.info()
 
+    def _private(self, e: Problem, evaluation: dict[str, Any] | None) -> Problem:
+        """Code and servers of the user see data that an LLM must not, and may quote it in what they print or raise."""
+        if self.card.network.kind == "python" or evaluation and evaluation["kind"] != "builtin":
+            e.told = TOLD
+        return e
+
     def evaluate(self, state: weights.State, split: str, part: str | None = None) -> Generator[float, None, dict[str, Any]]:
         yield 0.0
         evaluation = self._measuring()
@@ -466,9 +474,12 @@ class Generic:
         try:
             bench = remote or self._built_bench(evaluation)
             if remote or self._known_info() is None:  # A server is asked each time: its version is part of what measures.
-                self._keep_info(evaluation, bench.info())
+                # Loading the code of the user may take as long as measuring, and has to be cancelled alike.
+                self._keep_info(evaluation, remote.info() if remote else (yield from bench.informing()))
             measured_with = self.measured_with  # Before measuring: a file edited meanwhile is another one.
             raw = yield from bench.evaluate(state, split, part)
+        except Problem as e:
+            raise self._private(e, evaluation)
         finally:
             if remote:
                 remote.close()
@@ -489,6 +500,10 @@ class Generic:
         """The metrics with their texts in both languages."""
         with suppress(Problem):
             self.prepare()
+        return self.known_definitions()
+
+    def known_definitions(self) -> list[dict[str, Any]]:
+        """As `definitions`, without running anything to learn them."""
         return (self._known_info() or {}).get("metrics", [])
 
     def metrics(self) -> list[dict[str, Any]]:
@@ -503,14 +518,21 @@ class Generic:
     def _inside(self) -> Any:
         return self._built_bench(self._measuring())
 
+    def _look(self, method: str, *args: Any) -> Any:
+        """What the tools of an LLM look at."""
+        try:
+            return getattr(self._inside(), method)(*args)
+        except Problem as e:
+            raise self._private(e, self._usable())
+
     def exploration(self) -> tuple[torch.Tensor, list[str]]:
-        return self._inside().exploration()
+        return self._look("exploration")
 
     def activations(self, state: weights.State, layer: str, x: torch.Tensor) -> torch.Tensor:
-        return self._inside().activations(state, layer, x)
+        return self._look("activations", state, layer, x)
 
     def influence(self, state: weights.State, layer: str) -> torch.Tensor:
-        return self._inside().influence(state, layer)
+        return self._look("influence", state, layer)
 
     def example(self, state: weights.State, layer: str, id: int) -> dict[str, Any]:
         return self._inside().example(state, layer, id)

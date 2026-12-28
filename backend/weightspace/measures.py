@@ -35,7 +35,9 @@ def defined(adapter: Adapter, ids: list[str]) -> list[dict[str, Any]]:
     """Definitions for figures that came without them: those of the model for the ids it knows, plain ones for the rest."""
     if not ids:
         return []
-    known = {m["id"]: m for m in definitions(adapter)}
+    # Only what is already known: showing a model asks for this, and it must not run anything.
+    have = adapter.known_definitions() if hasattr(adapter, "known_definitions") else adapter.metrics()
+    known = {m["id"]: m for m in have}
     return [known.get(k) or check_metrics([{"id": k}])[0] for k in ids]
 
 

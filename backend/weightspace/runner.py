@@ -103,7 +103,10 @@ class Runner:
     # The methods of `Bench`.
 
     def info(self) -> dict[str, Any]:
-        info = _drain(self._call("info"))
+        return _drain(self.informing())
+
+    def informing(self) -> Generator[float, None, dict[str, Any]]:
+        info = yield from self._call("info")
         return {**info, "metrics": self.metrics} if self.metrics else info
 
     def evaluate(self, state, split: str, part: str | None = None) -> Generator[float, None, dict]:
@@ -178,7 +181,7 @@ class Runner:
             if x is not None:
                 tensors["x"] = x.detach().cpu().clone()
             if tensors:
-                torch.save(tensors, given)
+                _save(tensors, given)
             out.unlink(missing_ok=True)
             process.printed.clear()
             message = {"method": method, "lang": lang(), "args": args, "tensors": str(given) if tensors else None, "out": str(out)}
@@ -211,7 +214,7 @@ class Runner:
         weights = folder / "original.pt"
         if not weights.exists():
             part = folder / "original.part"  # So that one half written is never taken for the whole.
-            torch.save({"state": _own(self.state), "buffers": _own(self.buffers)}, part)
+            _save({"state": _own(self.state), "buffers": _own(self.buffers)}, part)
             part.replace(weights)
         args = [python, *(["-P"] if version >= (3, 11) else []), str(CHILD)]
         with self._guard:
@@ -375,6 +378,15 @@ def _drain(steps: Generator) -> Any:
             next(steps)
         except StopIteration as end:
             return end.value
+
+
+def _save(tensors: dict[str, Any], path: Path) -> None:
+    try:
+        torch.save(tensors, path)
+    except (OSError, RuntimeError):  # PyTorch gives either.
+        raise Problem(f"The weights could not be written to {path.parent} to run them. Check that there is free disk space.",
+                      f"No s'han pogut escriure els pesos a {path.parent} per executar-los. Comprova que hi hagi espai lliure al disc.",
+                      507) from None
 
 
 def _own(state: dict[str, Tensor]) -> dict[str, Tensor]:

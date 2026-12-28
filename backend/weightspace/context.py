@@ -53,6 +53,8 @@ def measure_part(w: Workspace, state: State, part: str, tick: Callable[[float], 
     be measured gives an empty one."""
     if not w.adapter.can.measure:
         return {}
+    if hasattr(w.adapter, "prepare"):
+        w.adapter.prepare()  # Its files may have changed, and only running tells again whether there are halves.
     return drain(w.adapter.evaluate(state, "val", **({"part": part} if w.adapter.can.halves else {})), tick)
 
 
@@ -264,7 +266,7 @@ class Context:
         return "\n".join([title, *map(line, past)]) if past else ""
 
     def _said(self) -> str:
-        return f"Your last reply was not valid: {self._error.message}" if self._error else ""
+        return f"Your last reply was not valid: {self._error.told or self._error.message}" if self._error else ""
 
     def _goal(self) -> str:
         return f"User's goal: {self.goal}"
@@ -297,7 +299,7 @@ class Context:
                               "effect": a.llm_effect(self._ref, e["val"])}
 
             examples = getattr(a, "llm_data", None)
-            return {"goal": self.goal, "language": self.language, "criteria": self._criteria, "error": self._error.message if self._error else "",
+            return {"goal": self.goal, "language": self.language, "criteria": self._criteria, "error": self._error.told or self._error.message if self._error else "",
                     "layers": [as_told(x) for x in a.structure()["layers"]], "metrics": scores(self._ref),
                     "examples": examples(self._ref) if examples else [], "best": told(best), "previous": told(last),
                     "history": [told(e) for e in history], "discarded": [{"param": c["param"], "index": c["index"]} for c in self.excluded],
