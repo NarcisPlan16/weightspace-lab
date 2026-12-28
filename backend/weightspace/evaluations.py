@@ -218,10 +218,10 @@ def slug(name: str) -> str:
     return f"{out}-1" if out in package.RESERVED else out
 
 
-def _files(folder: Path) -> list[Path]:
-    """Its files, without hidden ones nor what Python leaves."""
+def files_of(folder: Path) -> list[Path]:
+    """Its files, without hidden ones nor what Python leaves nor, in a folder called `cache`, what its code does."""
     found = (p for p in folder.rglob("*") if p.is_file())
-    return sorted(p for p in found if not any(x.startswith(".") or x == "__pycache__" for x in p.relative_to(folder).parts))
+    return sorted(p for p in found if not any(x.startswith(".") or x in ("__pycache__", "cache") for x in p.relative_to(folder).parts))
 
 
 def read_folder(folder: Path, file: str = FILE) -> dict[str, Any]:
@@ -275,7 +275,7 @@ class Evaluations:
         out = {"id": id, "name": id, "description": "", "task": "", "kind": "python" if (folder / CODE).is_file() else "builtin",
                "data": None, "bytes": 0, "path": str(folder), "spec": {}, "error": None}
         try:
-            files = _files(folder)
+            files = files_of(folder)
             out["bytes"] = sum(p.stat().st_size for p in files)
             spec = self.spec(id)[0]
             out |= {k: spec[k] for k in ("name", "description", "task")}
@@ -312,14 +312,15 @@ class Evaluations:
         if spec["endpoint"]:
             return {"url": spec["endpoint"]["url"]}
         code = {p.relative_to(folder).as_posix(): p.read_bytes().replace(b"\r\n", b"\n").decode("utf-8", "replace")
-                for p in _files(folder) if p.suffix.lower() == ".py"}
+                for p in files_of(folder) if p.suffix.lower() == ".py"}
         return {"task": spec["task"], "targets": spec["targets"], "options": spec["options"], "code": code}
 
     def _fingerprint(self, spec: dict[str, Any], folder: Path) -> str:
         value = self._recipe(spec, folder)
         if not spec["endpoint"]:
-            # Without “data”, what evaluation.py loads is likely one of the data files of its folder.
-            paths = [located(folder, spec["data"])] if spec["data"] else [p for p in _files(folder) if p.suffix.lower() in DATA]
+            paths = [located(folder, spec["data"])] if spec["data"] else []
+            if value["code"]:  # It may read any file of its folder, in any format.
+                paths += [p for p in files_of(folder) if p.name != FILE and p.suffix.lower() != ".py" and p not in paths]
             value["data"] = [self._digest(p) for p in paths]
         return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
 
@@ -432,7 +433,7 @@ class Evaluations:
             name = self.free_name(now["name"])
 
             def fill(copy: Path) -> None:
-                package.room(copy, sum(p.stat().st_size for p in _files(folder)))
+                package.room(copy, sum(p.stat().st_size for p in files_of(folder)))
                 shutil.copytree(folder, copy, ignore=_HIDDEN, dirs_exist_ok=True)
                 if now["spec"]:  # One with errors is copied as it is.
                     self._replace_spec(copy, now["spec"] | {"name": name})

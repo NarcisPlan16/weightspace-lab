@@ -86,6 +86,7 @@ def loss(output, data):
 - `data` has only the examples asked for: `data.x`, `data.y`, `data.group`, `data.ids` (the position of each one in its split) and `data["name"]` for other arrays of the file with one row per example.
 - `ctx` has `ctx.folder`, `ctx.options` (the `[options]` table of `evaluation.toml`), `ctx.split`, `ctx.part` and `ctx.progress(0..1)`.
 - `Metric`, `Result`, `torch` and `np` are already there. `from weightspace_eval import Metric, Result` also works.
+- If the code writes files to reuse them later, it should do so in a `cache` folder inside its own. Any other file of the folder counts as part of the evaluation: when it changes, the earlier results are kept apart.
 - If every example has `ok`, the app adds the **broken examples** metric itself.
 
 It runs in a process of its own with a time limit, 600 s by default (**Time limit of one measurement**). Read [Security](#security).

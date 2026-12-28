@@ -233,13 +233,12 @@ class Generic:
 
     def _signature(self, evaluation: dict[str, Any] | None) -> list[Any]:
         """Changes when a file that what computes depends on does."""
-        from .evaluations import is_absolute
+        from .evaluations import files_of, is_absolute
 
         out = [_stamp(self.card_path), *map(_stamp, self._code().values())]
         if evaluation:
             folder = Path(evaluation["path"])
-            out += [_stamp(p) for p in sorted(folder.rglob("*"))
-                    if p.is_file() and "__pycache__" not in p.parts and not p.name.startswith(".")]
+            out += [_stamp(p) for p in files_of(folder)]
             data = evaluation["spec"].get("data")
             if data and is_absolute(data):
                 out.append(_stamp(Path(data)))

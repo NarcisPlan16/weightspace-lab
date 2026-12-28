@@ -326,3 +326,19 @@ def test_no_path_of_this_computer_leaves_it(lib, tmp_path):
     assert lib.add(tmp_path / "here") == ("far", False)  # On the same computer it is the one there is.
     other = Evaluations(tmp_path / "other")
     assert "Torna a triar les dades" in other.show(other.add(tmp_path / "elsewhere")[0])["error"]
+
+
+def test_code_counts_every_file_it_may_read(tmp_path):
+    root = tmp_path / "evaluations"
+    folder = root / "own"
+    folder.mkdir(parents=True)
+    (folder / "evaluation.toml").write_text('format = 1\nname = "Own"\n', "utf-8")
+    (folder / "evaluation.py").write_text("METRICS = []\ndef evaluate(net, data, ctx): ...\n", "utf-8")
+    (folder / "x.npy").write_bytes(b"1")
+    library = Evaluations(root)
+    first = library.fingerprint("own")
+    (folder / "cache").mkdir()
+    (folder / "cache" / "made.bin").write_bytes(b"what its code keeps for later")
+    assert library.fingerprint("own") == first
+    (folder / "x.npy").write_bytes(b"22")
+    assert library.fingerprint("own") != first

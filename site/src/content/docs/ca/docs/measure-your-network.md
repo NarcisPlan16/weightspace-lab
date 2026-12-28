@@ -86,6 +86,7 @@ def loss(output, data):
 - `data` té només els exemples demanats: `data.x`, `data.y`, `data.group`, `data.ids` (la posició de cadascun dins la seva part) i `data["nom"]` per a les altres taules del fitxer amb una fila per exemple.
 - `ctx` té `ctx.folder`, `ctx.options` (la taula `[options]` d'`evaluation.toml`), `ctx.split`, `ctx.part` i `ctx.progress(0..1)`.
 - `Metric`, `Result`, `torch` i `np` ja hi són. `from weightspace_eval import Metric, Result` també funciona.
+- Si el codi desa fitxers per reaprofitar-los, que ho faci en una carpeta `cache` dins la seva. Qualsevol altre fitxer de la carpeta compta com a part de l'avaluació: si canvia, els resultats anteriors queden a part.
 - Si tots els exemples tenen `ok`, l'aplicació hi afegeix la mètrica d'**exemples espatllats**.
 
 S'executa en un procés a part amb un temps màxim, 600 s per defecte (**Temps màxim d'una mesura**). Llegeix [Seguretat](#seguretat).
