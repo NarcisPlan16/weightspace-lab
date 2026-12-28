@@ -1,41 +1,50 @@
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { call, matrixSlice, type DraftOp, type Layer, type Model, type Slice } from './api'
+import { call, matrixSlice, type DraftOp, type Layer, type Model, type Param, type Slice } from './api'
 import ByHand, { layerTargets, neuronsOf } from './ByHand'
 import { decimal, t } from './i18n'
-import { fmt, inputName, key, mainParam, matrixOf, paramTitle, parseNumber, valueAt, valueName, type Draft } from './model'
+import { activationOf, assumedNote, capital, fmt, inputName, key, mainParam, matrixOf, paramTitle, parseNumber, sizeOf, valueAt, valueName, words, type Changed, type Draft } from './model'
 import { range } from './Network'
+import { ParamNotes, SlicePicker, sliceOf, useSlices } from './Slices'
 
 interface Props {
-  model: Model; version: string; layer: Layer; draft: Draft; focusRow: number | null
+  model: Model; version: string; layer: Layer; draft: Draft; changed: Changed; focusRow: number | null
   onAdd: (ops: DraftOp[]) => void
   onEdit: (c: { param: string; index: number[]; before: number }, after: number) => void
 }
 
 export default function Matrix(p: Props) {
   const { layer, model } = p
+  const slices = useSlices(model)
+  const activation = activationOf(layer)
   return (
     <div className="pane">
       <div className="pane-head">
         <div>
           <h2>{layer.name}</h2>
-          <p className="muted">{layer.type}, {layer.inputs} → {layer.outputs}, {t('activation', 'activació')} {layer.activation}. {t('Double-click or press Enter to edit a weight.', 'Fes doble clic o prem Retorn per editar un pes.')}</p>
+          <p className="muted">{[layer.type, sizeOf(layer), activation && `${t('activation', 'activació')} ${activation}`].filter(Boolean).join(', ')}. {
+            layer.params.some(x => !x.buffer) ? t('Double-click or press Enter to edit a weight.', 'Fes doble clic o prem Retorn per editar un pes.')
+              : !layer.params.length && t('This layer has no parameters of its own.', 'Aquesta capa no té paràmetres propis.')}</p>
+          {activation && layer.source === 'assumed' && <p className="muted small">{assumedNote()}</p>}
         </div>
       </div>
-      <ByHand key={layer.id} name={layer.name} targets={layerTargets(layer)} neurons={neuronsOf(layer)} onAdd={p.onAdd} />
+      <ByHand key={layer.id} name={layer.name} targets={layerTargets(layer)} layer={layer} neurons={neuronsOf(layer)} onAdd={p.onAdd} />
       <div className="matrices">
-        {layer.params.map(x => <Grid key={model.name + p.version + x.name} {...p} param={x.name} title={paramTitle(x.role)} vector={x.shape.length === 1} main={x === mainParam(layer)}
-          cols={x.shape.length === 1 ? () => valueName(x.role) : x.role === 'weight' ? j => inputName(model, layer, j) : j => `${j + 1}`} />)}
+        {layer.params.map(x => <Grid key={model.name + p.version + x.name} {...p} param={x} slice={sliceOf(slices, x).join()} title={paramTitle(x.role)} main={x === mainParam(layer)}
+          cols={x.shape.length < 2 ? () => valueName(x.role) : x.role === 'weight' ? j => inputName(model, layer, j) : j => `${j + 1}`} />)}
       </div>
     </div>
   )
 }
 
-type GridProps = Props & { param: string; title: string; vector: boolean; main: boolean; cols: (j: number) => string }
+type GridProps = Props & { param: Param; slice: string; title: string; main: boolean; cols: (j: number) => string }
 
-function Grid({ model, version, layer, draft, focusRow, onEdit, param, title, vector, main, cols }: GridProps) {
+function Grid({ model, version, layer, draft, changed, focusRow, onEdit, param: p, slice, title, main, cols }: GridProps) {
+  const param = p.name, vector = p.shape.length < 2, readOnly = !!p.buffer
   const [at, setAt] = useState<[number, number]>([0, 0])
-  const [s, setS] = useState<Slice | null>(null)
+  // The window on screen, with the slice it is from: a value is never edited under another one while the next loads.
+  const [got, setGot] = useState<{ s: Slice; slice: string } | null>(null)
+  const s = got?.s ?? null
   const [error, setError] = useState('')
   const [cur, setCur] = useState<[number, number]>([0, 0])
   const [edit, setEdit] = useState<string | null>(null)
@@ -46,10 +55,11 @@ function Grid({ model, version, layer, draft, focusRow, onEdit, param, title, ve
 
   useEffect(() => {
     let live = true
-    call<Slice>(`/models/${model.name}/versions/${version}/params/${param}?row=${at[0]}&col=${at[1]}`)
-      .then(r => { if (live) { setS(r); setError('') } }, e => live && setError(e.message))
+    call<Slice>(`/models/${model.name}/versions/${version}/params/${param}?row=${at[0]}&col=${at[1]}${slice && `&at=${slice}`}`)
+      .then(r => { if (live) { setGot({ s: r, slice }); setError('') } }, e => live && setError(e.message))
     return () => { live = false }
-  }, [model.name, version, param, at])
+  }, [model.name, version, param, at, slice])
+  const rest = got?.slice ? got.slice.split(',').map(Number) : []
   // The values of a proposed matrix come apart. Until then its cells show no number.
   const ref = matrixOf(draft.ops, param)
   const [, redraw] = useState(0)
@@ -58,7 +68,7 @@ function Grid({ model, version, layer, draft, focusRow, onEdit, param, title, ve
     if (!ref || !s) return
     let live = true
     setMissing('')
-    matrixSlice(model.name, ref, s.row, s.col).then(() => live && redraw(n => n + 1), e => live && setMissing(e.message))
+    matrixSlice(model.name, ref, s.row, s.col, rest).then(() => live && redraw(n => n + 1), e => live && setMissing(e.message))
     return () => { live = false }
   }, [model.name, ref, s])
   useEffect(() => {
@@ -73,7 +83,8 @@ function Grid({ model, version, layer, draft, focusRow, onEdit, param, title, ve
     table.current?.querySelector<HTMLElement>('td[tabindex="0"]')?.focus()
   })
 
-  if (error) return <p className="error" role="alert">{error}</p>
+  const picker = <SlicePicker model={model} layer={layer} param={p} changed={changed} />
+  if (error) return <section className="matrix">{picker}<p className="error" role="alert">{error}</p></section>
   if (!s) return <div className="skeleton grid" aria-hidden />
   const [R, C] = s.shape, nr = s.values.length, nc = s.values[0].length
   const byKey = new Map(draft.changes.map(c => [key(c), c]))
@@ -82,10 +93,10 @@ function Grid({ model, version, layer, draft, focusRow, onEdit, param, title, ve
     const c = byKey.get(key({ param, index: index(i, j) }))
     return c ? (c.on ? c.after : s.values[i][j]) : valueAt(draft.ops, param, index(i, j), s.values[i][j])
   }
-  const index = (i: number, j: number) => vector ? [s.row + i] : [s.row + i, s.col + j]
+  const index = (i: number, j: number) => vector ? [s.row + i] : [s.row + i, s.col + j, ...rest]
   const move = (i: number, j: number) => { refocus.current = true; setCur([Math.max(0, Math.min(nr - 1, i)), Math.max(0, Math.min(nc - 1, j))]) }
   const begin = (i: number, j: number, text?: string) => {
-    if (Number.isNaN(patched(i, j))) return
+    if (readOnly || Number.isNaN(patched(i, j))) return
     setCur([i, j]); setBad(false); setWhole(text === undefined)
     setEdit(text ?? decimal(String(Number((byKey.get(key({ param, index: index(i, j) }))?.after ?? patched(i, j)).toFixed(5)))))
   }
@@ -103,10 +114,12 @@ function Grid({ model, version, layer, draft, focusRow, onEdit, param, title, ve
   const errId = `err-${param}`
   return (
     <section className="matrix">
-      <h3>{title} <span className="muted">{vector ? R : `${R} × ${C}`}</span></h3>
+      <h3>{title} <span className="muted">{p.shape.length > 2 ? p.shape.join(' × ') : vector ? R : `${R} × ${C}`}</span></h3>
+      <ParamNotes param={p} />
+      {picker}
       {(R > s.window || C > s.window) && (
         <div className="window">
-          <span>{range('row', s.row, s.row + nr)} {t('of', 'de')} {R}, {range('col', s.col, s.col + nc).toLowerCase()} {t('of', 'de')} {C}</span>
+          <span>{range('row', s.row, s.row + nr, layer)} {t('of', 'de')} {R}, {range('col', s.col, s.col + nc, layer).toLowerCase()} {t('of', 'de')} {C}</span>
           <button className="icon" aria-label={t('Previous rows', 'Files anteriors')} disabled={!s.row} onClick={() => setAt([s.row - s.window, s.col])}><ChevronLeft size={16} className="up" /></button>
           <button className="icon" aria-label={t('Next rows', 'Files següents')} disabled={s.row + nr >= R} onClick={() => setAt([s.row + s.window, s.col])}><ChevronRight size={16} className="up" /></button>
           <button className="icon" aria-label={t('Previous columns', 'Columnes anteriors')} disabled={!s.col} onClick={() => setAt([s.row, s.col - s.window])}><ChevronLeft size={16} /></button>
@@ -115,8 +128,8 @@ function Grid({ model, version, layer, draft, focusRow, onEdit, param, title, ve
       )}
       {ref && missing && <p className="error" role="alert">{missing}</p>}
       <div className="scroll">
-        <table ref={table} role="grid" aria-label={t(`${title} of ${layer.name}`, `${title} de ${layer.name}`)}>
-          <thead><tr><th scope="col">{t('Neuron', 'Neurona')}</th>{s.values[0].map((_, j) => <th scope="col" key={j}>{cols(s.col + j)}</th>)}</tr></thead>
+        <table ref={table} role="grid" aria-readonly={readOnly || undefined} aria-label={t(`${title} of ${layer.name}`, `${title} de ${layer.name}`)}>
+          <thead><tr><th scope="col">{capital(words(layer).row)}</th>{s.values[0].map((_, j) => <th scope="col" key={j}>{cols(s.col + j)}</th>)}</tr></thead>
           <tbody>
             {s.values.map((row, i) => (
               <tr key={i} data-focus={focusRow === s.row + i}>
@@ -126,7 +139,7 @@ function Grid({ model, version, layer, draft, focusRow, onEdit, param, title, ve
                   const v = patched(i, j), waiting = Number.isNaN(v), byOp = !c && !waiting && v !== v0, here = cur[0] === i && cur[1] === j, editing = here && edit !== null
                   const tint = Math.round(34 * Math.abs(v0) / (s.max || 1))
                   return (
-                    <td key={j} tabIndex={here && !editing ? 0 : -1} data-state={c ? (c.on ? 'on' : 'off') : byOp ? 'on' : undefined}
+                    <td key={j} tabIndex={here && !editing ? 0 : -1} aria-readonly={readOnly || undefined} data-state={c ? (c.on ? 'on' : 'off') : byOp ? 'on' : undefined}
                       style={c?.on || byOp ? undefined : { background: `color-mix(in oklab, var(${v0 < 0 ? '--c0' : '--c1'}) ${tint}%, var(--surface))` }}
                       onFocus={() => { if (!editing && !here) setCur([i, j]) }} onDoubleClick={() => begin(i, j)}
                       onKeyDown={e => {
@@ -139,7 +152,7 @@ function Grid({ model, version, layer, draft, focusRow, onEdit, param, title, ve
                         else if (/^[\d,.\-]$/.test(e.key) && !e.ctrlKey && !e.metaKey) { e.preventDefault(); begin(i, j, e.key) }
                       }}>
                       {editing
-                        ? <input autoFocus onFocus={e => whole && e.target.select()} value={edit!} inputMode="decimal" aria-label={t(`New value, neuron ${s.row + i + 1}, ${cols(s.col + j)}`, `Valor nou, neurona ${s.row + i + 1}, ${cols(s.col + j)}`)}
+                        ? <input autoFocus onFocus={e => whole && e.target.select()} value={edit!} inputMode="decimal" aria-label={t(`New value, ${words(layer).row} ${s.row + i + 1}, ${cols(s.col + j)}`, `Valor nou, ${words(layer).row} ${s.row + i + 1}, ${cols(s.col + j)}`)}
                             aria-invalid={bad} aria-describedby={errId} onChange={e => { setEdit(e.target.value); setBad(false) }}
                             onBlur={() => commit(false)}
                             onKeyDown={e => {

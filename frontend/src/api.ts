@@ -6,8 +6,9 @@ export interface Change {
   author: Author; proposed: number | null; reason: string
 }
 export interface DraftChange extends Change { on: boolean }
-/** A change by blocks: `rows` and `cols` leave out the end, and a bias has no `cols`. */
-export type Op = { param: string; rows: [number, number]; cols: [number, number] | null; author: Author; reason: string } & (
+/** A change by blocks: `rows` and `cols` leave out the end, and a bias has no `cols`. A tensor of more than two dimensions
+    also has `rest`, one range per remaining dimension. */
+export type Op = { param: string; rows: [number, number]; cols: [number, number] | null; rest?: [number, number][]; author: Author; reason: string } & (
   | { op: 'set' | 'mul' | 'add'; value: number | number[] }
   /** The whole parameter replaced by a stored matrix. `count`: the weights that change; `top`: the biggest change. */
   | { op: 'matrix'; value: null; ref: string; count?: number; top?: { index: number[]; before: number; after: number } })
@@ -48,11 +49,13 @@ export interface Version {
   trace?: TraceStep[]
 }
 export type TraceStep = Pick<Version, 'id' | 'name' | 'created' | 'changes' | 'ops'>
-/** A tensor of a layer. `role` is "weight", "bias" or another word; a matrix "weight" is [outputs, inputs]. */
-export interface Param { name: string; role: string; shape: number[] }
+/** A tensor of a layer. `role` is "weight", "bias" or another word; a matrix "weight" is [outputs, inputs]. A `buffer`
+    is an internal memory, which is never edited; `shared` are other names of the same tensor. */
+export interface Param { name: string; role: string; shape: number[]; buffer?: boolean; shared?: string[] }
+/** `inputs` and `outputs` are null when the tensors do not say them. `source` says whether something is a guess. */
 export interface Layer {
-  id: string; name: string; type: string; inputs: number; outputs: number
-  activation: string; size: number; params: Param[]
+  id: string; name: string; type: string; inputs: number | null; outputs: number | null
+  activation: string; source?: 'recognised' | 'assumed' | 'user'; size: number; params: Param[]
 }
 /** The model in nested blocks. A `repeat` stands for as many identical blocks as children it has. */
 export type Block =
@@ -115,13 +118,14 @@ export interface Origin extends Measured {
   reference: Measured; verdict: Verdict; proposals: Proposal[]; created: string
 }
 
-/** The values of stored matrices, as they are asked for. A ref names its content, so they never go stale. */
+/** The values of stored matrices, as they are asked for. A ref names its content, so they never go stale. `at` is the
+    position in the third dimension and on. */
 const stored = new Map<string, number[][]>()
-export const matrixValue = (ref: string, i: number, j = 0): number | undefined => stored.get(ref)?.[i]?.[j]
-export async function matrixSlice(model: string, ref: string, row: number, col: number) {
-  const s = await call<Slice>(`/models/${model}/matrices/${ref}?row=${row}&col=${col}`)
-  if (!stored.has(ref)) stored.set(ref, [])
-  const m = stored.get(ref)!
+export const matrixValue = (ref: string, i: number, j = 0, at: number[] = []): number | undefined => stored.get(`${ref}|${at}`)?.[i]?.[j]
+export async function matrixSlice(model: string, ref: string, row: number, col: number, at: number[] = []) {
+  const s = await call<Slice>(`/models/${model}/matrices/${ref}?row=${row}&col=${col}${at.length ? `&at=${at}` : ''}`)
+  if (!stored.has(`${ref}|${at}`)) stored.set(`${ref}|${at}`, [])
+  const m = stored.get(`${ref}|${at}`)!
   s.values.forEach((r, i) => r.forEach((v, j) => { (m[s.row + i] ??= [])[s.col + j] = v }))
   return s
 }

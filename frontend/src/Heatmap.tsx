@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
-import { call } from './api'
+import { call, type Layer, type Model, type Param } from './api'
 import { grouped, t } from './i18n'
-import { fmt, plural, type Changed, type Draft } from './model'
+import { fmt, layerOf, paramOf, plural, words, type Changed, type Draft } from './model'
 import { range } from './Network'
+import { modelNamed, ParamNotes, SlicePicker, sliceOf, useSlices } from './Slices'
 
 const STRONGEST = 80  // Percent of the data colour. Up to here the dark ink keeps a 4.5:1 contrast on it.
 
@@ -16,17 +17,21 @@ const top = (...ms: MapData[]) => Math.max(...ms.flatMap(m => m.mean.flat()).map
 export function BeforeAfter({ model, version, param, matrix, bias }: { model: string; version: string; param: string; matrix: string; bias: boolean }) {
   const [maps, setMaps] = useState<MapData[] | null>(null)
   const [error, setError] = useState('')
+  const info = modelNamed(model), layer = layerOf(info, param), tensor = paramOf(info, param), w = words(layer)
+  const slice = sliceOf(useSlices(info), tensor).join()
+  // While another slice loads, the maps on screen stay, so that the focus does too.
   useEffect(() => {
     let live = true
-    setMaps(null); setError('')
-    Promise.all([`versions/${version}/params/${param}`, `matrices/${matrix}`].map(x => call<MapData>(`/models/${model}/${x}/map?rows=16&cols=16`)))
+    setError('')
+    Promise.all([`versions/${version}/params/${param}`, `matrices/${matrix}`].map(x => call<MapData>(`/models/${model}/${x}/map?rows=16&cols=16${slice && `&at=${slice}`}`)))
       .then(ms => live && setMaps(ms), e => live && setError(e.message))
     return () => { live = false }
-  }, [model, version, param, matrix])
+  }, [model, version, param, matrix, slice])
   if (error) return <p className="error" role="alert">{error}</p>
   if (!maps) return <p className="muted" role="status">{t('Loading…', 'Carregant…')}</p>
   const strongest = top(...maps), [m] = maps, zones = m.rows.length <= m.shape[0] || m.cols.length <= m.shape[1]
   return <div className="twin">
+    <SlicePicker model={info} layer={layer} param={tensor} />
     {maps.map((x, k) => {
       const name = k ? t('After', 'Després') : t('Before', 'Abans')
       return <figure key={k}>
@@ -37,13 +42,13 @@ export function BeforeAfter({ model, version, param, matrix, bias }: { model: st
         </div>
       </figure>
     })}
-    <p className="muted small">{bias ? t('Rows: neurons.', 'Files: neurones.') : t('Rows: neurons. Columns: inputs.', 'Files: neurones. Columnes: entrades.')} {t('Orange, positive; teal with “−”, negative. The darker, the further from zero.', 'Taronja, positiu; verd blavós amb «−», negatiu. Com més fosc, més lluny de zero.')}
+    <p className="muted small">{t(`Rows: ${w.rows}.`, `Files: ${w.rows}.`)}{!bias && t(` Columns: ${w.cols}.`, ` Columnes: ${w.cols}.`)} {t('Orange, positive; teal with “−”, negative. The darker, the further from zero.', 'Taronja, positiu; verd blavós amb «−», negatiu. Com més fosc, més lluny de zero.')}
       {zones && ` ${t('Each cell is the mean of a zone.', "Cada casella és la mitjana d'una zona.")}`} {t(`Strongest colour: ±${fmt(strongest)}.`, `Color més intens: ±${fmt(strongest)}.`)}</p>
   </div>
 }
 
 interface Props {
-  model: string; version: string; param: string; title: string; changed: Changed; draft: Draft
+  model: Model; version: string; layer: Layer; param: Param; title: string; changed: Changed; draft: Draft
   /** What the only column of a vector holds; a matrix has none. */
   column?: string
   /** The one that gets the focus on entering the layer. */
@@ -53,20 +58,22 @@ interface Props {
   onOpen: (row: number, col: number) => void
 }
 
-export default function Heatmap({ model, version, param, column, main, title, changed, draft, back, onOpen }: Props) {
-  const vector = column !== undefined
-  const [got, setGot] = useState<{ of: string; m: MapData } | null>(null)
+export default function Heatmap({ model, version, layer, param: tensor, column, main, title, changed, draft, back, onOpen }: Props) {
+  const vector = column !== undefined, param = tensor.name
+  const slice = sliceOf(useSlices(model), tensor).join()
+  const [got, setGot] = useState<{ of: string; slice: string; m: MapData } | null>(null)
   const [error, setError] = useState('')
   const [cur, setCur] = useState<[number, number]>(() => back?.startsWith(`${param}:`) ? back.slice(param.length + 1).split(',').map(Number) as [number, number] : [0, 0])
   const grid = useRef<HTMLDivElement>(null)
-  const wanted = `${model}|${version}|${param}`
+  // While another slice loads, the one on screen stays, so that the focus does too.
+  const wanted = `${model.name}|${version}|${param}`
   useEffect(() => {
     let live = true
     setError('')
-    call<MapData>(`/models/${model}/versions/${version}/params/${param}/map`)
-      .then(m => live && setGot({ of: wanted, m }), e => live && setError(e.message))
+    call<MapData>(`/models/${model.name}/versions/${version}/params/${param}/map${slice && `?at=${slice}`}`)
+      .then(m => live && setGot({ of: wanted, slice, m }), e => live && setError(e.message))
     return () => { live = false }
-  }, [wanted])
+  }, [wanted, slice])
   if (error) return <p className="error" role="alert">{error}</p>
   if (got?.of !== wanted) return <div className="skeleton grid" aria-hidden />
 
@@ -76,12 +83,13 @@ export default function Heatmap({ model, version, param, column, main, title, ch
   // With operations the zones come counted; they are the same ones as the map's.
   if (changed.zones) changed.zones[param]?.forEach((row, i) => row.forEach((n, j) => { if (n) marks.set(`${i},${j}`, n) }))
   else for (const [k, p] of changed.keys) if (p === param) {
-    const [i, j = 0] = k.slice(p.length + 1, -1).split(',').map(Number)
+    const [i, j = 0, ...rest] = k.slice(p.length + 1, -1).split(',').map(Number)
+    if (rest.join() !== got.slice) continue
     const id = `${zone(m.rows, i)},${zone(m.cols, j)}`
     marks.set(id, (marks.get(id) ?? 0) + 1)
   }
   const strongest = top(m)
-  const where = (i: number, j: number) => `${range('row', m.rows[i], m.rows[i + 1])}, ${column ?? range('col', m.cols[j], m.cols[j + 1]).toLowerCase()}`
+  const where = (i: number, j: number) => `${range('row', m.rows[i], m.rows[i + 1], layer)}, ${column ?? range('col', m.cols[j], m.cols[j + 1], layer).toLowerCase()}`
   const text = (i: number, j: number) => {
     const n = marks.get(`${i},${j}`)
     return `${where(i, j)}: ${t('mean', 'mitjana')} ${fmt(m.mean[i][j])}, ${t('largest absolute value', 'màxim absolut')} ${fmt(m.peak[i][j])}${n ? `. ${t(plural(n, 'weight changed', 'weights changed'), plural(n, 'pes canviat', 'pesos canviats'))}` : ''}`
@@ -100,7 +108,9 @@ export default function Heatmap({ model, version, param, column, main, title, ch
   }
   return (
     <section className="heat" data-vector={vector} data-main={main || undefined}>
-      <h3>{title} <span className="muted">{vector ? grouped(m.shape[0]) : `${grouped(m.shape[0])} × ${grouped(m.shape[1])}`}</span></h3>
+      <h3>{title} <span className="muted">{(tensor.shape.length > 2 ? tensor.shape : vector ? [m.shape[0]] : m.shape).map(grouped).join(' × ')}</span></h3>
+      <ParamNotes param={tensor} />
+      <SlicePicker model={model} layer={layer} param={tensor} changed={changed} />
       <p className="readout">{text(...at)}.</p>
       <button className="btn" onClick={() => open(...at)}>{t('Open the zone', 'Obre la zona')}<span className="sr">: {where(...at)}</span></button>
       <div className="scroll">
