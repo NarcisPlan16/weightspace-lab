@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 from collections.abc import Generator
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Protocol
 
 import torch
 from torch import nn
@@ -12,31 +13,43 @@ from .activations import resolve
 from .blocks import outline
 from .i18n import tr
 from .problem import Problem
+from .results import Result, compare, fingerprint, summary
 
 State = dict[str, torch.Tensor]
 Layers = list[dict[str, Any]]  # The hidden ones: `units` and `activation`.
 Steps = Generator[float, None, dict[str, Any]]
 
 
+@dataclass(frozen=True)
+class Can:
+    """What can be done with a model. The core asks this, never which family it is."""
+    run: bool = True  # Compute its output.
+    measure: bool = True  # Evaluate some weights.
+    inspect: bool = False  # Look at its neurons: see `Inspectable`.
+    examples: bool = False  # Its results say how each example does.
+    halves: bool = False  # Validation splits into "explore" and "confirm": whoever explores only sees the first one.
+
+
 class Adapter(Protocol):
-    """What the core uses of any family. An adapter is built from the dictionary saved in the model's file."""
+    """What the core uses of any model. An adapter is built from the dictionary saved in the model's file."""
 
     family: str
+    can: Can
     state: State
     origin: dict[str, Any] | None
 
     def structure(self) -> dict[str, Any]:
-        """The layers in a flat list, and in `tree` the same ones nested in blocks (see `blocks.py`).
+        """The layers in a flat list, and in `tree` the same ones nested in blocks (see `blocks.py`). Each layer has its `size`,
+        the number of weights, and its `params`: [{"name", "role", "shape"}], with role "weight", "bias" or another word.
         `flow` is "series" if the top blocks run one after another, and "unknown" otherwise."""
     def view(self) -> dict[str, Any]:
-        """Fixed data that the family's evaluation panel needs. It is added to the model's description."""
-    def evaluate(self, state: State, split: str) -> Steps:
-        """Yields progress (0 to 1) and returns the result."""
+        """Fixed data that the views of its results need, by the kind of view."""
+    def evaluate(self, state: State, split: str, part: str | None = None) -> Steps:
+        """Yields progress (0 to 1) and returns the result (see `results.py`). `part` is only given if `can.halves`."""
+    def upgrade(self, old: dict[str, Any]) -> Result:
+        """A result in the shape that versions saved before 0.4.0 have, in the one of now."""
     def metrics(self) -> list[dict[str, Any]]:
         """Validation metrics that can be criteria. `better` is "max" or "min"; the first is the default main one."""
-    def score(self, metric: str, base: dict[str, Any], result: dict[str, Any]) -> float: ...
-    def brief(self, result: dict[str, Any]) -> dict[str, Any]:
-        """The figures of a result that are kept in the proposal log and in a model's origin."""
     def llm_task(self) -> str:
         """What each input and output means and how the network is computed. The core adds the weights."""
     def llm_examples(self, result: dict[str, Any]) -> str:
@@ -49,13 +62,9 @@ class Adapter(Protocol):
         """The file of this model with other weights. The family decides whether it carries the data."""
 
 
-@runtime_checkable
 class Inspectable(Adapter, Protocol):
-    """A family whose neurons can be looked at. Its validation also splits into two halves, "explore" and "confirm":
-    whoever explores only sees the first one (see `tools.py`)."""
+    """What a model whose neurons can be looked at (`can.inspect`) has too."""
 
-    def evaluate(self, state: State, split: str, part: str | None = None) -> Steps:
-        """With `part`, only that half of validation; the result then says which one in "part"."""
     def exploration(self) -> tuple[torch.Tensor, list[str]]:
         """The inputs of the exploration points and a short description of each one."""
     def activations(self, state: State, layer: str, x: torch.Tensor) -> torch.Tensor:
@@ -73,6 +82,8 @@ NOT_FINITE = ("With these weights some activation gives non-finite values and th
 
 class MLP2D:
     family = "mlp-2d"
+    can = Can(inspect=True, examples=True, halves=True)
+
     def __init__(self, blob: dict[str, Any]):
         if blob.get("format") not in (FORMAT, FORMAT_2):
             raise ValueError("The file is not a WeightSpace Lab 2D MLP.")
@@ -89,6 +100,8 @@ class MLP2D:
         x = torch.cat([self.data["val"][0], self.data["test"][0]])
         lo, hi = x.min(0).values - 0.3, x.max(0).values + 0.3
         self.bounds = [round(v, 3) for v in (*lo.tolist(), *hi.tolist())]
+        self.measured_with = {"network": fingerprint([self.sizes, acts]),
+                              "evaluation": fingerprint("classification-1", *(t for s in ("val", "test") for t in self.data[s]))}
 
     @classmethod
     def load(cls, path: Path) -> MLP2D:
@@ -183,9 +196,9 @@ class MLP2D:
                 "inputs": a,
                 "outputs": b,
                 "activation": "sigmoid" if i == n else self.layers[i - 1]["activation"],
-                "params": a * b + b,
-                "weight": f"capa{i}.weight",
-                "bias": f"capa{i}.bias",
+                "size": a * b + b,
+                "params": [{"name": f"capa{i}.weight", "role": "weight", "shape": [b, a]},
+                           {"name": f"capa{i}.bias", "role": "bias", "shape": [b]}],
             })
         return {
             "family": self.family,
@@ -193,7 +206,7 @@ class MLP2D:
             "layers": layers,
             "tree": outline(layers, "series"),
             "flow": "series",
-            "params": sum(x["params"] for x in layers),
+            "params": sum(x["size"] for x in layers),
             "note": tr(self.note["en"], self.note["ca"]),
         }
 
@@ -203,28 +216,36 @@ class MLP2D:
                     "y": self.data[split][1].int().tolist()}
             for split in ("val", "test")
         }
-        return {"points": points, "bounds": self.bounds}
+        return {"boundary": {"points": points, "bounds": self.bounds}}
 
-    def brief(self, result: dict[str, Any]) -> dict[str, Any]:
-        return {k: result[k] for k in ("correct", "total", "loss")}
+    def _result(self, split: str, ids: list[int], pred: list[int], loss: float | None) -> Result:
+        y = self.data[split][1].tolist()
+        examples = [{"id": i, "ok": p == y[i], "output": p} for i, p in zip(ids, pred, strict=True)]
+
+        def hits(side: int | None = None) -> float:
+            marks = [x["ok"] for x in examples if side is None or y[x["id"]] == side]
+            return sum(marks) * 100 / max(1, len(marks))
+
+        return {"split": split, "metrics": {"accuracy": hits(), "recall0": hits(0), "recall1": hits(1), **({} if loss is None else {"loss": loss})},
+                "examples": examples}
+
+    def upgrade(self, old: dict[str, Any]) -> Result:
+        return {**self._result(old["split"], list(range(len(old["pred"]))), old["pred"], old.get("loss")),
+                "views": [{"kind": "boundary", "grid": old["grid"]}]}
 
     @torch.no_grad()
     def evaluate(self, state: State, split: str, part: str | None = None) -> Steps:
-        x, y = self.data[split]
-        if part is not None:
-            if split != "val":
-                raise ValueError("Only validation is split into parts.")
-            ids = self.part_ids(part)
-            x, y = x[ids], y[ids]
+        if part is not None and split != "val":
+            raise ValueError("Only validation is split into parts.")
+        ids = self.part_ids(part) if split == "val" else list(range(len(self.data[split][1])))
+        x, y = (t[ids] for t in self.data[split])
         p = self._forward(state, x)
         if not torch.isfinite(p).all():
             raise Problem(*NOT_FINITE, 422)
         pred = (p >= 0.5).int()
         loss = nn.functional.binary_cross_entropy(p.double().clamp(1e-7, 1 - 1e-7), y.double())
-        result = {"split": split, "total": len(y), "correct": int((pred == y.int()).sum()),
-                  "loss": round(float(loss), 6), "pred": pred.tolist()}
-        if part is not None:
-            result["part"] = part
+        result = {**self._result(split, ids, pred.tolist(), round(float(loss), 6)), "measured_with": self.measured_with,
+                  **({"part": part} if part else {})}
         yield 0.1
         x0, y0, x1, y1 = self.bounds
         xs, rows = torch.linspace(x0, x1, GRID), []
@@ -235,8 +256,7 @@ class MLP2D:
             rows.append([round(v, 3) for v in line.tolist()])
             if i % 8 == 7:
                 yield 0.1 + 0.9 * (i + 1) / GRID
-        result["grid"] = rows
-        return result
+        return {**result, "views": [{"kind": "boundary", "grid": rows}]}
 
     def metrics(self) -> list[dict[str, Any]]:
         percent = {"unit": "%", "better": "max", "min": 0, "max": 100, "integer": False, "example": 90}
@@ -250,39 +270,19 @@ class MLP2D:
              "max": len(self.data["val"][1]), "integer": True, "example": 3},
         ]
 
-    def score(self, metric: str, base: dict[str, Any], result: dict[str, Any]) -> float:
-        if metric == "loss":
-            return result["loss"]
-        if metric == "broken":
-            return len(self._diff(base, result)[1])
-        if metric == "accuracy":
-            return result["correct"] * 100 / result["total"]
-        side = int(metric[-1])
-        y = self.data["val"][1].tolist()
-        hits = [p == side for p, i in zip(result["pred"], self.part_ids(result.get("part"))) if y[i] == side]
-        return sum(hits) * 100 / max(1, len(hits))
-
-    def _diff(self, base: dict[str, Any], result: dict[str, Any]) -> tuple[list[int], list[int], list[int]]:
-        """The points fixed, broken and still wrong, as positions in validation."""
-        if base.get("part") != result.get("part"):
-            raise ValueError("Results on different parts of validation cannot be compared.")
-        y = self.data["val"][1].tolist()
-        ok = {i: (a == y[i], b == y[i]) for i, a, b in zip(self.part_ids(result.get("part")), base["pred"], result["pred"])}
-        return ([i for i, o in ok.items() if o == (False, True)], [i for i, o in ok.items() if o == (True, False)],
-                [i for i, o in ok.items() if o == (False, False)])
-
     def _points(self, ids: list[int], most: int) -> str:
         x, y = self.data["val"]
         more = f" and {len(ids) - most} more" if len(ids) > most else ""
         return ", ".join(f"({x[i][0]:.3f}, {x[i][1]:.3f}, {int(y[i])})" for i in ids[:most]) + more or "none"
 
     def llm_line(self, base: dict[str, Any], result: dict[str, Any]) -> str:
-        fixed, broken, _ = self._diff(base, result)
-        return (f"{result['correct']} correct out of {result['total']} (with the starting weights, {base['correct']}); "
+        fixed, broken, _ = compare(base, result)
+        now, before = (summary(r)["examples"] for r in (result, base))
+        return (f"{now['ok']} correct out of {now['total']} (with the starting weights, {before['ok']}); "
                 f"{len(fixed)} points fixed and {len(broken)} broken")
 
     def llm_effect(self, base: dict[str, Any], result: dict[str, Any]) -> str:
-        fixed, broken, still = self._diff(base, result)
+        fixed, broken, still = compare(base, result)
         return "\n".join([f"Result: {self.llm_line(base, result)}.", "Points as (x, y, true class).",
                           f"Fixed ({len(fixed)}): {self._points(fixed, 60)}",
                           f"Broken ({len(broken)}): {self._points(broken, 60)}",
@@ -301,17 +301,16 @@ class MLP2D:
             "weight[i, j] connects input j to neuron i. bias[i] is the bias of neuron i."])
 
     def llm_examples(self, result: dict[str, Any]) -> str:
-        wrong = self._diff(result, result)[2]
-        right = [i for i in self.part_ids(result.get("part")) if i not in set(wrong)]
-        return "\n".join([f"Validation: {result['correct']} correct out of {result['total']}.",
+        right, wrong = ([x["id"] for x in result["examples"] if x["ok"] == ok] for ok in (True, False))
+        return "\n".join([f"Validation: {len(right)} correct out of {len(result['examples'])}.",
                           f"Misclassified points, as (x, y, true class): {self._points(wrong, 80)}",
                           f"Sample of correctly classified points: {self._points(right[:40], 40)}"])
 
     def llm_data(self, result: dict[str, Any]) -> list[dict[str, Any]]:
         """The points of a result as data, for a protocol in Python."""
         x, y = self.data["val"]
-        return [{"x": [round(v, 4) for v in x[i].tolist()], "class": int(y[i]), "predicted": p}
-                for i, p in zip(self.part_ids(result.get("part")), result["pred"])]
+        return [{"x": [round(v, 4) for v in x[e["id"]].tolist()], "class": int(y[e["id"]]), "predicted": e["output"]}
+                for e in result["examples"]]
 
 
 FAMILIES: dict[str, type] = {FORMAT: MLP2D, FORMAT_2: MLP2D}  # The `format` of a file says which class opens it.

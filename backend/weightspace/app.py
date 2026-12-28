@@ -10,6 +10,7 @@ import time
 import uuid
 from collections import OrderedDict
 from collections.abc import Callable
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
@@ -23,7 +24,7 @@ from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
 from . import __version__, matrices
-from .adapters import EXAMPLE, Inspectable
+from .adapters import EXAMPLE
 from .compact import compact, estimate_tokens
 from .context import Context
 from .i18n import Localize, speak, tr
@@ -33,6 +34,7 @@ from .library import DEFAULT, Library, stamp
 from .llm import CONTEXT, LLM, MAX_CHANGES, MAX_PARAMS, check_fits, clean, is_local, load_providers
 from .maps import differences, summarise
 from .protocol import Answer, Ask, converse, read_proposal
+from .results import summary
 from .rounds import Run, admit, figures, key_of, manual, measured
 from .settings import Settings, Store
 from .storage import DRAFT, RUNNING, Log, seal
@@ -402,13 +404,14 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
     def model(name: str):
         w = space(name)
         a = w.adapter
-        return {"name": name, "sha256": w.sha, "family": a.family, "structure": a.structure(), "origin": a.origin, **a.view(),
+        return {"name": name, "sha256": w.sha, "family": a.family, "can": asdict(a.can), "structure": a.structure(),
+                "origin": a.origin, "view": a.view(),
                 "weight_tokens": estimate_tokens("\n".join(compact(k, t) for k, t in a.state.items())),
-                "metrics": a.metrics(), "versions": [shown(v) for v in w.versions.values()]}
+                "metrics": a.metrics(), "versions": [shown(w, v) for v in w.versions.values()]}
 
-    def shown(v: dict[str, Any]) -> dict[str, Any]:
+    def shown(w: Workspace, v: dict[str, Any]) -> dict[str, Any]:
         # The original is not a saved file: its name follows the language.
-        return v if v["id"] != ORIGINAL else {**v, "name": "Original"}
+        return {**v, "evaluation": w.evaluation(v["id"]), **({"name": "Original"} if v["id"] == ORIGINAL else {})}
 
 
     @app.get("/api/models/{name}/versions/{vid}/params/{param}")
@@ -476,7 +479,7 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
     def evaluate(name: str, body: EvaluateIn):
         w = space(name)
         _, ops, changes, excluded, state = patched(w, body)
-        halves = isinstance(w.adapter, Inspectable)
+        halves = w.adapter.can.halves
         if not changes and not ops:
             raise Problem("Select at least one change to evaluate it.", "Marca com a mínim un canvi per avaluar-lo.")
 
@@ -497,7 +500,7 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
                 except StopIteration as end:
                     result = end.value
                     break
-            add_result(body.proposal, name, measured(changes, w.adapter.brief(result), ops))
+            add_result(body.proposal, name, measured(changes, summary(result), ops))
             eid = evaluations.put({"model": name, "base": body.base, "changes": changes, "ops": ops, "excluded": excluded,
                                    "val": result})
             return {"evaluation": eid, "val": result,

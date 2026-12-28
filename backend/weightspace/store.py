@@ -18,9 +18,10 @@ from .adapters import Adapter, State, load_model
 from .edits import apply_ops, check_op, covers
 from .i18n import tr
 from .problem import Problem
+from .results import Result
 
 ORIGINAL = "original"
-FORMAT = 4  # Of a saved version: 2 has operations, 3 whole matrices and 4 its trace.
+FORMAT = 5  # Of a saved version: 2 has operations, 3 whole matrices, 4 its trace and 5 results in the common shape (`results.py`).
 STEP = ("id", "name", "created", "changes", "ops", "excluded")  # What the trace keeps of each earlier version.
 
 
@@ -134,6 +135,10 @@ class Workspace:
             raise Problem(f"There is no version “{vid}”.", f"No existeix la versió «{vid}».", 404)
         return self.versions[vid]
 
+    def evaluation(self, vid: str) -> dict[str, Result]:
+        """The results of a version, in the shape of now. Its file keeps the one it was saved with."""
+        return {s: r if "metrics" in r else self.adapter.upgrade(r) for s, r in self.version(vid)["evaluation"].items()}
+
     def trace(self, vid: str) -> list[dict[str, Any]]:
         """Every step from the original to a version, with it. Versions from before the trace follow their parents."""
         v = self.version(vid)
@@ -198,7 +203,7 @@ class Workspace:
                 raise Problem(f"“{v['name']}” comes from a version whose file is missing. Restore it before deleting the others.",
                               f"«{v['name']}» ve d'una versió que no té el fitxer. Recupera'l abans d'esborrar les altres.", 409)
             # Nothing else in the file changes.
-            out[k] = v if "trace" in v else {**v, "trace": steps[:-1], "format": FORMAT}
+            out[k] = v if "trace" in v else {**v, "trace": steps[:-1], "format": max(4, v.get("format", 1))}
         return out
 
     def _size(self) -> int:
@@ -268,13 +273,13 @@ class Workspace:
             v = {"id": f"v{n}", "name": name.strip() or tr(f"Version {n}", f"Versió {n}"), "parent": base,
                  "changes": changes, "created": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                  "model_sha256": self.sha, "app_version": __version__, "provenance": provenance,
-                 "evaluation": {"val": val, "test": test}}
+                 "evaluation": {"val": val, "test": test}, "format": FORMAT}
             for ref, t in whole.items():  # Before the version that needs them.
                 matrices.write(self.matrices, ref, t)
-            if ops:  # Without them the file is as it always was, and older applications read it right.
-                v.update(ops=list(ops), excluded=held, format=3 if any(o["op"] == "matrix" for o in ops) else 2)
+            if ops:
+                v.update(ops=list(ops), excluded=held)
             if before:
-                v.update(trace=before, format=4)
+                v.update(trace=before)
             self._write(v)
         for ref in whole:
             self.drafts.drop(ref)
