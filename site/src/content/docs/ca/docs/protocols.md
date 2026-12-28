@@ -290,5 +290,4 @@ Faci el que faci el protocol, l'aplicació:
 
 ## Què no cobreix
 
-- Les propostes d'arquitectura no fan servir protocols.
 - No es fa servir la crida d'eines de l'API de cada proveïdor. Les consultes i les proves són text dins de la conversa.

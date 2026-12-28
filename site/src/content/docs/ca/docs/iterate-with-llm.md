@@ -11,7 +11,7 @@ En automàtic confirmes la primera petició i els límits. Les altres es poden c
 
 ## Protocols
 
-Què rep l'LLM i com es llegeix la seva resposta ho decideix un [protocol](/weightspace-lab/ca/docs/protocols/), que es tria a **Protocol**. El que es diu **Per defecte** envia els pesos com a enters i llegeix sentències. En pots fer de propis, per exemple per rebre matrius senceres. Quan hi ha diferències, aquesta pàgina descriu el que es fa per defecte. Els protocols s'apliquen a les propostes de pesos, no a les d'arquitectura.
+Què rep l'LLM i com es llegeix la seva resposta ho decideix un [protocol](/weightspace-lab/ca/docs/protocols/), que es tria a **Protocol**. El que es diu **Per defecte** envia els pesos com a enters i llegeix sentències. En pots fer de propis, per exemple per rebre matrius senceres. Quan hi ha diferències, aquesta pàgina descriu el que es fa per defecte.
 
 ## Consultar i provar
 
