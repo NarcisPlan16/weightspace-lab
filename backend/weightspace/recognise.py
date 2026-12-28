@@ -11,7 +11,7 @@ from .i18n import tr
 from .problem import Problem, near
 from .weights import MEMORIES, NOT_A_TENSOR, OTHER_WEIGHTS, Weights
 
-Note = dict[str, str]  # {"level": "assumed" | "warning", "en": str, "ca": str}
+Note = dict[str, str]  # {"level": "assumed" | "warning" | "info", "en": str, "ca": str}
 Groups = dict[str, list[str]]  # The tensors of each layer, by its id.
 ROOT = "(root)"  # The layer of a `weight` and a `bias` with no prefix.
 PLAIN = ("weight", "bias")
@@ -179,11 +179,11 @@ def _file_notes(weights: Weights) -> list[Note]:
                          f"No es mostren, i s'exporten tal com són: {ca}."))
     if weights.shared:
         names = _some([" = ".join((k, *v)) for k, v in weights.shared.items()])
-        out.append(_note("warning", f"Shared weights are shown once, and changing them changes every name: {names}.",
+        out.append(_note("info", f"Shared weights are shown once, and changing them changes every name: {names}.",
                          f"Els pesos compartits es mostren un sol cop, i canviar-los canvia tots els noms: {names}."))
     if weights.buffers:
         names = _some([n for n in weights.state if n in weights.buffers])
-        out.append(_note("warning", f"Internal memories, which are shown but not edited: {names}.",
+        out.append(_note("info", f"Internal memories, which are shown but not edited: {names}.",
                          f"Memòries internes, que es mostren però no s'editen: {names}."))
     odd = [n for n, t in weights.state.items() if t.is_floating_point() and not _finite(t)]
     if odd:

@@ -1,4 +1,4 @@
-import { Check, TriangleAlert, X } from 'lucide-react'
+import { Check, Info, TriangleAlert, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { call, type Card, type Layer, type LayerCard, type LayerType, type Model, type Note, type Source, type Task } from './api'
 import { grouped, t } from './i18n'
@@ -67,6 +67,8 @@ export function CardForm({ card, onChange, structure, notes }: FormProps) {
     onKeyDown={noSubmit} onChange={e => onChange({ ...card, inputs: inputs.map((x, j) => j === i ? e.target.value : x) })} />)}</div>
   const [many, setMany] = useState(false)
   const big = rows.length > FOLD
+  /** Without a chain, an activation that is not written is one that nobody knows. */
+  const none = card.network.kind === 'layers' ? t('None', 'Cap') : t('Not known', 'No se sap')
   const shown = big ? rows.filter(r => first.has(r.key)) : rows
   const rest = big ? rows.filter(r => !first.has(r.key)) : []
 
@@ -74,17 +76,17 @@ export function CardForm({ card, onChange, structure, notes }: FormProps) {
     <>
       <p>{t(`${plural(rows.length, 'layer', 'layers')} and ${grouped(structure.params)} weights.`, `${plural(rows.length, 'capa', 'capes')} i ${grouped(structure.params)} pesos.`)} {structure.note}</p>
       {notes.length > 0 && <ul className="notes">{notes.map((n, i) => <li key={i} data-level={n.level}>
-        <TriangleAlert size={16} aria-hidden /><span><strong>{n.level === 'assumed' ? t('Assumed', 'Suposat') : t('Warning', 'Avís')}:</strong> {n.text}</span></li>)}</ul>}
+        {n.level === 'info' ? <Info size={16} aria-hidden /> : <TriangleAlert size={16} aria-hidden />}<span><strong>{n.level === 'assumed' ? t('Assumed', 'Suposat') : n.level === 'info' ? t('Note', 'Nota') : t('Warning', 'Avís')}:</strong> {n.text}</span></li>)}</ul>}
       {pending.length > 0 ? <div className="confirm">
         <p>{t(`${plural(pending.length, 'layer has', 'layers have')} something assumed. Correct what is wrong, or save it as it is.`, `${plural(pending.length, 'capa té', 'capes tenen')} alguna cosa suposada. Corregeix el que no sigui així, o desa-ho tal com està.`)}</p>
         <button type="button" className="btn" onClick={() => { put(new Map(pending.map(r => [r.key, {}]))); setConfirmed(true) }}><Check size={16} aria-hidden />{t('Everything is right', 'Tot és correcte')}</button>
       </div> : confirmed && <p className="good" role="status" tabIndex={-1} ref={said}>{t('Nothing is left as assumed.', 'No queda res suposat.')}</p>}
 
       <datalist id="activations">{ACTIVATIONS.map(a => <option key={a} value={a} />)}</datalist>
-      {shown.length > 0 && <Layers rows={shown} onSet={(k, p) => put(new Map([[k, p]]))} label={t('Layers', 'Capes')} />}
+      {shown.length > 0 && <Layers none={none} rows={shown} onSet={(k, p) => put(new Map([[k, p]]))} label={t('Layers', 'Capes')} />}
       {rest.length > 0 && <details className="settings" onToggle={e => setOthers(e.currentTarget.open)}>
         <summary>{shown.length ? t(`The other ${plural(rest.length, 'layer', 'layers')}`, rest.length === 1 ? "L'altra capa" : `Les altres ${rest.length} capes`) : t(`All ${rest.length} layers`, `Totes les ${rest.length} capes`)}</summary>
-        {others && <Layers rows={rest} onSet={(k, p) => put(new Map([[k, p]]))} label={t('Other layers', 'Altres capes')} />}
+        {others && <Layers none={none} rows={rest} onSet={(k, p) => put(new Map([[k, p]]))} label={t('Other layers', 'Altres capes')} />}
       </details>}
       {rows.length > 0 && <p className="muted small">{t('An activation is a name, such as relu, or a formula in x. Leave it empty if there is none.', "Una activació és un nom, com relu, o una fórmula amb x. Deixa-la buida si no n'hi ha cap.")}</p>}
 
@@ -101,7 +103,7 @@ export function CardForm({ card, onChange, structure, notes }: FormProps) {
 /** Enter in a field of the list must not save the whole form. */
 const noSubmit = (e: React.KeyboardEvent) => { if (e.key === 'Enter') e.preventDefault() }
 
-function Layers({ rows, onSet, label }: { rows: Row[]; onSet: (key: string, patch: Partial<LayerCard>) => void; label: string }) {
+function Layers({ none, rows, onSet, label }: { none: string; rows: Row[]; onSet: (key: string, patch: Partial<LayerCard>) => void; label: string }) {
   const [most, setMost] = useState(PAGE)
   return <>
     <table className="card-layers" aria-label={label}>
@@ -116,7 +118,7 @@ function Layers({ rows, onSet, label }: { rows: Row[]; onSet: (key: string, patc
           <td data-label={t('Size', 'Mida')}>{l ? <>{l.inputs && l.outputs ? `${l.inputs} → ${l.outputs}` : l.params[0]?.shape.join(' × ')}
             <small>{t(`${grouped(l.size)} weights`, `${grouped(l.size)} pesos`)}</small></> : '—'}</td>
           <td data-label={t('Activation', 'Activació')}>{c.type === 'dropout' || (c.type === 'normalization' || c.type === 'embedding') && !c.activation ? '—'
-            : <input list="activations" aria-label={t(`Activation of ${name}`, `Activació de ${name}`)} value={c.activation ?? ''} placeholder={t('None', 'Cap')} spellCheck={false}
+            : <input list="activations" aria-label={t(`Activation of ${name}`, `Activació de ${name}`)} value={c.activation ?? ''} placeholder={none} spellCheck={false}
               onKeyDown={noSubmit} onChange={e => onSet(key, { activation: e.target.value })} />}</td>
           <td data-label={t('Origin', 'Origen')}><span className="source" data-source={c.source}>{c.source === 'assumed' && <TriangleAlert size={14} aria-hidden />}{sourceName(c.source)}</span></td>
         </tr>

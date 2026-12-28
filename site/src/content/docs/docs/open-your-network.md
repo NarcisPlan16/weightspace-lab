@@ -40,6 +40,8 @@ data/models/
     weights.pt
 ```
 
+If two files have the same name with a different ending, the second one shows its whole name, such as `mynet.safetensors`.
+
 Versions belong to the file of weights: if it changes, they are not loaded on the new one. Changing the card does not affect them.
 
 ## What is recognised and what is assumed
@@ -93,7 +95,7 @@ source = "recognised"
 | `activation` | A name such as `relu`, `tanh`, `gelu` or `sigmoid`, or a formula in `x`. Required in a layer of type `activation`. |
 | `source` | Where the layer comes from: `recognised` (all of it follows from the tensors), `assumed` (something is a guess) or `user` (you wrote it). |
 
-A card that does not fit the weights is not accepted, and the message says why.
+A card that does not fit the weights is not accepted, and the message says why. With `kind = "layers"`, each layer must take as many values as the one before gives: in the example, `head` has as many inputs as `conv` has output channels.
 
 ## Tensors with more than two dimensions
 
@@ -135,4 +137,4 @@ state = torch.load("weights.pt", weights_only=True)
 model.load_state_dict(state)
 ```
 
-With `.safetensors`, use `safetensors.torch.load_file("weights.safetensors")` instead of `torch.load`. If your original file kept the weights under a key such as `state_dict`, use `state["state_dict"]`.
+With `.safetensors`, use `safetensors.torch.load_file("weights.safetensors")` instead of `torch.load`. The exported weights are always a flat state dict, even if the original file kept them under a key.

@@ -86,7 +86,7 @@ export interface Card {
   name: string; task: Task; description?: string; inputs?: string[]; evaluation?: string
   network: { kind: 'layers' | 'python' | 'unknown'; layers?: LayerCard[]; entry?: string }
 }
-export interface Note { level: 'assumed' | 'warning'; text: string }
+export interface Note { level: 'assumed' | 'warning' | 'info'; text: string }
 /** What an import would save. A 2D MLP has no card. */
 export interface Inspection {
   name: string; exists: boolean; free_name: string; files: string[]; bytes: number

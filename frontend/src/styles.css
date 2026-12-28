@@ -276,7 +276,7 @@ input[type=radio] { width: 16px; height: 16px; min-height: 0; margin: 0; padding
 .sheet-bar { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 8px; margin: 0 -20px -20px; padding: 10px 20px; border-top: 1px solid var(--line); background: var(--bg); } .sheet-bar p { flex: 1 1 240px; }
 .stacked { display: grid; gap: 4px; max-width: 420px; font-weight: 550; } .stacked > :is(input, select, textarea) { width: 100%; font-weight: 400; } .stacked textarea { resize: vertical; }
 .sending { display: grid; gap: 8px; justify-items: start; } .sending progress { width: 100%; }
-.notes { display: grid; gap: 6px; } .notes li { display: flex; gap: 8px; padding: 8px 10px; border-radius: var(--r); background: var(--warn-bg); color: var(--warn-ink); } .notes svg { flex: none; margin-top: 2px; }
+.notes { display: grid; gap: 6px; } .notes li { display: flex; gap: 8px; padding: 8px 10px; border-radius: var(--r); background: var(--warn-bg); color: var(--warn-ink); } .notes svg { flex: none; margin-top: 2px; } .notes li[data-level=info] { background: var(--bg); color: var(--ink-2); }
 .confirm { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
 .card-layers { width: 100%; } .card-layers th, .card-layers td { padding: 6px 8px 6px 0; text-align: left; vertical-align: middle; border-bottom: 1px solid var(--line); }
 .card-layers thead th { font-size: 12px; font-weight: 550; color: var(--ink-2); border-color: var(--line-strong); } .card-layers tbody th { font-weight: 550; }

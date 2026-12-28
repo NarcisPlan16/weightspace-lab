@@ -209,4 +209,4 @@ def test_cancelling(api, tmp_path):
     assert api.delete(f"/api/imports/{iid}").status_code == 200
     assert not (tmp_path / "imports" / iid).exists() and api.delete(f"/api/imports/{iid}").status_code == 404
     for bad in ("..", "x", "0" * 32):
-        assert api.post(f"/api/imports/{bad}/inspect").status_code == 404
+        assert api.post(f"/api/imports/{bad}/inspect").status_code in (404, 405)  # 405 for ".." with the frontend built.

@@ -112,7 +112,7 @@ class Generic:
                                    "La fitxa marca algunes capes o activacions com a suposades."))
         if not any(x.source == "assumed" for x in card.network.layers):
             # The interface reminds of what is assumed while there is such a note: what is left to tell of the file is not.
-            found = [*({**n, "level": "warning"} for n in self._file if n["level"] == "assumed"),
+            found = [*({**n, "level": "info"} for n in self._file if n["level"] == "assumed"),
                      *(n for n in found if n["level"] != "assumed")]
         return [*([self.damaged] if self.damaged else []), *found]
 
@@ -120,15 +120,12 @@ class Generic:
         return cards.to_dict(self.card), self.notes
 
     def layers(self) -> list[dict[str, Any]]:
-        out = recognise.layers_of(self.weights, self.card)
-        for x in out:
-            if x["id"] != recognise.ROOT:  # Inside a block, the rest of the id is already said.
-                x["name"] = x["id"].rsplit(".", 1)[-1]
-        return out
+        return recognise.layers_of(self.weights, self.card)
 
     def structure(self) -> dict[str, Any]:
         layers, flow = self.layers(), "series" if self.card.network.kind == "layers" else "unknown"
-        tree = outline(layers, flow)
+        # Inside a block, the rest of the id is already said.
+        tree = outline([{**x, "name": x["name"].rsplit(".", 1)[-1]} for x in layers], flow)
         _unique(tree, {x["id"] for x in layers})
         return {"family": self.family, "inputs": self.card.inputs, "layers": layers, "tree": tree, "flow": flow,
                 "params": sum(x["size"] for x in layers), "note": ""}

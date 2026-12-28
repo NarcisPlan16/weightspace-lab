@@ -40,6 +40,8 @@ data/models/
     weights.pt
 ```
 
+Si dos fitxers tenen el mateix nom amb una extensió diferent, el segon surt amb el nom sencer, com ara `mynet.safetensors`.
+
 Les versions són del fitxer de pesos: si canvia, no es carreguen sobre el nou. Canviar la fitxa no les afecta.
 
 ## Què es reconeix i què se suposa
@@ -93,7 +95,7 @@ source = "recognised"
 | `activation` | Un nom com ara `relu`, `tanh`, `gelu` o `sigmoid`, o una fórmula en `x`. Obligatori en una capa de tipus `activation`. |
 | `source` | D'on surt la capa: `recognised` (tota es dedueix dels tensors), `assumed` (alguna cosa és una suposició) o `user` (l'has escrita tu). |
 
-Una fitxa que no encaixa amb els pesos no s'accepta, i el missatge diu per què.
+Una fitxa que no encaixa amb els pesos no s'accepta, i el missatge diu per què. Amb `kind = "layers"`, cada capa ha de rebre tants valors com en dona l'anterior: a l'exemple, `head` té tantes entrades com canals de sortida té `conv`.
 
 ## Tensors de més de dues dimensions
 
@@ -135,4 +137,4 @@ state = torch.load("weights.pt", weights_only=True)
 model.load_state_dict(state)
 ```
 
-Amb `.safetensors`, fes servir `safetensors.torch.load_file("weights.safetensors")` en lloc de `torch.load`. Si el fitxer original tenia els pesos sota una clau com ara `state_dict`, fes servir `state["state_dict"]`.
+Amb `.safetensors`, fes servir `safetensors.torch.load_file("weights.safetensors")` en lloc de `torch.load`. Els pesos exportats són sempre un *state dict* pla, encara que al fitxer original fossin sota una clau.

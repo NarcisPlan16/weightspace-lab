@@ -251,7 +251,8 @@ def test_a_module_with_weights_and_modules_inside(api, tmp_path):
 
     walk(s["tree"])
     assert len(blocks) == len(set(blocks)) and not set(blocks) & {x["id"] for x in s["layers"]}
-    assert [x["name"] for x in s["layers"]] == ["a", "b", "c", "d"] and s["flow"] == "unknown"
+    leaves = [n["name"] for n in s["tree"] if n["kind"] == "layer"]
+    assert [x["name"] for x in s["layers"]] == ["a", "a.b", "c", "a.d"] and leaves == ["c"] and s["flow"] == "unknown"
 
 
 def test_internal_memories_are_never_changed(api, fake, tmp_path):

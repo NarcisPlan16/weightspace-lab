@@ -23,7 +23,7 @@ def opened(tmp_path, module, name="w.pt"):
     card, notes = recognise("m", weights)
     check(card, weights)
     assert read_card(write(card)) == card and from_dict(to_dict(card)) == card
-    assert all(n["level"] in ("assumed", "warning") and n["en"] and n["ca"] for n in notes)
+    assert all(n["level"] in ("assumed", "warning", "info") and n["en"] and n["ca"] for n in notes)
     layers = layers_of(weights, card)
     assert sorted(p["name"] for x in layers for p in x["params"]) == sorted(weights.state)
     ids = []
