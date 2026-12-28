@@ -48,12 +48,12 @@ def as_told(layer: dict[str, Any]) -> dict[str, Any]:
     return {**{k: v for k, v in layer.items() if k != "size"}, "params": layer["size"], **{p["role"]: p["name"] for p in layer["params"]}}
 
 
-def measure_part(w: Workspace, state: State, part: str) -> dict[str, Any]:
+def measure_part(w: Workspace, state: State, part: str, tick: Callable[[float], None] | None = None) -> dict[str, Any]:
     """The result on one half of validation. A model that does not split it is measured on all of it, and one that cannot
     be measured gives an empty one."""
     if not w.adapter.can.measure:
         return {}
-    return drain(w.adapter.evaluate(state, "val", **({"part": part} if w.adapter.can.halves else {})))
+    return drain(w.adapter.evaluate(state, "val", **({"part": part} if w.adapter.can.halves else {})), tick)
 
 
 def with_hand(state: State, ops: Changes, fixed_ops: Changes, fixed: Changes, excluded: Changes) -> State:
@@ -100,14 +100,17 @@ class Context:
     @cached_property
     def _ref(self) -> dict[str, Any]:
         if self.budget or not self.measured:
-            return measure_part(self.w, self.weights, "explore")
-        return self.w.evaluation(self.base)["val"]
+            return measure_part(self.w, self.weights, "explore", self._tick)
+        return self.w.val(self.base, self._tick)
+
+    def _tick(self, progress: float) -> None:
+        self.check()
 
     @cached_property
     def _seen(self) -> tuple[dict[str, Any] | None, dict[str, Any] | None, list[dict[str, Any]]]:
         def seen(e: dict[str, Any]) -> dict[str, Any]:
             val = e.get("explore") or measure_part(
-                self.w, resolve(self.weights, e.get("ops", []), e["changes"], e.get("excluded", [])), "explore")
+                self.w, resolve(self.weights, e.get("ops", []), e["changes"], e.get("excluded", [])), "explore", self._tick)
             return {**e, "val": val, "explore": val}
 
         best, last, history = self._earlier

@@ -29,13 +29,21 @@ class Can:
     inspect: bool = False  # Look at its neurons: see `Inspectable`.
     examples: bool = False  # Its results say how each example does.
     halves: bool = False  # Validation splits into "explore" and "confirm": whoever explores only sees the first one.
+    # Measuring takes its time: opening a model does not wait for it, the original starts without results and saving a version
+    # keeps only the validation already measured. The rest is measured by a job (see `measures.py`).
+    on_demand: bool = False
 
 
 class Adapter(Protocol):
     """What the core uses of any model. A family's adapter is built from the dictionary saved in the model's file.
 
-    One that cannot be measured (`can.measure`) has no `evaluate`, `upgrade`, `llm_line` nor `export`: `pack(state, path)` writes
-    its export. Only an adapter with a card has `described`, its card and the notes about it, and `save_card`."""
+    One that cannot be measured (`can.measure`) has no `evaluate`, `upgrade`, `llm_line` nor `export`. One with `pack(state, path)`
+    writes its export with it, as a package to import. Only an adapter with a card has `described`, its card and the notes about it, and `save_card`.
+
+    Optional too: `measured_with`, the fingerprints {"network", "evaluation"} of what measures now, or None while nothing does;
+    it may change while the model is open, and results with other ones are not compared (without it, all count as of now).
+    `measured_name`, what it is called in the list of measurements. `definitions()`, the metrics with their texts in both
+    languages. `change(state)`, how much the output of a network that can be run and not measured moves."""
 
     family: str
     can: Can
@@ -68,6 +76,9 @@ class Adapter(Protocol):
 
 class Inspectable(Adapter, Protocol):
     """What a model whose neurons can be looked at (`can.inspect`) has too."""
+
+    def example(self, state: State, layer: str, id: int) -> dict[str, Any]:
+        """One validation example: {"id", "count", "values" of the neurons of the layer, "input" or None, "target", "output"}."""
 
     def exploration(self) -> tuple[torch.Tensor, list[str]]:
         """The inputs of the exploration points and a short description of each one."""
@@ -140,6 +151,18 @@ class MLP2D:
     @torch.no_grad()
     def activations(self, state: State, layer: str, x: torch.Tensor) -> torch.Tensor:
         return self.chain.activations(state, layer, x)
+
+    @torch.no_grad()
+    def example(self, state: State, layer: str, id: int) -> dict[str, Any]:
+        x, y = self.data["val"]
+        if layer not in self.chain.ids:
+            raise Problem(f"There is no layer “{layer}”.", f"No existeix la capa «{layer}».", 404)
+        if not 0 <= id < len(y):
+            raise Problem(f"There is no example {id}: validation goes from 0 to {len(y) - 1}.",
+                          f"No existeix l'exemple {id}: la validació va de 0 a {len(y) - 1}.", 404)
+        one = x[id:id + 1]
+        return {"id": id, "count": len(y), "values": self.chain.activations(state, layer, one)[0].tolist(), "input": one[0].tolist(),
+                "target": int(y[id]), "output": self._forward(state, one).tolist()}
 
     def influence(self, state: State, layer: str) -> torch.Tensor:
         if layer == self.chain.ids[-1]:

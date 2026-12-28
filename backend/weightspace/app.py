@@ -24,7 +24,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
-from . import __version__, matrices
+from . import __version__, matrices, measures
 from .adapters import EXAMPLE
 from .card import from_dict
 from .compact import estimate_tokens, weight_tokens
@@ -38,7 +38,7 @@ from .package import scan
 from .llm import CONTEXT, LLM, MAX_CHANGES, MAX_PARAMS, check_fits, clean, is_local, load_providers
 from .maps import differences, differs, largest, plane, summarise
 from .protocol import Answer, Ask, converse, read_proposal
-from .results import summary
+from .results import check_metrics, check_result, summary
 from .rounds import Run, admit, figures, key_of, manual, measured
 from .settings import Settings, Store
 from .storage import DRAFT, RUNNING, Log, seal
@@ -86,6 +86,17 @@ class EvaluateIn(Patch):
 class DiffIn(Patch):
     against: str
     at: dict[str, list[int]] = Field(default_factory=dict)  # The matrix of each tensor of more than two dimensions to tell by zones.
+
+
+class MeasureIn(BaseModel):
+    splits: list[Literal["val", "test"]] = Field(["val", "test"], min_length=1, max_length=2)
+    again: bool = False  # Also what is already measured with the same.
+
+
+class OutsideIn(BaseModel):
+    name: str = Field(max_length=80)
+    results: dict[Literal["val", "test"], Any]
+    metrics: Any = None
 
 
 class SaveIn(BaseModel):
@@ -361,7 +372,8 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
             names = {v["id"]: v["name"] for _, v in found}
             for path, v in found:
                 try:
-                    size = path.stat().st_size + weight(folder / "matrices" / f"{ref}.pt" for ref in matrices.refs_of(v.get("ops", [])))
+                    refs = (folder / "matrices" / f"{ref}.pt" for ref in matrices.refs_of(v.get("ops", [])))
+                    size = path.stat().st_size + measures.size(folder, v["id"]) + weight(refs)
                     out.append({"id": f"{name}/{v['id']}", "model": name, "version": v["id"], "name": v["name"], "created": v["created"], "bytes": size,
                                 "parent": None if v["parent"] == ORIGINAL else named(v, names), "locked": lock_of(name, v["id"]),
                                 "seals": [seal(p) for p in v.get("provenance") or []]})
@@ -455,6 +467,7 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
     @app.put("/api/models/{name}/card")
     def put_card(name: str, body: CardIn):
         w = space(name)
+        idle(name)  # A run compares with what it measured when it started.
         if described(w.adapter)[0] is None:
             raise Problem("This model has no card to change.", "Aquest model no té cap fitxa per canviar.", 422)
         card = from_dict(body.card)
@@ -485,8 +498,55 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
 
     def shown(w: Workspace, v: dict[str, Any]) -> dict[str, Any]:
         # The original is not a saved file: its name follows the language.
-        return {**v, "evaluation": w.evaluation(v["id"]), **({"name": "Original"} if v["id"] == ORIGINAL else {})}
+        return {**v, "evaluation": w.evaluation(v["id"]), "others": w.others(v["id"]), **({"name": "Original"} if v["id"] == ORIGINAL else {})}
 
+    @app.post("/api/models/{name}/versions/{vid}/measure")
+    def measure_version(name: str, vid: str, body: MeasureIn):
+        w = space(name)
+        if not w.adapter.can.measure:
+            raise Problem("This model cannot be measured yet. Choose an evaluation for it.",
+                          "Aquest model encara no es pot mesurar. Tria-li una avaluació.", 422)
+        state = w.state(vid)
+
+        def work(job: Job):
+            done = {} if body.again else w.evaluation(vid)
+            wanted = [s for s in dict.fromkeys(body.splits) if s not in done]
+            for i, split in enumerate(wanted):  # Each one is kept as soon as it is ready.
+                metrics = measures.definitions(w.adapter)
+                result = drain(w.adapter.evaluate(state, split), lambda p, i=i: job.tick((i + p) / len(wanted)))
+                w.record(vid, split, result, metrics)
+            return shown(w, w.version(vid))
+
+        return start_on(name, vid, work, new=False).view()
+
+    @app.post("/api/models/{name}/versions/{vid}/outside")
+    def add_outside(name: str, vid: str, body: OutsideIn):
+        w = space(name)
+        w.version(vid)
+        if not (title := body.name.strip()):
+            raise Problem("Give these results a name.", "Posa un nom a aquests resultats.", 422)
+        if not body.results:
+            raise Problem("There are no results: give those of validation, test or both.",
+                          "No hi ha cap resultat: dona els de validació, de test o tots dos.", 422)
+        declared = None if body.metrics is None else check_metrics(body.metrics, ("Metrics", "Mètriques"))
+        results = {s: {"split": s, **check_result(x, declared, (f"Results ({s})", f"Resultats ({s})"))} for s, x in body.results.items()}
+        if declared is None:
+            declared = measures.defined(w.adapter, list(dict.fromkeys(k for x in results.values() for k in x["metrics"])))
+        w.outside(vid, title, results, declared)
+        return shown(w, w.version(vid))
+
+    @app.delete("/api/models/{name}/versions/{vid}/outside/{key}")
+    def delete_outside(name: str, vid: str, key: str):
+        w = space(name)
+        w.remove_outside(vid, key)
+        return shown(w, w.version(vid))
+
+    @app.get("/api/models/{name}/versions/{vid}/neurons")
+    def neurons(name: str, vid: str, layer: str, id: int = 0):
+        w = space(name)
+        if not w.adapter.can.inspect:
+            raise Problem("The neurons of this model cannot be looked at.", "D'aquest model no es poden mirar les neurones.", 422)
+        return w.adapter.example(w.state(vid), layer, id)
 
     @app.get("/api/models/{name}/versions/{vid}/params/{param}")
     def param(name: str, vid: str, param: str, row: int = 0, col: int = 0, at: str = ""):
@@ -537,7 +597,7 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
     def export(name: str, vid: str, lang: Literal["en", "ca"] | None = None):
         w = space(name)
         w.version(vid)
-        suffix = ".pt" if w.adapter.can.measure else ".zip"
+        suffix = ".zip" if hasattr(w.adapter, "pack") else ".pt"
         fd, tmp = tempfile.mkstemp(suffix=suffix)
         os.close(fd)
         # A download link cannot set headers, so the language of the note comes in the address.
@@ -585,20 +645,20 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
                 drafts.lease(refs)
 
         def measure(job: Job):
-            steps = w.adapter.evaluate(state, "val") if w.adapter.can.measure else None
-            result = None
-            while steps:
+            metrics = measures.definitions(w.adapter) if w.adapter.can.measure else []
+            result = drain(w.adapter.evaluate(state, "val"), job.tick) if w.adapter.can.measure else None
+            moved = {}
+            if w.adapter.can.run and not w.adapter.can.measure and hasattr(w.adapter, "change"):
                 try:
-                    job.tick(next(steps))
-                except StopIteration as end:
-                    result = end.value
-                    break
+                    moved = {"change": w.adapter.change(state)}
+                except Problem as e:  # The patch is evaluated all the same: it can be saved.
+                    moved = {"change": None, "change_error": e.message}
             add_result(body.proposal, name, measured(changes, summary(result) if result else {}, ops))
             eid = evaluations.put({"model": name, "base": body.base, "changes": changes, "ops": ops, "excluded": excluded,
-                                   "val": result})
-            return {"evaluation": eid, "val": result,
-                    **({"parts": figures({p: drain(w.adapter.evaluate(state, "val", part=p)) for p in ("explore", "confirm")})}
-                       if halves else {})}
+                                   "val": result, "metrics": metrics})
+            return {"evaluation": eid, "val": result, **moved,
+                    **({"parts": figures({p: drain(w.adapter.evaluate(state, "val", part=p), lambda _: job.tick(job.progress))
+                                          for p in ("explore", "confirm")})} if halves else {})}
 
         return start_on(name, body.base, work, new=False).view()
 
@@ -608,10 +668,11 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
         if not e or e["model"] != name:
             raise Problem("This evaluation is no longer in memory. Evaluate the patch again to save it.",
                           "Aquesta avaluació ja no és a la memòria. Torna a avaluar la millora per desar-la.", 409)
-        v = space(name).save(e["base"], e["changes"], body.name, e["val"], cited(name, body.proposals),
-                             e.get("ops", []), e.get("excluded", []))
+        w = space(name)
+        v = w.save(e["base"], e["changes"], body.name, e["val"], cited(name, body.proposals),
+                   e.get("ops", []), e.get("excluded", []), e.get("metrics"))
         del evaluations[body.evaluation]
-        return v
+        return shown(w, v)
 
     def proposal_file(pid: str) -> Path | None:
         f = proposals / f"{pid}.json"
@@ -690,8 +751,8 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
             raise Problem("Write what you want the LLM to try.", "Escriu què vols que intenti l'LLM.", 422)
 
         def evaluation(eid: str) -> dict[str, Any] | None:
-            e = evaluations.get(eid)
-            return e if e and e["model"] == name and e["base"] == body.base else None
+            e = evaluations.get(eid)  # One measured with something else than now counts as gone: it cannot be compared.
+            return e if e and e["model"] == name and e["base"] == body.base and w.fresh(e.get("val")) else None
 
         start = evaluation(body.evaluation) if body.evaluation else None
         if body.evaluation and not start:
