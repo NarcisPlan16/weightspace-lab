@@ -41,6 +41,8 @@ WeightSpace Lab no entrena: els models arriben ja entrenats. La primera vegada, 
 
 Si ja tens un MLP 2D desat per WeightSpace Lab, copia'l a `data/models` i recarrega la pàgina.
 
+Per a una xarxa pròpia, consulta [Obre la teva xarxa](/weightspace-lab/ca/docs/open-your-network/).
+
 ## Connectar un LLM
 
 Les claus van al fitxer `.secrets`, a l'arrel. Git l'ignora i no arriba al navegador.
@@ -66,7 +68,7 @@ Tot es desa a `data/` (no es puja a Git). La variable `WEIGHTSPACE_DATA` permet 
 
 | Carpeta | Contingut |
 |---|---|
-| `data/models` | Models `.pt`. |
+| `data/models` | Models: fitxers `.pt`, `.pth` o `.safetensors`, les seves fitxes i carpetes amb un `model.toml`. |
 | `data/versions` | Versions desades de cada model, en JSON. |
 | `data/proposals` | Què s'ha enviat a cada LLM, què ha respost i què se n'ha mesurat. |
 | `data/drafts` | Matrius senceres que ha proposat un LLM i que no són a cap versió. |
