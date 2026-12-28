@@ -1,8 +1,6 @@
 import { X } from 'lucide-react'
 import { Fragment, useEffect, useRef, useState } from 'react'
-import { call, type ArchProposal, type Change, type DraftChange, type DraftOp, type Model, type Op, type Proposal, type Protocol, type Run } from './api'
-import { emptyArch, type propose, type ArchRound } from './arch'
-import Architecture from './Architecture'
+import { call, type Change, type DraftChange, type DraftOp, type Model, type Op, type Proposal, type Protocol, type Run } from './api'
 import Ask, { pref, setPref } from './Ask'
 import { BeforeAfter } from './Heatmap'
 import { grouped, lang, t } from './i18n'
@@ -11,16 +9,11 @@ import Protocols, { DEFAULT } from './Protocols'
 import { Provenance } from './Provenance'
 import RunPanel from './RunPanel'
 import { marginNote, partsText } from './Steps'
-import type { Arch } from './useArch'
-
-export type Mode = 'weights' | 'architecture'
 
 export interface Props {
   model: Model; base: string; baseName: string; draft: Draft; run: Run | null
   /** The current patch is evaluated and has not changed since. */
   fresh: boolean
-  mode: Mode; names: string[]; arch: Arch; onMode: (m: Mode) => void; onRecoverArch: (r: ArchRound) => void
-  onArchProposal: (base: string, p: ArchProposal, about: Parameters<typeof propose>[2]) => void
   onProposal: (base: string, p: Proposal & { changes: Change[]; ops: Op[] }) => void
   onRun: (r: Run) => void; onError: (message: string) => void; onRecover: (r: Round) => void
   onToggle: (keys: string[], on: boolean) => void; onRemove: (k: string) => void
@@ -41,23 +34,19 @@ export default function Patch(p: Props) {
   const protocol = protocols?.find(x => x.id === picked) ?? protocols?.find(x => x.id === DEFAULT)
   const close = () => { setManaging(false); setTimeout(() => opener.current?.focus()) }
   const active = p.run?.status === 'running'
-  const design = p.mode === 'architecture', library = design ? (p.arch.drafts[p.base] ?? emptyArch(p.model)) : p.draft
   // When there is something to review, it goes before the form. The keys avoid remounting.
-  const filled = design ? !!(library as ReturnType<typeof emptyArch>).proposal : items(p.draft).length > 0
+  const filled = items(p.draft).length > 0
   const ask = <div key="ask" className="ask-slot" hidden={active}><Ask {...p} {...{ goal, setGoal, protocols, protocol, failed, opener }} onProtocol={pick} onReload={load} onManage={() => { setManaging(true); void load() }} /></div>
   const results = <div key="results" className="results-slot">
-    {design ? <Architecture model={p.model} draft={library as ReturnType<typeof emptyArch>} version={p.model.versions.find(v => v.id === p.base)!} settings={p.arch.settings} onRecover={p.onRecoverArch} />
-      : <><Changes {...p} /><Rounds {...p} /></>}
+    <Changes {...p} /><Rounds {...p} />
   </div>
   return <>
     {managing && protocols && <Protocols model={p.model.name} base={p.base} baseName={p.baseName} goal={goal} list={protocols} failed={failed} first={protocol!.id} onLoad={load} onUse={id => { pick(id); close() }} onClose={close} />}
     <div className="pane" hidden={managing}>
-      <div className="pane-head"><div><h2 className="sr">{t('Proposal', 'Proposta')}</h2><p className="muted">{t(`Starts from ${p.baseName}.`, `Parteix ${de(p.baseName)}.`)} {design
-        ? t('The LLM proposes an architecture, which is trained and compared here.', "L'LLM proposa una arquitectura, que s'entrena i es compara aquí.")
-        : t('Ask an LLM for changes or edit weights in the matrix.', 'Demana canvis a un LLM o edita pesos a la matriu.')}</p></div></div>
+      <div className="pane-head"><div><h2 className="sr">{t('Proposal', 'Proposta')}</h2><p className="muted">{t(`Starts from ${p.baseName}.`, `Parteix ${de(p.baseName)}.`)} {t('Ask an LLM for changes or edit weights in the matrix.', 'Demana canvis a un LLM o edita pesos a la matriu.')}</p></div></div>
       {p.run && (active || p.run.base === p.base) && <RunPanel key={p.run.id} run={p.run} here={p.run.base === p.base} />}
       {filled ? [results, ask] : [ask, results]}
-      {library.chain.map(id => library.library[id]).filter(Boolean).map(x => <Provenance key={x.id} p={x} />)}
+      {p.draft.chain.map(id => p.draft.library[id]).filter(Boolean).map(x => <Provenance key={x.id} p={x} />)}
     </div>
   </>
 }

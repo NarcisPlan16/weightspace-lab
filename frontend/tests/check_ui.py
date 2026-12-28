@@ -8,6 +8,7 @@ import io
 import json
 import os
 import re
+import shutil
 import sys
 import tempfile
 import zipfile
@@ -19,12 +20,11 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "backend"))
 import torch
 
-from weightspace.adapters import MLP2D, train_example
+from weightspace.adapters import EXAMPLE, MLP2D
 from weightspace import matrices
 from weightspace.blocks import outline
 from weightspace.edits import whole
 from weightspace.maps import summarise
-from weightspace.training import initial
 
 SHOTS = Path(__file__).parent / "shots"
 
@@ -40,9 +40,34 @@ def proposed(t):
     return t
 
 
+def weights(sizes, seed=3):
+    g = torch.Generator().manual_seed(seed)
+    uniform = lambda *shape: (torch.rand(*shape, generator=g) * 2 - 1) / shape[-1] ** 0.5
+    state = {}
+    for i, (a, b) in enumerate(zip(sizes, sizes[1:]), 1):
+        state[f"capa{i}.weight"], state[f"capa{i}.bias"] = uniform(b, a), uniform(b) * (b / a) ** 0.5
+    return state
+
+
+def proposed_origin(base, layers):
+    """What a model saved from an architecture proposal says of where it comes from."""
+    def side(layers, correct):
+        sizes = [2, *(x["units"] for x in layers), 1]
+        figures = {"correct": correct, "total": 200, "loss": 0.21}
+        return {"layers": layers, "params": sum(a * b + b for a, b in zip(sizes, sizes[1:])), "low": correct - 2, "high": correct + 2, "median": 0,
+                "runs": [{"seed": 0, "step": 900, "correct": correct, "loss": 0.21, "train_loss": 0.2}], "val": figures, "test": {**figures, "correct": correct - 3}}
+    log = {"id": "d" * 32, "provider": "Claude", "model": "haiku", "url": "https://api.anthropic.com/v1/messages", "goal": "Fewer units", "summary": "s",
+           "sent": "data", "created": "2026-12-25T10:00:00+0100", "mode": "architecture", "model_name": "mlp-2d"}
+    return {"model": "mlp-2d", "model_sha256": "0" * 64, "version": "original", "version_name": "Original", "objective": "improve", "base": None,
+            "recipe": {"seeds": 5, "steps": 3000, "watch": "loss", "patience": 500, "delta": 0.0001, "held": 80}, **side(layers, 186),
+            "reference": side(base.layers, 181), "verdict": {"kind": "tie", "p": 0.4, "fixed": 6, "broken": 2}, "proposals": [log],
+            "app_version": "0.3.0", "created": "2026-12-25T10:05:00+0100"}
+
+
 def make_data(data):
     path = data / "models" / "mlp-2d.pt"
-    train_example(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(EXAMPLE, path)
     base = MLP2D.load(path)
     drafts = matrices.Drafts(data / "drafts")
     for name in PROPOSED:  # The matrices a reply of the LLM would have left.
@@ -53,11 +78,13 @@ def make_data(data):
     for i in range(130):  # A log longer than what the list shows at first.
         f = data / "proposals" / f"{i:032x}.json"
         f.write_text(json.dumps({"model_name": "mlp-2d", "provider": "Claude", "model": "haiku", "goal": f"Goal {i}", "sent": "x" * 40 * i, "reply": "y",
-                                 "created": f"2026-12-2{i % 6}T10:00:{i % 60:02d}+0100", "mode": "weights", "error": "bad" if i % 9 == 0 else None, "results": []}), "utf-8")
+                                 "created": f"2026-12-2{i % 6}T10:00:{i % 60:02d}+0100", "mode": "architecture" if i == 129 else "weights", "error": "bad" if i % 9 == 0 else None, "results": []}), "utf-8")
         os.utime(f, (1.7e9 + i, 1.7e9 + i))
     for name, hidden in (("medium", [64, 32]), ("wide", [256, 256, 256])):
         layers = [{"units": n, "activation": "tanh"} for n in hidden]
-        torch.save(base.with_network(layers, initial([2, *hidden, 1], 3), f"Test MLP {name}.", None), data / "models" / f"{name}.pt")
+        torch.save(base.with_network(layers, weights([2, *hidden, 1]), f"Test MLP {name}.", None), data / "models" / f"{name}.pt")
+    layers = [{"units": 8, "activation": "tanh"}, {"units": 6, "activation": "relu"}]
+    torch.save(base.with_network(layers, weights([2, 8, 6, 1]), "Test MLP from a proposal.", proposed_origin(base, layers)), data / "models" / "proposed.pt")
 
 
 def transformer():
@@ -137,7 +164,7 @@ def checks(base):
             flow(page, expect, width)
             assert not errors, errors
             page.close()
-            for review in (focus_while_loading, ranges, contrast, unknown_flow, sidebar_reveals, edit_evaluate_save, blocks_by_hand, query_and_try, protocols, whole_matrices, settings, manage):
+            for review in (welcome, origin, focus_while_loading, ranges, contrast, unknown_flow, sidebar_reveals, edit_evaluate_save, blocks_by_hand, query_and_try, protocols, whole_matrices, settings, manage):
                 page = browser.new_page(viewport={"width": width, "height": height}, locale="en-US")
                 errors = []
                 page.on("pageerror", lambda e: errors.append(str(e)))
@@ -356,6 +383,60 @@ def start(page, expect, name):
 def open_block(page, key):
     page.locator(f".block-main[data-id='{key}']").focus()
     page.keyboard.press("Enter")
+
+
+def welcome(page, expect):
+    """Without models, the example is offered and opens at once."""
+    width = page.viewport_size["width"]
+    asked = []
+
+    def example(route):
+        asked.append(route.request.method)
+        route.continue_()
+
+    page.route(lambda u: u.endswith("/api/models"), lambda r: r.fallback() if asked else r.fulfill(json=[]))
+    page.route("**/api/models/example", example)
+    page.goto(BASE)
+    expect(page.get_by_text("Open the example MLP, which classifies points into two classes. It is already trained and stays on this computer.")).to_be_visible()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "welcome: the page scrolls sideways"
+    page.screenshot(path=str(SHOTS / f"welcome-{width}.png"), full_page=True)
+    page.locator(".language").select_option("ca")
+    expect(page.get_by_text("Obre l'MLP d'exemple, que classifica punts en dues classes. Ja ve entrenat i es queda en aquest ordinador.")).to_be_visible()
+    expect(page.get_by_role("button", name="Obre l'MLP d'exemple")).to_be_visible()
+    page.locator(".language").select_option("en")
+    page.get_by_role("button", name="Open the example MLP").click()
+    expect(page.locator("svg.net")).to_be_visible()
+    assert asked == ["POST"], asked
+
+
+def origin(page, expect):
+    """A model made from an architecture proposal says where it comes from, and nothing left of those proposals gets in the way."""
+    width = page.viewport_size["width"]
+    sha = json.load(urlopen(BASE + "/api/models/proposed"))["sha256"]
+    page.goto(BASE)
+    page.evaluate("""sha => {
+        localStorage.setItem('weightspace-arch-settings', '{not json')
+        localStorage.setItem(`weightspace-arch-${sha}`, JSON.stringify({ original: { proposal: { layers: [] }, chain: ['x'], rounds: [{}] } }))
+        localStorage.setItem('weightspace-llm', JSON.stringify({ mode: 'architecture' }))
+    }""", sha)
+    page.goto(BASE)
+    page.locator(".model select").select_option("proposed")
+    expect(page.locator(".model select")).to_have_value("proposed")  # Loaded.
+    page.get_by_role("tab", name="Proposal").click()
+    panel = page.locator(".history").filter(has_text="Where proposed comes from")
+    expect(panel).to_contain_text("Improved architecture from mlp-2d, version Original. Result on validation: tie.")
+    expect(panel.locator("tbody tr")).to_have_count(2)
+    expect(panel.locator("tbody tr").first).to_contain_text("2-8-6-1")
+    expect(panel.locator("tbody tr").first).to_contain_text("184–188 of 200")
+    expect(panel).to_contain_text("5 seeds, up to 3000 steps, stopping after 500 steps")
+    expect(panel.locator(".provenance summary").first).to_have_text("Proposal by haiku, via Claude")
+    expect(page.locator(".ask .segmented button")).to_have_text(["Round by round", "Automatic"])
+    expect(page.get_by_role("button", name="Architecture")).to_have_count(0)
+    expect(page.get_by_label("Goal for the LLM")).to_be_visible()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "origin: the page scrolls sideways"
+    page.screenshot(path=str(SHOTS / f"proposal-{width}.png"), full_page=True)
+    panel.scroll_into_view_if_needed()
+    panel.screenshot(path=str(SHOTS / f"origin-{width}.png"))
 
 
 def focus_while_loading(page, expect):
@@ -961,6 +1042,8 @@ def manage(page, expect):
     before = int(re.search(r"\d+", dialog.get_by_role("button", name="Log (").inner_text())[0])
     expect(rows).to_have_count(min(before, 100))
     dialog.get_by_label("Order").select_option("big")
+    if width == 1400:  # The largest one, of an architecture, is listed like any other (and deleted below).
+        expect(rows.first).to_contain_text("Goal 129")
     rows.first.locator("input").check()
     rows.nth(1).locator("input").focus()
     page.keyboard.press("Space")

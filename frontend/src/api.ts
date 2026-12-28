@@ -49,13 +49,13 @@ export type Block =
 export interface Model {
   name: string; sha256: string
   /** The family decides which fields its view adds: `points` and `bounds` are the 2D MLP's. */
-  family: string; trainable: boolean; bounds?: [number, number, number, number]
+  family: string; bounds?: [number, number, number, number]
   /** Estimated size of the original weights written out. */
   weight_tokens: number
   structure: { inputs: string[]; layers: Layer[]; tree: Block[]; flow: 'series' | 'unknown'; params: number; note: string }
   points?: Record<Split, { x: [number, number][]; y: number[] }>
-  versions: Version[]; metrics: Metric[]; arch_metrics: Metric[]
-  layers: ArchLayer[]; origin: Origin | null
+  versions: Version[]; metrics: Metric[]
+  origin: Origin | null
 }
 export interface Metric {
   id: string; label: string; unit: string; better: 'max' | 'min'; min: number; max: number; integer: boolean; example: number
@@ -68,7 +68,7 @@ export interface Provider {
 export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 export interface Price { input: number; output: number }
 export interface AutoRound {
-  n: number; error: string | null; changes: Change[]; ops: Op[]; evaluation: string | null; val: Result | null; trained: (Trained & { edits: number }) | null; scores: Score[] | null; proposal: Proposal; parts?: Parts
+  n: number; error: string | null; changes: Change[]; ops: Op[]; evaluation: string | null; val: Result | null; scores: Score[] | null; proposal: Proposal; parts?: Parts
 }
 /** The stop controls. `null` means no limit. */
 export interface Limits {
@@ -76,7 +76,6 @@ export interface Limits {
   stalled: number | null; invalid: number | null; errors: number | null; wait: number | null
 }
 export interface Run {
-  mode: 'weights' | 'architecture'; reference?: Trained; objective?: Objective; base_arch?: BaseArch | null
   id: string; base: string; status: 'running' | 'done'; reason: string | null; message: string; warning: string; criteria: (Metric & Score & { target: number })[]
   limits: Limits; model: string; provider: string; chain: string[]
   total: number; best: number | null; tokens: Price; cost: number | null; elapsed: number; rounds: AutoRound[]
@@ -93,20 +92,13 @@ export interface Protocol {
 export interface Preview { id: string; local: boolean; url: string; request: unknown }
 export interface Slice { shape: [number, number]; row: number; col: number; window: number; max: number; values: number[][] }
 
-// Architectures
-export interface ArchLayer { units: number; activation: string; reason?: string }
-export interface BaseArch { label: string; layers: ArchLayer[] }
-export type Objective = 'improve' | 'new'
-/** `null` means no limit. */
-export interface Size { layers: number | null; units: number | null; params: number | null }
+/** Where a model made from an architecture proposal comes from. */
+export interface ArchLayer { units: number; activation: string }
 export interface Recipe { seeds: number; steps: number; watch: 'loss' | 'accuracy'; patience: number | null; delta: number; held: number }
 export interface Verdict { kind: 'better' | 'worse' | 'tie' | null; p: number; fixed: number; broken: number }
-interface Trial { layers: ArchLayer[]; params: number; low: number; high: number; runs: { seed: number; step: number; correct: number; loss: number; train_loss: number }[] }
-export interface Trained extends Trial { id: string; loss: number; median: number; val: Result; recipe: Recipe; verdict: Verdict | null }
-export interface ArchProposal extends Proposal { layers: ArchLayer[]; params: number; edits: number }
-export interface Measured extends Trial { val: Pick<Result, 'total' | 'correct' | 'loss'>; test: Pick<Result, 'total' | 'correct' | 'loss'> }
+export interface Measured { layers: ArchLayer[]; params: number; low: number; high: number; val: Pick<Result, 'total' | 'correct' | 'loss'>; test: Pick<Result, 'total' | 'correct' | 'loss'> }
 export interface Origin extends Measured {
-  model: string; version: string; version_name: string; objective: Objective; base: BaseArch | null; recipe: Recipe
+  model: string; version: string; version_name: string; objective: 'improve' | 'new'; base: { label: string; layers: ArchLayer[] } | null; recipe: Recipe
   reference: Measured; verdict: Verdict; proposals: Proposal[]; created: string
 }
 
