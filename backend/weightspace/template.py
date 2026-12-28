@@ -1,7 +1,6 @@
 """Protocols written as a text with fields, such as {{weights digits=4}}. Fields are replaced once, by name; nothing is run."""
 from __future__ import annotations
 
-import difflib
 import json
 import re
 from typing import Any
@@ -9,7 +8,7 @@ from typing import Any
 from .context import FIELDS, Context, options_of
 from .edits import MAX_ABS, MAX_LIST, MAX_STATEMENTS, Limits
 from .llm import clean, parse
-from .problem import Problem
+from .problem import Problem, near
 from .protocol import Answer, Ask, Proposal, Protocol, Request, loads
 
 FILE = "protocol.md"
@@ -64,12 +63,6 @@ MATRICES_TOOL_REPLY = TOOL_REPLY.replace('"edits": [{"statement": text, "reason"
 
 def wrong(line: int, en: str, ca: str) -> Problem:
     return Problem(f"{FILE}, line {line}: {en}", f"{FILE}, línia {line}: {ca}", 422)
-
-
-def near(word: str, known: Any) -> tuple[str, str]:
-    found = difflib.get_close_matches(word, known, 1)
-    return (f" Did you mean “{found[0]}”?", f" Volies dir «{found[0]}»?") if found else (
-        f" The valid ones are: {', '.join(known)}.", f" Pots fer servir: {', '.join(known)}.")
 
 
 class Template(Protocol):
