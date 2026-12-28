@@ -38,6 +38,7 @@ if TYPE_CHECKING:  # At run time it would be a cycle: the library of evaluations
 MAX_CARD = 1_000_000  # Bytes.
 NAMED = 100  # Inputs and internal memories that the LLM is told by name.
 SHOWN = 20  # Examples that the LLM is told one by one.
+REMEMBERED = 10  # Evaluations and networks whose metrics and sizes are kept, to go back to them without running.
 
 
 @dataclass
@@ -284,7 +285,10 @@ class Generic:
         if cache.get("prints") == prints:  # Only dates changed.
             self._write_cache({**cache, "signature": signature})
         else:
-            self._cache = {"signature": signature, "prints": prints}
+            known = cache.get("known", {})
+            self._cache = {"signature": signature, "prints": prints, "known": known}
+            if info := known.get(f"{prints['network']}-{prints['evaluation']}"):
+                self._cache["info"] = info
         return prints
 
     def _known_info(self) -> dict[str, Any] | None:
@@ -302,7 +306,10 @@ class Generic:
                 if broken := [m for m in old.get("metrics", []) if m["id"] == BROKEN]:
                     info["metrics"] = [*(m for m in info["metrics"] if m["id"] != BROKEN), *broken]
                 self._halved = bool(info["halves"])
-                self._write_cache({"signature": self._signature(evaluation), "prints": prints, "info": info})
+                key = f"{prints['network']}-{prints['evaluation']}"
+                known = {k: v for k, v in self._read_cache().get("known", {}).items() if k != key}
+                known = dict([*known.items(), (key, info)][-REMEMBERED:])
+                self._write_cache({"signature": self._signature(evaluation), "prints": prints, "info": info, "known": known})
 
     @property
     def measured_with(self) -> dict[str, str] | None:

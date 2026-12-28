@@ -59,7 +59,7 @@ input[type=checkbox] { width: 16px; height: 16px; margin: 0; vertical-align: -3p
 .side .tree .dims { width: auto; color: var(--ink-2); font-size: 12px; font-variant-numeric: tabular-nums; }
 .versions { display: grid; gap: 2px; }
 .side .versions button { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 8px; }
-.vname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; } .vscore { grid-area: 1 / 2; font-variant-numeric: tabular-nums; font-weight: 500; }
+.vname { overflow-wrap: anywhere; font-weight: 600; } .vscore { grid-area: 1 / 2; font-variant-numeric: tabular-nums; font-weight: 500; }
 .vmeta, .vdraft { grid-column: 1 / -1; font-size: 12px; font-weight: 400; color: var(--ink-2); } .vdraft { color: var(--accent); font-weight: 600; }
 
 .centre { grid-area: centre; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; background: var(--surface); min-width: 0; }
@@ -128,8 +128,8 @@ fieldset { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; min-
 .stats { display: flex; flex-wrap: wrap; gap: 10px 28px; } .stats dt { font-size: 12px; } .stats dd { font-weight: 600; font-variant-numeric: tabular-nums; } .stats small { font-size: 12px; font-weight: 400; color: var(--ink-2); }
 .changes.rounds tbody th { font-size: 14px; color: var(--ink); } .changes.rounds tr:first-child > :first-child { width: auto; } .changes.rounds .good { color: var(--good); } .changes.rounds .bad { color: var(--bad); }
 
-.evaluation { grid-area: eval; overflow: auto; display: grid; align-content: start; gap: 12px; padding: 16px; border-left: 1px solid var(--line); }
-.eval-head { display: grid; gap: 10px; } .eval-head h2 { overflow-wrap: anywhere; } .eval-head label { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--ink-2); white-space: nowrap; } .eval-head select { flex: 1; min-width: 0; color: var(--ink); }
+.evaluation { grid-area: eval; overflow: auto; display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 12px; padding: 16px; border-left: 1px solid var(--line); }
+.eval-head { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; } .eval-head h2 { overflow-wrap: anywhere; } .eval-head label { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--ink-2); white-space: nowrap; } .eval-head select { flex: 1; min-width: 0; color: var(--ink); }
 .segmented { display: inline-flex; justify-self: start; padding: 2px; border-radius: var(--r); background: var(--sunken); } .segmented button { padding: 4px 12px; border: 0; border-radius: 4px; background: none; font-weight: 550; } .segmented [aria-pressed=true] { background: var(--surface); box-shadow: 0 1px 2px #0003; } .segmented button:disabled { color: var(--ink-2); }
 .plot { position: relative; overflow: hidden; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); } .plot > * { position: absolute; inset: 0; width: 100%; height: 100%; }
 .p0 { fill: var(--c0); } .p1 { fill: var(--c1); } .plot .p0, .plot .p1 { opacity: .5; } .plot .wrong { opacity: 1; stroke: var(--ink); stroke-width: 1; }
@@ -146,7 +146,7 @@ fieldset { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; min-
 .summary tbody button { width: 100%; padding: 4px 0; border: 0; background: none; text-align: left; font-weight: 550; } .summary [data-on=true] button { color: var(--accent); }
 .summary .now { font-size: 20px; font-weight: 650; letter-spacing: -.02em; } .summary .now small { font-size: 12px; font-weight: 400; color: var(--ink-2); letter-spacing: 0; }
 .summary .was { color: var(--ink-2); } .summary .good, .summary .bad { font-weight: 650; }
-.summary.metrics { overflow-wrap: anywhere; } .summary.metrics tbody tr { cursor: auto; } .summary.metrics th small { color: var(--ink-2); } .summary.metrics td small { display: block; font-size: 12px; }
+.summary.metrics th { overflow-wrap: anywhere; } .summary.metrics .num { white-space: nowrap; } .summary.metrics tbody tr { cursor: auto; } .summary.metrics th small { color: var(--ink-2); } .summary.metrics td small { display: block; font-size: 12px; }
 .summary.metrics tbody th { text-align: left; } .summary.metrics th[scope=rowgroup] { padding-top: 12px; font-weight: 650; }
 
 .welcome { min-height: 100dvh; display: grid; align-content: center; justify-items: start; gap: 14px; max-width: 520px; margin: auto; padding: 24px; }
@@ -325,3 +325,6 @@ input[type=radio] { width: 16px; height: 16px; min-height: 0; margin: 0; padding
 .sheet .back, .add-outside { justify-self: start; } .outside { display: grid; gap: 6px; justify-items: start; } .stacked small { font-weight: 400; }
 a.btn.primary:hover { color: #fff; }
 @media (max-width: 640px) { .evaluations .actions .btn { min-height: 44px; } .segmented button { min-height: 36px; } }
+.outside > .btn.quiet { margin-left: -12px; }
+.top .btn svg { flex: none; }
+@media (max-width: 640px) { .top > .btn { padding: 0 8px; } }

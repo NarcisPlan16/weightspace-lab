@@ -5,7 +5,7 @@ import { assumed, Sheet } from './Card'
 import { grouped, lang, quoted, t } from './i18n'
 import { de, fmt, reading } from './model'
 import { size } from './Settings'
-import { say } from './views/common'
+import { num, say } from './views/common'
 
 /** What has to do with measuring the versions of a model: what stops it, the job and what the figures are worth. */
 
@@ -64,7 +64,7 @@ export function KnownResult({ model, onCard }: { model: Model; onCard?: () => vo
   if (!k) return null
   const m = model.metrics.find(x => x.id === k.metric)
   // A figure and its unit do not break apart.
-  const figure = (v: number) => m ? reading(m, v).replaceAll(' ', '\u00a0') : fmt(v, 4)
+  const figure = (v: number) => m ? reading(m, v).replaceAll(' ', '\u00a0') : num(v)
   const where = k.split === 'test' ? t('test', 'prova') : t('validation', 'validació')
   const head = <p><strong>{t('Known figure', 'Xifra coneguda')}</strong>: {k.label ? say(k.label) : k.metric} {figure(k.value)} ({where})</p>
   if (k.measured === null || k.ok === null) return <div className="known">{head}<p className="muted small">{t('Not measured yet with the original weights.', 'Encara no s’ha mesurat amb els pesos originals.')}</p></div>
