@@ -35,7 +35,7 @@ Every weight edit is a reversible version, tied to its evaluation, whether a per
 - Planned families: MLP, autoencoder for FDD (Tennessee Eastman) and small open-weight LLMs.
 - End-to-end order: first a 2D classification MLP; then the FDD autoencoder with TEP; then small LLMs as the inspected model.
 - The editor LLM can be local or behind an external API, and is configurable. Each proposal says which LLM made it and what data it received.
-- The LLM can iterate knowing the effect of the previous patch: round by round, or on its own up to a target, with a limit on rounds, time or cost.
+- The LLM can iterate knowing the effect of the previous patch: round by round, or on its own up to a target, with a limit on rounds, time or cost. This works for any network that is measured. It is never told the test set, what the user's code prints or its errors, or, with queries and trials, the half of validation that decides.
 - WeightSpace Lab does not train: models come already trained.
 - A patch proposed by the LLM can be accepted only in part.
 - The user can define how the model is told to the LLM and how its reply is read: a protocol, written as a template and, if needed, Python. It can propose statements or whole matrices. A whole matrix is accepted or discarded at once.

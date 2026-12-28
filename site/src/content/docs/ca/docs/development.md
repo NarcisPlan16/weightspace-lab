@@ -45,6 +45,14 @@ Vite redirigeix `/api` al backend.
 
 Llegeix la clau de `.secrets`, escriu a `data/trial/` i es pot tornar a executar sense repetir el que ja està fet. Amb `--protocol nom` fa servir el [protocol](/weightspace-lab/ca/docs/protocols/) de `data/protocols/nom`, per comparar-lo amb el per defecte.
 
+`backend/scripts/broken_models.py` fa les tres avaries per separat. Tots dos scripts accepten també qualsevol xarxa que l'aplicació pugui mesurar, amb `--model-file`: un fitxer de pesos amb la seva fitxa, o una carpeta. S'espatllen còpies, a `data/trial-<nom>/`:
+
+```powershell
+.venv\Scripts\python backend\scripts\llm_trial.py --model-file data\models\sensor-autoencoder --metric far --estimate
+```
+
+`--evaluation CARPETA` fa servir una avaluació diferent de la de la fitxa. `--metric` és la que les avaries empitjoren i la que es demana a l'LLM que millori; les altres mètriques també s'informen. A `broken_models.py`, `--loss` diu quant ha d'empitjorar.
+
 ## Versions i releases
 
 Les versions són `0.x.y`. La `x` puja amb funcions noves o canvis que trenquen el format dels models exportats, de `data/` o de `llm.json`; la `y`, amb correccions. La `1.0.0` espera que aquests formats siguin estables.

@@ -28,6 +28,7 @@ Frontend in React and TypeScript (Vite). Backend in Python with FastAPI and PyTo
 | `llm.py` | Connection to the LLMs. |
 | `protocol.py` | What a protocol is, the conversation of a round, and the validation of a proposal. |
 | `context.py` | What a protocol can know of a round, and the template fields. |
+| `telling.py` | What an LLM is told of a model opened from a file: the task, by blocks if large, the exploration examples and the effect of a patch, metric by metric. |
 | `template.py` | Protocols written as `protocol.md`. |
 | `worker.py`, `child.py` | Run each function of a `protocol.py` in a process of its own, with a time limit. It is not a sandbox. |
 | `library.py` | The protocols there are: the default one (`protocols/default`) and those in `data/protocols`. Duplicate, download and upload. |
@@ -128,7 +129,7 @@ To add a family:
 1. Write the adapter and add each `format` of its files to `FAMILIES`. `load_model` reads the file and picks the class.
 2. The interface draws what the data asks for, not what the family is: `frontend/src/views.tsx` is the catalogue of views, one for each kind in `view()` and in the `views` of a result. If the family needs a new kind, add it there.
 
-`tests/test_families.py` has a minimal example. Some of the interface and of the LLM instructions is still worded for the 2D MLP, such as the hints in the request form. Check it when adding a real family.
+`tests/test_families.py` has a minimal example. An adapter may describe itself with `telling.py`, as `generic.py` does; otherwise it writes its own texts, as the 2D MLP does. Some of the LLM instructions is still worded for the 2D MLP: check it when adding a real family.
 
 ## API
 

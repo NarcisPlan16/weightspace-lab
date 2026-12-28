@@ -11,7 +11,39 @@ En automàtic confirmes la primera petició i els límits. Les altres es poden c
 
 ## La teva xarxa
 
-Qualsevol xarxa que es [mesura](/weightspace-lab/ca/docs/measure-your-network/) es pot iterar, en tots dos modes. De moment, el que s'explica a l'LLM d'una xarxa teva és text senzill: les capes, les xifres i alguns exemples, una línia cadascun. Les consultes i proves necessiten que la xarxa s'executi en aquest ordinador i dades, així que no van amb una avaluació de servidor.
+Qualsevol xarxa que es [mesura](/weightspace-lab/ca/docs/measure-your-network/) es pot iterar, en tots dos modes. Les consultes i proves necessiten que la xarxa s'executi en aquest ordinador i dades, així que no van amb una avaluació de servidor. [Porta la teva xarxa](/weightspace-lab/ca/docs/bring-your-own-network/) en segueix una de principi a fi.
+
+## Què s'envia a l'LLM
+
+Això és el que envia el protocol per defecte d'una xarxa mesurada i oberta d'un fitxer. **Revisa la petició** ensenya el text exacte abans que surti del teu ordinador.
+
+- **La xarxa.** Nom, tasca, descripció i noms de les entrades, de la fitxa (les 100 primeres entrades). Cada capa amb les mides, l'activació i els tensors, el que se suposa, les notes sobre la xarxa i les dades, i quins tensors no es poden canviar.
+- **La mesura.** Si mesura la tasca incorporada, el teu `evaluation.py` o el teu servidor, la descripció de l'avaluació, el llindar, i cada mètrica amb el nom, la unitat i si és millor més alta o més baixa.
+- **Els pesos**, o xifres seves si la xarxa és gran.
+- **El teu objectiu**, i els criteris en mode automàtic.
+- **Les xifres de validació** dels pesos de partida, quants exemples són correctes, i fins a 12 exemples, els pitjors primer: número, entrada (només si té 8 valors o menys), classe o objectiu, sortida, error i si falla. Amb 2 a 20 grups, xifres de cada grup. Un [`evaluation.py` amb `describe`](/weightspace-lab/ca/docs/measure-your-network/#què-sexplica-dels-exemples-a-lllm) escriu ell mateix aquesta part dels exemples.
+- **L'efecte d'una millora.** Cada mètrica abans i després, dient si ha millorat o empitjorat, i quant. No diu mai que la millora sigui bona en conjunt. Després, els exemples arreglats i espatllats o, si no es marquen com a encerts o errors, aquells amb l'error que més ha baixat i pujat.
+- **Les rondes anteriors**, una línia cadascuna (20 com a màxim), els pesos descartats i per què no valia l'última resposta.
+- **Les respostes a consultes i proves**, si les permets.
+
+Un [protocol](/weightspace-lab/ca/docs/protocols/) en Python també rep dades: fins a 200 exemples amb fins a 64 valors de cada entrada i objectiu.
+
+### Xarxes grans
+
+Amb més de 30 capes, l'estructura s'explica per blocs, i els blocs iguals surten una sola vegada, com a `×60`. L'esquema té 60 línies com a màxim, i la resta es demana amb `stats`.
+
+### Què no s'envia mai
+
+- El **conjunt de prova**: cap entrada, objectiu, grup ni xifra.
+- Amb consultes i proves, res de la **meitat de confirmació**, ni les xifres.
+- El que el teu codi o servidor **escriu o diu als errors**. L'LLM rep una frase fixa.
+- El **codi** de `network.py` o d'`evaluation.py`, i les claus del teu servidor.
+
+El que escrius tu a la fitxa, a l'avaluació, als noms de les mètriques o el que torna `describe` s'envia tal com és. I un codi teu que llegeixi fitxers pel seu compte hi pot posar qualsevol cosa.
+
+### Meitats
+
+Amb una part de prova i almenys dos exemples o grups de validació, la validació es parteix en dues meitats. Només s'expliquen exemples de la meitat d'**exploració**. Sense consultes ni proves, les xifres, l'historial i els criteris són de tota la validació, o sigui que la meitat de confirmació hi compta, però no se n'explica cap exemple. Amb consultes i proves, la meitat de confirmació queda del tot a part.
 
 ## Sense mesura
 
@@ -23,9 +55,9 @@ Què rep l'LLM i com es llegeix la seva resposta ho decideix un [protocol](/weig
 
 ## Consultar i provar
 
-Amb **Pot consultar i provar**, l'LLM no ha de proposar a cegues. Durant una ronda pot llegir trossos dels pesos i les seves xifres, buscar les neurones més influents, mirar activacions i provar canvis abans de proposar. Tu poses les consultes (20) i les proves (5) màximes de cada ronda. La casella surt marcada quan els pesos del model ocupen més de 50.000 tokens. Un protocol pot exigir-la o no fer-la servir.
+Amb **Pot consultar i provar**, l'LLM no ha de proposar a cegues. Durant una ronda pot llegir trossos dels pesos i les seves xifres, buscar les neurones més influents (només si l'avaluació té pèrdua; si no, les neurones amb els pesos d'entrada més grans), mirar activacions d'exemples d'exploració i provar canvis abans de proposar. Tu poses les consultes (20) i les proves (5) màximes de cada ronda. La casella surt marcada quan els pesos del model ocupen més de 50.000 tokens. Un protocol pot exigir-la o no fer-la servir.
 
-- **Dues meitats.** L'LLM només veu una meitat dels punts de validació, també a l'historial. L'altra, la de confirmació, decideix els criteris i la millor ronda. La interfície ensenya les dues xifres. Amb 100 punts per meitat el marge d'error encara és considerable: una diferència de pocs punts pot ser atzar.
+- **Dues meitats.** L'LLM només veu una meitat dels exemples de validació, també a l'historial. L'altra, la de confirmació, decideix els criteris i la millor ronda. La interfície ensenya les dues xifres. Amb 100 exemples per meitat el marge d'error encara és considerable: una diferència de pocs punts pot ser atzar.
 - **Xarxes grans.** Amb el protocol per defecte, o amb una plantilla que faci servir `{{weights}}`, si els pesos ocupen més tokens que el llindar d'**Opcions de la resposta**, no s'envien tots: l'LLM rep l'estructura, les xifres de cada matriu i les 20 neurones més influents, i demana el que necessita.
 - **Què autoritzes.** Veus la primera petició i el pressupost, i això autoritza la ronda sencera: les respostes a les consultes s'envien sense tornar-te a preguntar. Surten a mesura que passen, **Atura** acaba la iteració conservant la millor ronda confirmada, i cada pas queda desat amb la proposta.
 - **Cost.** Cada pas és una petició més que porta la conversa fins llavors. Amb Claude, la memòria cau abarateix la part repetida, i l'estimació la compta al seu preu.
@@ -42,7 +74,9 @@ Només es compara amb les rondes que el backend té a la memòria: si el reinici
 
 ## Criteris
 
-Precisió, encerts de cada classe, pèrdua (entropia creuada) i màxim de punts espatllats respecte de la versió de partida. La millor ronda és la que compleix més condicions; si empaten, decideix la mètrica principal.
+Qualsevol mètrica de l'avaluació pot ser una condició. Una on més alt és millor demana un mínim, i una on més baix és millor, com una pèrdua o les falses alarmes, un màxim. Els exemples espatllats respecte de la versió de partida també ho poden ser quan els exemples es marquen com a encerts o errors. La millor ronda és la que compleix més condicions; si empaten, decideix la mètrica principal.
+
+Una versió que encara no s'ha mesurat es mesura primer, abans de demanar res a l'LLM.
 
 ## Quan s'atura
 

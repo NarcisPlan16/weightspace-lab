@@ -51,6 +51,8 @@ Amb un proveïdor extern, l'aplicació ensenya la petició completa i no l'envia
 
 ## Iterar amb l'LLM
 
+Funciona amb l'MLP 2D i amb qualsevol xarxa que es mesuri: [Porta la teva xarxa](site/src/content/docs/ca/docs/bring-your-own-network.md) és un exemple sencer, i [què s'envia](site/src/content/docs/ca/docs/iterate-with-llm.md) diu què surt del teu ordinador.
+
 - **Ronda a ronda.** Quan la millora està avaluada, la petició següent explica a l'LLM què ha arreglat i què ha espatllat. Cada ronda avaluada queda en una llista i es pot recuperar.
 - **Automàtic.** Defineixes una mètrica principal i, si vols, més condicions. L'aplicació proposa i avalua sola fins que es compleixen totes a validació. La millor ronda queda en esborrany: desar-la és cosa teva. Necessita una mesura. D'una xarxa que no es mesura, l'LLM proposa ronda a ronda i ningú no n'ha mesurat l'efecte.
 - **Protocols.** Tu decideixes què rep l'LLM i com es llegeix la seva resposta, amb una plantilla de text i, si cal, Python. Consulta [Protocols d'intercanvi amb l'LLM](site/src/content/docs/ca/docs/protocols.md).
@@ -59,7 +61,7 @@ Amb un proveïdor extern, l'aplicació ensenya la petició completa i no l'envia
 
 **Registre.** Cada resposta de l'LLM, vàlida o no, queda a `data/proposals` amb la petició, la resposta literal, l'error si n'hi ha i els resultats de validació de tot el que se n'ha avaluat. Mai res de la prova. La resposta es pot llegir a les versions desades.
 
-**Criteris.** Amb l'MLP 2D pots combinar la precisió, els encerts de cada classe, la pèrdua (entropia creuada) i el màxim de punts espatllats respecte de la versió de partida. La millor ronda és la que compleix més condicions; si empaten, decideix la mètrica principal.
+**Criteris.** Pots combinar qualsevol mètrica de l'avaluació, sigui millor més alta o més baixa, i un màxim d'exemples espatllats respecte de la versió de partida. Amb l'MLP 2D són la precisió, els encerts de cada classe, la pèrdua (entropia creuada) i els punts espatllats. La millor ronda és la que compleix més condicions; si empaten, decideix la mètrica principal.
 
 **Quan s'atura.** Tots els controls són al formulari i un camp buit vol dir sense límit:
 

@@ -91,6 +91,43 @@ def loss(output, data):
 
 It runs in a process of its own with a time limit, 600 s by default (**Time limit of one measurement**). Read [Security](#security).
 
+### What the LLM is told of the examples
+
+When you [iterate with an LLM](/weightspace-lab/docs/iterate-with-llm/), the app describes some examples one by one. If a list is not what helps, add `describe(data, result, ctx)` to the `evaluation.py`, and return a text. Add this to the one above:
+
+```python title="evaluation.py"
+def describe(data, result, ctx):
+    mixed = {}
+    for true, x in zip(data.y.tolist(), result["examples"]):
+        if not x["ok"]:
+            mixed[true, x["output"]] = mixed.get((true, x["output"]), 0) + 1
+    lines = [f"- class {a} taken for class {b}: {n} examples" for (a, b), n in sorted(mixed.items(), key=lambda p: -p[1])]
+    return "\n".join(["Mistakes in the exploration half:", *lines])
+```
+
+With the data of `make.py`, the request says:
+
+```text
+Validation with the starting weights: accuracy 32.5.
+65 correct out of 200 examples.
+Mistakes in the exploration half:
+- class 1 taken for class 2: 29 examples
+- class 0 taken for class 2: 22 examples
+- class 2 taken for class 1: 7 examples
+- class 0 taken for class 1: 5 examples
+- class 2 taken for class 0: 3 examples
+- class 1 taken for class 0: 3 examples
+```
+
+- `data` and `result` are of the starting weights on the examples that may be told: the exploration half, or all validation if there are no halves. `result` has `metrics` and, if `evaluate` gives them, `examples`. `ctx` is like in `evaluate`.
+- The text takes the place of the list of examples and of the figures by group. The figures of the metrics stay, and after a patch the LLM still gets the examples fixed and broken, with their line. A protocol in Python still gets `ctx.examples`.
+- At most 20,000 characters; the rest is cut.
+- If it fails or does not return a text, you are told why, and the LLM gets the standard examples.
+
+:::caution
+**What `describe` returns is sent to the LLM**, which may be an external service. The app does not filter it. Do not put in it anything that may not leave your computer, and do not read test data or other files from it.
+:::
+
 ## A server: the endpoint
 
 If the measurement has to happen somewhere else, such as on a machine with a GPU or one that holds the data, write a server. Create the evaluation with **Server**, giving its **Address** and, if it asks for a key, the **Name of the key**: the key itself goes in the `.secrets` file or in an environment variable with that name.
