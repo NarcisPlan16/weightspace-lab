@@ -321,6 +321,7 @@ input[type=radio] { width: 16px; height: 16px; min-height: 0; margin: 0; padding
 .evaluations { display: grid; gap: 12px; margin: 0; } .evaluations li { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 12px; border: 1px solid var(--line); border-radius: 8px; overflow-wrap: anywhere; }
 .evaluations li[data-used] { border-color: var(--accent); } .evaluations h3 { font-size: 14px; } .evaluations .path { display: flex; gap: 6px; align-items: start; } .evaluations .path svg { flex: none; margin-top: 2px; }
 .evaluations .actions { gap: 4px; } .review { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; } .code { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; } .code h3 { overflow-wrap: anywhere; }
-.sheet .back { justify-self: start; } .stacked small { font-weight: 400; }
+.sheet .check { white-space: normal; } .sheet .check input { flex: none; }
+.sheet .back, .add-outside { justify-self: start; } .outside { display: grid; gap: 6px; justify-items: start; } .stacked small { font-weight: 400; }
 a.btn.primary:hover { color: #fff; }
 @media (max-width: 640px) { .evaluations .actions .btn { min-height: 44px; } .segmented button { min-height: 36px; } }

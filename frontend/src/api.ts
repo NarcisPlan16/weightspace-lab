@@ -15,8 +15,18 @@ export type Op = { param: string; rows: [number, number]; cols: [number, number]
 export type DraftOp = Op & { on: boolean }
 /** An example is told from the others by its `id`, its position in the split. */
 export interface Example { id: number; ok?: boolean; output?: unknown }
-/** Data for one of the views of `views.tsx`. */
-export type View = { kind: 'boundary'; grid: number[][] }
+/** A text of an evaluation: as it is, or in both languages. */
+export type Said = string | { en: string; ca: string }
+/** Data for one of the views of `views.tsx`. An unknown `kind` may come too: it is ignored. A null is a gap. */
+export type View = { title?: Said } & (
+  | { kind: 'table'; columns: Said[]; rows: (Said | number | null)[][] }
+  | { kind: 'lines'; x?: number[] | null; series: { name: Said; y: (number | null)[] }[]; threshold?: number | null; x_label?: Said; y_label?: Said }
+  | { kind: 'distribution'; edges: number[]; series: { name: Said; counts: number[] }[]; threshold?: number | null; x_label?: Said }
+  | { kind: 'confusion'; labels: Said[]; counts: number[][] }
+  /** The 2D MLP leaves `bounds` and `points` out: they are in `model.view.boundary`. */
+  | { kind: 'boundary'; grid: number[][]; bounds?: [number, number, number, number]; points?: { x: [number, number][]; y: number[] } })
+/** What each neuron of a layer gives on one validation example. `count`: how many examples there are. */
+export interface NeuronValues { id: number; count: number; values: number[]; input: number[] | null; target: unknown; output: unknown }
 /** What measuring some weights gives, for any network. */
 export interface Result {
   split: Split; metrics: Record<string, number>; examples?: Example[]; views?: View[]
@@ -66,7 +76,7 @@ export interface Evaluating {
 }
 export type EvaluationKind = 'builtin' | 'python' | 'endpoint'
 export interface Running { kind: 'layers' | 'python' | 'unknown'; error: string | null; code: boolean }
-export interface KnownFigure { metric: string; label: string; value: number; split: Split; measured: number | null; ok: boolean | null }
+export interface KnownFigure { metric: string; label: Said; value: number; split: Split; measured: number | null; ok: boolean | null }
 export interface EvaluationSpec {
   name?: string; description?: string; task?: string; data?: string; targets?: string[]; seconds?: number; batch?: number
   options?: Record<string, unknown>; endpoint?: { url: string; key_env?: string }
@@ -76,8 +86,12 @@ export interface EvaluationItem {
   spec: EvaluationSpec; error: string | null
 }
 export interface EvaluationFiles {
-  name: string; exists: boolean; spec: EvaluationSpec; files: string[]; code: Record<string, string> | null
-  summary: { sizes: Partial<Record<Split, number>>; inputs: unknown; targets?: unknown } | null; notes: { level: string; text: string }[]
+  name: string; spec: EvaluationSpec; files: string[]; code: Record<string, string> | null
+  /** The id of the evaluation that already has this name. */
+  exists: string | null
+  /** Shapes are of one example. All but the columns of a .csv are null if the data could not be read. */
+  summary: { sizes: Partial<Record<Split, number>> | null; inputs: number[] | null; targets: number[] | null; columns: string[] | null } | null
+  notes: { level: string; text: string }[]
 }
 export type TraceStep = Pick<Version, 'id' | 'name' | 'created' | 'changes' | 'ops'>
 /** A tensor of a layer. `role` is "weight", "bias" or another word; a matrix "weight" is [outputs, inputs]. A `buffer`
@@ -130,7 +144,7 @@ export interface Inspection {
   evaluation?: { name: string; data: boolean } | null
 }
 export interface Metric {
-  id: string; label: string; unit: string; better: 'max' | 'min'; min: number | null; max: number | null; integer: boolean; example: number | null
+  id: string; label: Said; unit: Said; better: 'max' | 'min'; min: number | null; max: number | null; integer: boolean; example: number | null
 }
 export interface Score { id: string; value: number; ok: boolean }
 export interface Provider {
@@ -139,6 +153,8 @@ export interface Provider {
 }
 export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 export interface Price { input: number; output: number }
+/** A metric whose texts are already in one language. */
+export type Told = Metric & { label: string; unit: string }
 export interface AutoRound {
   n: number; error: string | null; changes: Change[]; ops: Op[]; evaluation: string | null; val: Result | null; scores: Score[] | null; proposal: Proposal; parts?: Parts
 }
@@ -148,7 +164,7 @@ export interface Limits {
   stalled: number | null; invalid: number | null; errors: number | null; wait: number | null
 }
 export interface Run {
-  id: string; base: string; status: 'running' | 'done'; reason: string | null; message: string; warning: string; criteria: (Metric & Score & { target: number })[]
+  id: string; base: string; status: 'running' | 'done'; reason: string | null; message: string; warning: string; criteria: (Told & Score & { target: number })[]
   limits: Limits; model: string; provider: string; chain: string[]
   total: number; best: number | null; tokens: Price; cost: number | null; elapsed: number; rounds: AutoRound[]
   /** Weights the user discarded before starting. */

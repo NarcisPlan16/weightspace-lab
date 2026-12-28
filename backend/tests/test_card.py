@@ -4,7 +4,7 @@ import tomllib
 
 import pytest
 
-from weightspace.card import Card, LayerCard, Network, from_dict, read, to_dict, write
+from weightspace.card import Card, Known, LayerCard, Network, from_dict, read, to_dict, write
 from weightspace.problem import Problem
 
 HEAD = 'name = "AE"\ntask = "reconstruction"\n'
@@ -178,3 +178,41 @@ def test_errors_of_a_card_as_json_name_the_layer_and_key(change, en, ca):
 def test_a_card_that_is_no_table():
     with pytest.raises(Problem):
         from_dict([])
+
+
+NEW = HEAD + 'evaluation = "fdd"\n[network]\nkind = "python"\nentry = "network.py:build"\nshape = [52]\n' \
+             'python = "C:/envs/x/python.exe"\n[known]\nmetric = "error"\nvalue = 0.0123\n'
+
+
+def test_the_shape_the_interpreter_and_a_known_figure():
+    card = read(NEW)
+    assert (card.network.shape, card.network.python) == ([52], "C:/envs/x/python.exe")
+    assert card.known == Known(metric="error", value=0.0123, split="val", tolerance=0.01)
+    assert read(write(card)) == card and from_dict(json.loads(json.dumps(to_dict(card)))) == card
+    other = read(NEW + 'split = "test"\ntolerance = 0\n')
+    assert other.known == Known(metric="error", value=0.0123, split="test", tolerance=0.0) and read(write(other)) == other
+    huge = read(NEW.replace("0.0123", "3"))
+    assert huge.known.value == 3.0 and read(write(huge)) == huge
+
+
+def test_a_card_without_the_new_keys_is_written_as_before():
+    card = Card(name="x", task="other", network=Network(kind="layers", layers=[LayerCard(type="dropout")]))
+    assert write(card) == 'name = "x"\ntask = "other"\n\n[network]\nkind = "layers"\n\n[[network.layers]]\ntype = "dropout"\n'
+    assert from_dict(to_dict(card)) == card and to_dict(card)["known"] is None
+
+
+@pytest.mark.parametrize("change,line,en,ca", [
+    (("shape = [52]", "shape = [0]"), 7, "“shape” must be a list of positive whole numbers", "enters positius"),
+    (("shape = [52]", "shape = [true]"), 7, "“shape” must be", ""),
+    (("shape = [52]", "shape = 52"), 7, "“shape” must be", ""),
+    (('python = "C:/envs/x/python.exe"', "python = 3"), 8, "“python” must be a text", ""),
+    (('metric = "error"\n', ""), 9, "“metric” is missing.", "falta «metric»"),
+    (("value = 0.0123\n", ""), 9, "“value” is missing.", "falta «value»"),
+    (("value = 0.0123", "value = nan"), 11, "“value” must be a finite number", "nombre finit"),
+    (("value = 0.0123", "value = 1" + "0" * 400), 11, "“value” must be a finite number", ""),
+    (("value = 0.0123", 'value = 1\nsplit = "train"'), 12, "“split” cannot be “train”", ""),
+    (("value = 0.0123", "value = 1\ntolerance = -1"), 12, "“tolerance” cannot be negative", "negativa"),
+    (("value = 0.0123", "value = 1\ntolerence = 1"), 12, "Did you mean “tolerance”?", ""),
+])
+def test_errors_of_the_new_keys(change, line, en, ca):
+    fails(NEW.replace(*change), line, en, ca)

@@ -76,6 +76,15 @@ class Backend:
         self.asked.append((request.method, path, body, parse_qs(url.query)))
         if path == "/run":
             return route.fulfill(json=None)
+        if path.endswith("/outside"):
+            v = self.version(path.split("/")[2])
+            v["others"] = [{"key": "outside-new", "kind": "outside", "name": body["name"], "created": "2026-12-28T10:00:00+0100", "metrics": OTHER_METRICS,
+                            "evaluation": {s: {"split": s, **x} for s, x in body["results"].items()}}, *v["others"]]
+            return route.fulfill(json=v)
+        if "/outside/" in path:
+            v = self.version(path.split("/")[2])
+            v["others"] = [o for o in v["others"] if o["key"] != path.split("/")[-1]]
+            return route.fulfill(json=v)
         if path.endswith("/measure"):
             vid = path.split("/")[2]
             self.job = {"vid": vid, "splits": body["splits"], "cancelled": False}
@@ -135,8 +144,9 @@ class Backend:
         body = request.post_data_json if request.method in ("POST", "PUT") and request.post_data else None
         self.asked.append((request.method, "evaluations" + path, body, {}))
         if path == "/inspect":
-            return route.fulfill(json={"name": "My check", "exists": True, "spec": {"name": "My check", "task": "classification", "data": "points.csv", "targets": ["class"], "seconds": 600},
-                                       "files": ["points.csv", "evaluation.py"], "code": CODE, "summary": {"sizes": {"val": 120, "test": 80}, "inputs": [[2]], "targets": ["class"]},
+            return route.fulfill(json={"name": "My check", "exists": "my-check", "spec": {"name": "My check", "task": "classification", "data": "points.csv", "targets": ["class"], "seconds": 600},
+                                       "files": ["points.csv", "evaluation.py"], "code": CODE,
+                                       "summary": {"sizes": {"val": 120, "test": 80}, "inputs": [2], "targets": [], "columns": ["a", "b", "class"]},
                                        "notes": [{"level": "warning", "text": "There is no group column: examples are taken as independent."}]})
         if not path and request.method == "GET":
             return route.fulfill(json=self.items)
@@ -284,6 +294,38 @@ def others(page, expect):
     expect(side.locator("table.metrics")).to_contain_text("77.0")
     expect(side.locator("table.metrics thead")).not_to_contain_text("Dif.")
     shot(page, "outside")
+    # Deleted in place, with the focus on Cancel.
+    side.get_by_role("button", name="Delete these results").click()
+    expect(side.get_by_role("button", name="Cancel")).to_be_focused()
+    shot(page, "outside-delete")
+    page.keyboard.press("Enter")
+    opener = side.get_by_role("button", name="Delete these results")
+    expect(opener).to_be_focused()
+    opener.click()
+    side.get_by_role("button", name="Delete them").click()
+    expect(picker.locator("option")).to_have_count(2)
+    assert backend.calls("/v1/outside/outside-1")[0][0] == "DELETE"
+    # Added from a file: a wrong one is explained, and a result of one split asks which.
+    add = side.get_by_role("button", name="Add results measured outside")
+    expect(add).to_be_focused()
+    add.click()
+    dialog = page.get_by_role("dialog", name="Outside results of Version 1")
+    choose = dialog.locator("input[type=file]")
+    choose.set_input_files({"name": "bad.json", "mimeType": "application/json", "buffer": b"nope"})
+    expect(dialog.get_by_role("alert")).to_contain_text("is not a file of results")
+    expect(dialog.get_by_role("button", name="Add the results")).to_be_disabled()
+    choose.set_input_files({"name": "my run.json", "mimeType": "application/json", "buffer": b'{"metrics": {"fdr": 79.5}}'})
+    expect(dialog.get_by_label("Name", exact=True)).to_have_value("my run")
+    dialog.get_by_label("Measured on").select_option("test")
+    shot(page, "outside-add")
+    dialog.get_by_role("button", name="Add the results").click()
+    expect(dialog).to_have_count(0)
+    assert backend.calls("/v1/outside")[0][2] == {"name": "my run", "results": {"test": {"metrics": {"fdr": 79.5}}}, "metrics": None}
+    expect(picker).to_have_value("outside-new")
+    expect(side.locator("table.metrics")).to_contain_text("79.5")
+    page.locator(".language").select_option("ca")
+    side.get_by_role("button", name="Afegeix resultats mesurats fora").click()
+    shot(page, "outside-add-ca")
 
 
 def without_evaluation(page, expect):
@@ -360,6 +402,7 @@ def library(page, expect):
     expect(dialog.get_by_role("heading", name="FDD (copy)")).to_be_focused()
     dialog.get_by_role("button", name="Edit FDD (copy)").click()
     expect(dialog.get_by_role("heading", name="Edit FDD (copy)")).to_be_focused()
+    expect(dialog.get_by_label("The targets say which examples are faulty (0 is normal)")).to_be_checked()
     dialog.get_by_label("Threshold (optional)").fill("0,7")
     dialog.get_by_label("Time limit of one measurement").fill("60")
     shot(page, "edit")
@@ -376,6 +419,7 @@ def library(page, expect):
     expect(dialog).to_contain_text("This code will run on your computer")
     expect(dialog.get_by_label("Contents of evaluation.py")).to_contain_text("def evaluate")
     expect(dialog.get_by_label("Target columns")).to_have_value("class")
+    expect(dialog).to_contain_text("The file has: a, b, class.")
     expect(dialog.get_by_label("Task")).to_have_count(0)
     assert not [a for a in backend.asked if a[1] == "evaluations" and a[0] == "POST"]
     shot(page, "new-files")

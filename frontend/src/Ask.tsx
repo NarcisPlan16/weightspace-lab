@@ -8,6 +8,7 @@ import { kindOf } from './Protocols'
 import { effortName } from './Provenance'
 import { Steps } from './Steps'
 import { later, sent } from './views'
+import { say } from './views/common'
 
 const PREF = 'weightspace-llm'
 interface Pref { provider?: string; model?: string; effort?: Effort | ''; protocol?: string }
@@ -118,7 +119,7 @@ export default function Ask({ model, base, draft, fresh, keep, goal, setGoal, pr
       if (target === null || m.min !== null && target < m.min || m.max !== null && target > m.max || (m.integer && !Number.isInteger(target))) {
         const range = m.min !== null && m.max !== null ? t(` between ${m.min} and ${m.max}`, ` entre ${m.min} i ${m.max}`)
           : m.min !== null ? t(` of ${m.min} or more`, ` de ${m.min} o més`) : m.max !== null ? t(` of ${m.max} or less`, ` de ${m.max} o menys`) : ''
-        return t(`${quoted(m.label)}: enter ${m.integer ? 'an integer' : 'a value'}${range}.`, `${quoted(m.label)}: escriu un ${m.integer ? 'enter' : 'valor'}${range}.`)
+        return t(`${quoted(say(m.label))}: enter ${m.integer ? 'an integer' : 'a value'}${range}.`, `${quoted(say(m.label))}: escriu un ${m.integer ? 'enter' : 'valor'}${range}.`)
       }
       criteria.push({ metric: m.id, target })
     }
@@ -201,10 +202,10 @@ export default function Ask({ model, base, draft, fresh, keep, goal, setGoal, pr
             return <div className="criterion" key={c.metric}>
               <span className="muted small">{name}</span>
               <select aria-label={name} value={c.metric} onChange={e => setCriterion(i, { metric: e.target.value, target: '' })}>
-                {metrics.filter(x => x.id === c.metric || free.includes(x)).map(x => <option key={x.id} value={x.id}>{x.label}</option>)}
+                {metrics.filter(x => x.id === c.metric || free.includes(x)).map(x => <option key={x.id} value={x.id}>{say(x.label)}</option>)}
               </select>
-              <span className="unit">{sign(m)}<input inputMode="decimal" aria-label={`${m.label}, ${m.better === 'max' ? t('minimum', 'mínim') : t('maximum', 'màxim')}`} value={c.target} placeholder={m.example === null ? undefined : decimal(String(m.example))} onChange={e => setCriterion(i, { target: e.target.value })} /><span>{m.unit}</span></span>
-              {i > 0 && <button type="button" className="icon" aria-label={t(`Remove the condition ${m.label}`, `Treu la condició ${m.label}`)} onClick={() => { setCrit(crit.filter((_, j) => j !== i)); setError('') }}><X size={16} /></button>}
+              <span className="unit">{sign(m)}<input inputMode="decimal" aria-label={`${say(m.label)}, ${m.better === 'max' ? t('minimum', 'mínim') : t('maximum', 'màxim')}`} value={c.target} placeholder={m.example === null ? undefined : decimal(String(m.example))} onChange={e => setCriterion(i, { target: e.target.value })} /><span>{say(m.unit)}</span></span>
+              {i > 0 && <button type="button" className="icon" aria-label={t(`Remove the condition ${say(m.label)}`, `Treu la condició ${say(m.label)}`)} onClick={() => { setCrit(crit.filter((_, j) => j !== i)); setError('') }}><X size={16} /></button>}
             </div>
           })}
           {free.length > 0 && <button type="button" className="link" onClick={() => setCrit([...crit, { metric: free[0].id, target: '' }])}><Plus size={14} aria-hidden />{t('Add a condition', 'Afegeix una condició')}</button>}
@@ -230,7 +231,7 @@ export default function Ask({ model, base, draft, fresh, keep, goal, setGoal, pr
       <textarea id="goal" rows={2} maxLength={2000} value={goal} onChange={e => { setGoal(e.target.value); setError('') }} aria-describedby="ask-error"
         placeholder={!measure ? t('For example: halve the weakest weights of the first layer', 'Per exemple: redueix a la meitat els pesos més petits de la primera capa')
           : model.view.boundary ? t('For example: fix the class 1 errors without losing class 0 hits', 'Per exemple: arregla els errors de la classe 1 sense perdre encerts de la classe 0')
-          : metrics[0] ? t(`For example: improve ${quoted(metrics[0].label)} changing few weights`, `Per exemple: millora ${quoted(metrics[0].label)} canviant pocs pesos`) : undefined} />
+          : metrics[0] ? t(`For example: improve ${quoted(say(metrics[0].label))} changing few weights`, `Per exemple: millora ${quoted(say(metrics[0].label))} canviant pocs pesos`) : undefined} />
       <div className="ask-row">
         <label>{t('Provider', 'Proveïdor')}
           <select value={pid} disabled={!providers} onChange={e => { setError(''); choose(providers!.find(x => x.id === e.target.value)!) }}>

@@ -4,20 +4,34 @@ A model is a file of weights, `NAME.pt|.pth|.safetensors`, whose card may be bes
 `model.toml` and one file of weights. Hidden ones are not models: they are being written."""
 from __future__ import annotations
 
+import errno
+import lzma
 import os
 import re
 import shutil
+import stat
 import tempfile
 import zipfile
-from dataclasses import dataclass
+import zlib
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
 from itertools import count
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING
 
 from . import card, weights
 from .problem import Problem
 
+if TYPE_CHECKING:
+    from .evaluations import Evaluations
+
 NAME = re.compile(r"\w[\w .\-]{0,59}")
 RESERVED = {"con", "prn", "aux", "nul", *(f"{k}{i}" for k in ("com", "lpt") for i in "123456789¹²³")}
+RESERVE = 2**26  # Bytes of disk that are never filled.
+CHUNK = 2**22
+MOST_ENTRIES = 1000  # Of a .zip.
+EVALUATION = "evaluation"  # The folder of a package that holds its evaluation.
 
 
 @dataclass(frozen=True)
@@ -99,13 +113,101 @@ def free_name(models: Path, versions: Path, name: str) -> str:
             continue
 
 
-def pack(path: Path, found: weights.Weights, state: weights.State, text: str, suffix: str) -> None:
-    """A .zip with the card and the weights, in the format of the original file. It is written to disk as it goes."""
+def full() -> Problem:
+    return Problem("There is not enough free disk space.", "No hi ha prou espai lliure al disc.", 507)
+
+
+def room(folder: Path, size: int) -> None:
+    if size > shutil.disk_usage(folder).free - RESERVE:
+        raise full()
+
+
+def plain(name: str) -> bool:
+    """Whether it is the name of a file, never a path, that every system takes."""
+    return bool(name and len(name) <= 200 and not name.startswith(".") and name[-1] not in " ."
+                and not re.search(r'[\x00-\x1f<>:"/\\|?*]', name) and name.split(".")[0].strip().lower() not in RESERVED)
+
+
+@contextmanager
+def opened(archive: Path) -> Iterator[zipfile.ZipFile]:
+    """A .zip that arrived, whose damage is told as such."""
+    unreadable = Problem("The .zip could not be read.", "No s'ha pogut llegir el .zip.", 422)
+    try:
+        with zipfile.ZipFile(archive) as z:
+            if len(z.infolist()) > MOST_ENTRIES:
+                raise Problem("The .zip has too many files.", "El .zip té massa fitxers.", 422)
+            yield z
+    except OSError as e:
+        raise (full() if e.errno == errno.ENOSPC else unreadable) from None
+    except (zipfile.BadZipFile, zlib.error, lzma.LZMAError, RuntimeError, NotImplementedError, EOFError, ValueError):
+        raise unreadable from None
+
+
+def entries(z: zipfile.ZipFile, rejected: Callable[[str], Problem]) -> list[tuple[tuple[str, ...], zipfile.ZipInfo]]:
+    """The files of a .zip by the parts of their path. No path may climb out, and nothing may be a link or encrypted."""
+    out = []
+    for info in z.infolist():
+        text = info.filename.replace("\\", "/")
+        path = PurePosixPath(text)
+        if path.is_absolute() or ".." in path.parts or ":" in text or stat.S_ISLNK(info.external_attr >> 16):
+            raise rejected(info.filename)
+        if info.is_dir() or any(x.startswith(".") or x in ("__MACOSX", "__pycache__") for x in path.parts):
+            continue
+        if info.flag_bits & 1:
+            raise rejected(info.filename)
+        out.append((path.parts, info))
+    return out
+
+
+def extract(z: zipfile.ZipFile, wanted: Mapping[str, zipfile.ZipInfo], into: Path) -> None:
+    """Writes each entry under its name in `into`. What it says it takes is not to be trusted."""
+    room(into, sum(x.file_size for x in wanted.values()))
+    for name, info in wanted.items():
+        (into / name).parent.mkdir(exist_ok=True)
+        left = info.file_size
+        with z.open(info) as source, (into / name).open("wb") as target:
+            while chunk := source.read(CHUNK):
+                left -= len(chunk)
+                if left < 0:
+                    raise zipfile.BadZipFile
+                room(into, len(chunk))
+                target.write(chunk)
+        if left:
+            raise zipfile.BadZipFile
+
+
+def code_of(folder: Path) -> dict[str, Path]:
+    """The .py files of a model folder, which go in its package."""
+    return {p.name: p for p in sorted(folder.glob("*.py")) if p.is_file() and not p.name.startswith(".")}
+
+
+def without_python(found: card.Card) -> card.Card:
+    """The card without its interpreter, which is a path of one computer: it does not travel. The same one if it had none."""
+    if not getattr(found.network, "python", ""):
+        return found
+    return replace(found, network=replace(found.network, python=""))
+
+
+def pack(path: Path, found: weights.Weights, state: weights.State, text: str, suffix: str, code: Mapping[str, Path] = {},
+         evaluation: tuple[Evaluations, str, bool] | None = None) -> None:
+    """A .zip with the card, the weights in the format of the original file, the code and, as `evaluation/`, the evaluation
+    (its library, id and whether its data goes too). It is written to disk as it goes."""
+    try:
+        said = card.read(text)
+        if (kept := without_python(said)) is not said:
+            text = card.write(kept)
+    except Problem:
+        pass  # A card that cannot be read goes as it is.
     with tempfile.TemporaryDirectory(dir=path.parent) as folder:
         written = Path(folder, f"weights{'.safetensors' if suffix == '.safetensors' else '.pt'}")
         weights.write(written, found, state)
         with zipfile.ZipFile(Path(folder, "package.zip"), "w", zipfile.ZIP_STORED) as z:  # Weights hardly compress.
             z.writestr(card.FILE, text)
             z.write(written, written.name)
+            for name, source in code.items():
+                z.write(source, name)
+            if evaluation:
+                library, id, data = evaluation
+                library.add_to(z, id, data, f"{EVALUATION}/")
         written.unlink()
         shutil.move(os.path.join(folder, "package.zip"), path)

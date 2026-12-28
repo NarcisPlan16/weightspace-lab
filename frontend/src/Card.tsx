@@ -4,6 +4,7 @@ import { call, type Card, type Layer, type LayerCard, type LayerType, type Model
 import { decimal, grouped, t } from './i18n'
 import { KnownResult } from './Measures'
 import { plural } from './model'
+import { say } from './views/common'
 
 const TASKS: [Task, () => string][] = [['classification', () => t('Classification', 'Classificació')], ['regression', () => t('Regression', 'Regressió')],
   ['reconstruction', () => t('Reconstruction', 'Reconstrucció')], ['other', () => t('Other', 'Altra')]]
@@ -111,6 +112,7 @@ function Running({ card, onChange, rows, open }: PartProps & { rows: Row[] }) {
   const set = (patch: Partial<Card['network']>) => {
     const next = { ...network, ...patch }
     if (!next.python) delete next.python
+    if (next.kind !== 'python') delete next.entry
     if (!next.shape?.length) delete next.shape
     onChange({ ...card, network: next })
   }
@@ -165,7 +167,7 @@ function KnownFields({ card, onChange, open }: PartProps) {
           {metrics.length ? <select value={metric} required={!!value} onChange={e => put(e.target.value, value, split)}>
             <option value="">{t('None', 'Cap')}</option>
             {metric && !metrics.some(m => m.id === metric) && <option value={metric}>{metric}</option>}
-            {metrics.map(m => <option key={m.id} value={m.id}>{m.label}</option>)}
+            {metrics.map(m => <option key={m.id} value={m.id}>{say(m.label)}</option>)}
           </select> : <input value={metric} required={!!value} placeholder={t('For example: accuracy', 'Per exemple: accuracy')} spellCheck={false} onKeyDown={noSubmit} onChange={e => put(e.target.value, value, split)} />}</label>
         <label className="stacked">{t('Value', 'Valor')}
           <input value={value} required={!!metric} inputMode="decimal" pattern={String.raw`\s*([\-−]?\d+([.,]\d+)?([eE]-?\d+)?\s*)?`} title={t('A number', 'Un número')} onKeyDown={noSubmit} onChange={e => put(metric, e.target.value, split)} /></label>

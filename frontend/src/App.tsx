@@ -471,7 +471,7 @@ function Explorer({ active, model, names, picker, onModel, onVersion, onImport, 
         onChoice={setChoice} stale={stale} pending={measure && !ev && listed > 0}
         job={measuring[sel]} failed={unmeasured[sel]} onMeasure={splits => void measureVersion(sel, splits, unmeasured[sel]?.saved)} onCancel={cancelMeasure}
         change={change} canCompare={model.can.run && !measure && on > 0} comparing={comparing} onCompare={() => void compareOutput()}
-        onEvaluations={() => setEvaluations(true)} onCard={() => setCarding(true)} onAllowed={() => void refresh()} />
+        onEvaluations={() => setEvaluations(true)} onCard={() => setCarding(true)} onRefresh={refresh} />
       {evaluations && <Evaluations model={model} onClose={() => setEvaluations(false)} onModel={onCard} />}
       {carding && <CardDialog model={model} onClose={() => setCarding(false)} onSaved={m => { setAt(TOP); onCard(m) }} />}
     </div>

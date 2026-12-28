@@ -109,11 +109,11 @@ function Head({ title, onBack }: { title: string; onBack: () => void }) {
 }
 
 /** What is written in the fields, apart from what the files say. */
-interface Form { name: string; description: string; task: string; targets: string; threshold: string; seconds: string; url: string; key: string; data: string }
+interface Form { name: string; description: string; task: string; targets: string; threshold: string; seconds: string; url: string; key: string; data: string; labels: boolean }
 
 const formOf = (s: EvaluationSpec, name = s.name ?? ''): Form => ({
-  name, description: s.description ?? '', task: s.task ?? 'classification', targets: s.targets?.join(', ') ?? '', threshold: s.options?.threshold === undefined ? '' : String(s.options.threshold),
-  seconds: String(s.seconds ?? 600), url: s.endpoint?.url ?? '', key: s.endpoint?.key_env ?? '', data: s.data ?? '',
+  name, description: s.description ?? '', task: s.task || 'classification', targets: s.targets?.join(', ') ?? '', threshold: s.options?.threshold === undefined ? '' : String(s.options.threshold),
+  seconds: String(s.seconds ?? 600), url: s.endpoint?.url ?? '', key: s.endpoint?.key_env ?? '', data: s.data ?? '', labels: s.options?.labels === true,
 })
 
 /** What the fields add to what there was: keys the form does not show are kept. */
@@ -127,6 +127,7 @@ function specOf(f: Form, base: EvaluationSpec, shows: Shows): EvaluationSpec {
   if (shows.task) {
     const options = { ...spec.options }
     if (f.threshold.trim() && f.task !== 'regression') options.threshold = Number(f.threshold.replace(',', '.')); else delete options.threshold
+    if (f.labels && f.task === 'reconstruction') options.labels = true; else delete options.labels
     spec.options = options
   }
   return spec
@@ -134,8 +135,8 @@ function specOf(f: Form, base: EvaluationSpec, shows: Shows): EvaluationSpec {
 
 interface Shows { endpoint: boolean; task: boolean; targets: boolean; path: boolean }
 
-function Fields({ f, set, shows }: { f: Form; set: (f: Form) => void; shows: Shows }) {
-  const field = (k: keyof Form) => (e: { target: { value: string } }) => set({ ...f, [k]: e.target.value })
+function Fields({ f, set, shows, columns }: { f: Form; set: (f: Form) => void; shows: Shows; columns?: string[] | null }) {
+  const field = (k: Exclude<keyof Form, 'labels'>) => (e: { target: { value: string } }) => set({ ...f, [k]: e.target.value })
   return <>
     <label className="stacked">{t('Name', 'Nom')}<input required maxLength={80} value={f.name} onChange={field('name')} /></label>
     <label className="stacked">{t('Description (optional)', 'Descripció (opcional)')}<input maxLength={300} value={f.description} onChange={field('description')} /></label>
@@ -147,9 +148,12 @@ function Fields({ f, set, shows }: { f: Form; set: (f: Form) => void; shows: Sho
     {shows.path && <label className="stacked">{t('Full path of the data file', 'Ruta completa del fitxer de dades')}<input required value={f.data} placeholder={t('.npz, .csv or .pt', '.npz, .csv o .pt')} spellCheck={false} onChange={field('data')} /></label>}
     {shows.task && <label className="stacked">{t('Task', 'Tasca')}<select value={f.task} onChange={field('task')}>{TASKS.map(([id, name]) => <option key={id} value={id}>{name()}</option>)}</select></label>}
     {shows.targets && <label className="stacked">{t('Target columns', 'Columnes objectiu')}<input value={f.targets} placeholder="class" spellCheck={false} onChange={field('targets')} />
-      <small className="muted">{t('Columns that are not inputs, separated by commas.', 'Les columnes que no són entrades, separades per comes.')}</small></label>}
+      <small className="muted">{t('Columns that are not inputs, separated by commas.', 'Les columnes que no són entrades, separades per comes.')}
+        {columns?.length ? t(` The file has: ${columns.join(', ')}.`, ` El fitxer té: ${columns.join(', ')}.`) : ''}</small></label>}
     {shows.task && f.task !== 'regression' && <label className="stacked">{t('Threshold (optional)', 'Llindar (opcional)')}<input inputMode="decimal" pattern={String.raw`\s*(-?\d+([.,]\d+)?\s*)?`} title={t('A number', 'Un número')} value={f.threshold} onChange={field('threshold')} />
       <small className="muted">{f.task === 'reconstruction' ? t('An example whose error is above it raises an alarm.', "Un exemple amb un error per sobre fa saltar l'alarma.") : t('Probability from which it counts as class 1.', 'Probabilitat a partir de la qual es compta com a classe 1.')}</small></label>}
+    {shows.task && f.task === 'reconstruction' && <label className="check"><input type="checkbox" checked={f.labels} onChange={e => set({ ...f, labels: e.target.checked })} />
+      {t('The targets say which examples are faulty (0 is normal)', 'Els objectius diuen quins exemples són defectuosos (0 és normal)')}</label>}
     <label className="stacked">{t('Time limit of one measurement', "Temps màxim d'una mesura")}<span className="unit"><input type="number" min={1} step="any" required value={f.seconds} onChange={field('seconds')} />s</span></label>
   </>
 }
@@ -179,7 +183,7 @@ function New({ onBack }: { onBack: (id?: string) => void }) {
   }
   const code = got?.code && Object.keys(got.code).length ? got.code : null
   const python = !!code && Object.keys(code).some(n => n.endsWith('evaluation.py'))
-  const data = got?.spec.data ?? got?.files.find(n => DATA.test(n))
+  const data = got?.spec.data || got?.files.find(n => DATA.test(n))
   const shows: Shows = { endpoint: source === 'endpoint' || !!got?.spec.endpoint, task: source !== 'endpoint' && !got?.spec.endpoint && !python,
     targets: source === 'path' ? /\.csv$/i.test(f.data.trim()) : !!data && /\.csv$/i.test(data), path: source === 'path' }
   const ready = source !== 'files' || !!got
@@ -211,16 +215,16 @@ function New({ onBack }: { onBack: (id?: string) => void }) {
           <button ref={choose} type="button" className="btn" disabled={busy} onClick={() => input.current!.click()}>{got ? t('Choose other files', 'Tria uns altres fitxers') : t('Choose files', 'Tria fitxers')}</button>
         </div>)}
       {got && <div className="review" ref={review} tabIndex={-1} role="group" aria-label={t('What the files have', 'Què contenen els fitxers')}>
-        {got.exists && <p className="note">{t(`There is already an evaluation called ${quoted(got.name)}.`, `Ja hi ha una avaluació que es diu ${quoted(got.name)}.`)}</p>}
-        {summary && <dl className="facts-list">
+        {got.exists && <p className="note">{t(`There is already an evaluation called ${quoted(got.name)}: write another name.`, `Ja hi ha una avaluació que es diu ${quoted(got.name)}: escriu un altre nom.`)}</p>}
+        {summary?.sizes && <dl className="facts-list">
           <div><dt>{t('Validation examples', 'Exemples de validació')}</dt><dd>{grouped(summary.sizes.val ?? 0)}</dd></div>
           <div><dt>{t('Test examples', 'Exemples de prova')}</dt><dd>{grouped(summary.sizes.test ?? 0)}</dd></div>
-          <div><dt>{t('Shape of the inputs', 'Forma de les entrades')}</dt><dd>{shapes(summary.inputs)}</dd></div>
-          {summary.targets != null && <div><dt>{t('Targets', 'Objectius')}</dt><dd>{shapes(summary.targets)}</dd></div>}
+          {summary.inputs && <div><dt>{t('Shape of one input', "Forma d'una entrada")}</dt><dd>{shape(summary.inputs)}</dd></div>}
+          {summary.targets && <div><dt>{t('Shape of one target', "Forma d'un objectiu")}</dt><dd>{shape(summary.targets)}</dd></div>}
         </dl>}
         {got.notes.length > 0 && <ul className="notes">{got.notes.map((n, i) => <li key={i} data-level={n.level}><span><strong>{n.level === 'warning' ? t('Warning', 'Avís') : t('Note', 'Nota')}:</strong> {n.text}</span></li>)}</ul>}
       </div>}
-      {ready && <Fields f={f} set={x => { setF(x); setError('') }} shows={shows} />}
+      {ready && <Fields f={f} set={x => { setF(x); setError('') }} shows={shows} columns={summary?.columns} />}
       {code && <CodeReview code={code} />}
       {error && <p className="error" role="alert">{error}</p>}
       <div className="actions">
@@ -231,8 +235,8 @@ function New({ onBack }: { onBack: (id?: string) => void }) {
   )
 }
 
-/** Shapes and lists as the backend gives them, in words. */
-const shapes = (x: unknown): string => Array.isArray(x) ? x.every(n => typeof n === 'number') ? x.join(' × ') : x.map(shapes).join(', ') : typeof x === 'object' && x ? Object.values(x).map(shapes).join(', ') : String(x ?? '—')
+/** The shape of one example, without the batch. */
+const shape = (x: number[]) => x.length ? x.join(' × ') : t('one number', 'un número')
 
 function Edit({ item, onBack }: { item: EvaluationItem; onBack: () => void }) {
   const [f, setF] = useState(formOf(item.spec, item.name))

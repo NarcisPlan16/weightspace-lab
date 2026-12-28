@@ -1,5 +1,6 @@
 import { matrixValue, revive, spell, type AutoRound, type Change, type DraftChange, type DraftOp, type Layer, type Metric, type Model, type Op, type OutputChange, type Param, type Parts, type Proposal, type Result, type Run, type Summary, type TraceStep, type Version } from './api'
 import { decimal, t } from './i18n'
+import { say } from './views/common'
 
 export interface Draft {
   changes: DraftChange[]
@@ -379,12 +380,16 @@ export function opLabel(m: Model, o: Op) {
 /** A figure of a metric, with the decimals that `of` needs: a small one keeps three significant digits. A difference takes
     those of the figures it comes from, unless it would read as zero. */
 export function digits(m: Metric, v: number, of = v) {
-  const places = (x: number) => m.integer ? 0 : m.unit === '%' ? 1 : x && Math.abs(x) < 0.01 ? Math.min(20, 2 - Math.floor(Math.log10(Math.abs(x)))) : Math.abs(x) < 100 ? 4 : 1
+  const unit = say(m.unit)
+  const places = (x: number) => m.integer ? 0 : unit === '%' ? 1 : x && Math.abs(x) < 0.01 ? Math.min(20, 2 - Math.floor(Math.log10(Math.abs(x)))) : Math.abs(x) < 100 ? 4 : 1
   return fmt(v, places(v && !Number(v.toFixed(places(of))) ? v : of))
 }
-export const reading = (m: Metric, v: number) => `${digits(m, v)} ${m.unit}`.trim()
+export const reading = (m: Metric, v: number) => `${digits(m, v)} ${say(m.unit)}`.trim()
 /** A value with the unit and decimals its metric needs. */
-export const amount = (m: Metric, v: number) => `${m.integer ? v : fmt(v, m.unit === '%' ? 1 : 4)} ${v === 1 && (m.unit === 'punts' || m.unit === 'points') ? m.unit.slice(0, -1) : m.unit}`.trim()
+export const amount = (m: Metric, v: number) => {
+  const unit = say(m.unit)
+  return `${m.integer ? v : fmt(v, unit === '%' ? 1 : 4)} ${v === 1 && (unit === 'punts' || unit === 'points') ? unit.slice(0, -1) : unit}`.trim()
+}
 export const sign = (m: Metric) => m.better === 'max' ? '≥' : '≤'
 export const usd = (n: number) => { const v = fmt(n, n < 0.1 ? 4 : 2); return t(`$${v}`, `${v} $`) }
 export const clock = (s: number) => s < 60 ? `${Math.floor(s)} s` : `${Math.floor(s / 60)} min ${Math.floor(s % 60)} s`
