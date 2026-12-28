@@ -8,6 +8,7 @@ import os
 import re
 import threading
 import time
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
@@ -15,13 +16,15 @@ import torch
 
 from . import __version__, matrices
 from .adapters import Adapter, State, load_model
-from .edits import apply_ops, check_op, covers
+from .edits import apply_ops, check_op, covers, fixed, own
 from .i18n import tr
 from .problem import Problem
 from .results import Result
 
 ORIGINAL = "original"
-FORMAT = 5  # Of a saved version: 2 has operations, 3 whole matrices, 4 its trace and 5 results in the common shape (`results.py`).
+# Of a saved version: 2 has operations, 3 whole matrices, 4 its trace, 5 results in the common shape (`results.py`) and 6 changes to
+# parameters of more than two dimensions. A version only says 6 if it has them, so that older applications can open the others.
+FORMAT = 6
 STEP = ("id", "name", "created", "changes", "ops", "excluded")  # What the trace keeps of each earlier version.
 
 
@@ -33,13 +36,15 @@ def drain(steps) -> dict[str, Any]:
             return end.value
 
 
-def check_changes(state: State, changes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def check_changes(state: State, changes: list[dict[str, Any]], locked: Collection[str] = ()) -> list[dict[str, Any]]:
     """Validates a patch and adds each previous value, read from the model."""
     seen, out = set(), []
     for n, c in enumerate(changes, 1):
         name, index, value = c.get("param"), c.get("index"), c.get("after")
         if name not in state:
             raise Problem(f"Change {n}: there is no parameter “{name}”.", f"Canvi {n}: no existeix cap paràmetre «{name}».", 422)
+        if why := fixed(state, name, locked):
+            raise Problem(f"Change {n}: {why[0]}", f"Canvi {n}: {why[1]}", 422)
         shape = state[name].shape
         ok = (isinstance(index, list) and len(index) == len(shape)
               and all(type(i) is int and 0 <= i < s for i, s in zip(index, shape)))
@@ -58,14 +63,14 @@ def check_changes(state: State, changes: list[dict[str, Any]]) -> list[dict[str,
 
 
 def apply(state: State, changes: list[dict[str, Any]]) -> State:
-    new = {k: v.clone() for k, v in state.items()}
+    new = dict(state)
     for c in changes:
-        new[c["param"]][tuple(c["index"])] = c["after"]
+        own(new, state, c["param"])[tuple(c["index"])] = c["after"]
     return new
 
 
-def check_ops(state: State, ops: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [check_op(state, op, n) for n, op in enumerate(ops, 1)]
+def check_ops(state: State, ops: list[dict[str, Any]], locked: Collection[str] = ()) -> list[dict[str, Any]]:
+    return [check_op(state, op, n, locked) for n, op in enumerate(ops, 1)]
 
 
 def resolve(base: State, ops: list[dict[str, Any]], changes: list[dict[str, Any]], excluded: list[dict[str, Any]] = ()) -> State:
@@ -73,7 +78,7 @@ def resolve(base: State, ops: list[dict[str, Any]], changes: list[dict[str, Any]
     back to their value in the base, then the changes weight by weight. The base is not modified."""
     new = apply_ops(base, ops)
     for c in excluded:
-        new[c["param"]][tuple(c["index"])] = base[c["param"]][tuple(c["index"])]
+        own(new, base, c["param"])[tuple(c["index"])] = base[c["param"]][tuple(c["index"])]
     return apply(new, changes) if changes else new
 
 
@@ -273,7 +278,9 @@ class Workspace:
             v = {"id": f"v{n}", "name": name.strip() or tr(f"Version {n}", f"Versió {n}"), "parent": base,
                  "changes": changes, "created": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                  "model_sha256": self.sha, "app_version": __version__, "provenance": provenance,
-                 "evaluation": {"val": val, "test": test}, "format": FORMAT}
+                 "evaluation": {"val": val, "test": test}}
+            touched = [x["param"] for s in (*before, {"changes": changes, "ops": ops}) for x in (*s["changes"], *s.get("ops", []))]
+            v["format"] = FORMAT if any(state[p].dim() > 2 for p in touched) else 5
             for ref, t in whole.items():  # Before the version that needs them.
                 matrices.write(self.matrices, ref, t)
             if ops:

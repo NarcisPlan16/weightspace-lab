@@ -80,7 +80,7 @@ def test_a_changed_file_is_not_used(tmp_path, forget):
 def test_a_version_from_a_newer_application_is_not_misread(api, make, tmp_path):
     save(api, run(api, changes=[change("capa1.bias", [0], 1.0)]))
     f = tmp_path / "versions/mlp-2d/v1.json"
-    f.write_text(json.dumps({**json.loads(f.read_text("utf-8")), "format": 6}), "utf-8")
+    f.write_text(json.dumps({**json.loads(f.read_text("utf-8")), "format": 7}), "utf-8")
     r = make().get(M)
     assert r.status_code == 409 and "més nou" in r.json()["error"]
 

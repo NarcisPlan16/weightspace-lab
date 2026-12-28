@@ -154,6 +154,9 @@ class Context:
         return self.w.adapter.llm_task()
 
     def _weights(self, digits: int = 3, only: str = "") -> str:
+        # A value takes more than a token, so too many are known without writing them, which can take minutes.
+        if self.budget and not only and 1 <= digits <= 9 and sum(t.numel() for t in self.weights.values()) > self.budget["threshold"]:
+            return self._overview()
         text = self._matrices(digits, only)
         return self._overview() if self.budget and estimate_tokens(text) > self.budget["threshold"] else text
 
