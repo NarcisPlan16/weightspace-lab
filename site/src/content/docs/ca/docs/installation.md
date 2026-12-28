@@ -37,7 +37,7 @@ npm run build
 
 ## Primer model
 
-La primera vegada, l'aplicació ofereix entrenar l'MLP d'exemple: 2-8-8-1 amb `tanh`, 105 paràmetres, sobre dades sintètiques de dues llunes. S'atura aviat a propòsit, perquè hi hagi marge de millora.
+WeightSpace Lab no entrena: els models arriben ja entrenats. La primera vegada, l'aplicació ofereix obrir l'MLP d'exemple: 2-8-8-1 amb `tanh`, 105 paràmetres, sobre dades sintètiques de dues llunes. L'entrenament es va aturar aviat a propòsit, perquè hi hagi marge de millora.
 
 Si ja tens un MLP 2D desat per WeightSpace Lab, copia'l a `data/models` i recarrega la pàgina.
 

@@ -32,9 +32,9 @@ Every weight edit is a reversible version, tied to its evaluation, whether a per
 - End-to-end order: first a 2D classification MLP; then the FDD autoencoder with TEP; then small LLMs as the inspected model.
 - The editor LLM can be local or behind an external API, and is configurable. Each proposal says which LLM made it and what data it received.
 - The LLM can iterate knowing the effect of the previous patch: round by round, or on its own up to a target, with a limit on rounds, time or cost.
-- The LLM can also propose an architecture, improving the current one or making a new one. It is trained here, compared with a reference trained the same way and saved as a separate model.
+- WeightSpace Lab does not train: models come already trained.
 - A patch proposed by the LLM can be accepted only in part.
-- The user can define how the model is told to the LLM and how its reply is read: a protocol, written as a template and, if needed, Python. It can propose statements or whole matrices. A whole matrix is accepted or discarded at once. Protocols do not cover architecture proposals.
+- The user can define how the model is told to the LLM and how its reply is read: a protocol, written as a template and, if needed, Python. It can propose statements or whole matrices. A whole matrix is accepted or discarded at once.
 - One adapter per family defines the evaluation: decision boundary and accuracy; reconstruction, alarm, FDR and FAR; answers and tests.
 - Large matrices are shown summarised and in pieces.
 - The original model is never modified. Patches are saved separately.
@@ -50,7 +50,7 @@ Every weight edit is a reversible version, tied to its evaluation, whether a per
 - There are no results yet. None should be invented.
 
 ## Product Principles
-1. No change without its measured effect.
+1. No change is presented as an improvement without its measured effect.
 2. From the overview to a single weight without losing context.
 3. Everything can be undone and reproduced.
 4. The core is shared; what is specific to a model lives in its adapter.

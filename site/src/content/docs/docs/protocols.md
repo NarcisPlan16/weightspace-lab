@@ -288,5 +288,4 @@ Whatever the protocol, the app itself:
 
 ## Not covered
 
-- Architecture proposals do not use protocols.
 - The tool calling of each provider's API is not used. Queries and trials are text in the conversation.

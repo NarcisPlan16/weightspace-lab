@@ -11,7 +11,7 @@ In automatic mode you confirm the first request and the limits. The others can b
 
 ## Protocols
 
-What the LLM receives and how its reply is read is decided by a [protocol](/weightspace-lab/docs/protocols/), chosen under **Protocol**. The one called **Default** sends the weights as integers and reads statements. You can make your own, for example to get whole matrices back. This page describes the default one where they differ. Protocols apply to weight proposals, not to architectures.
+What the LLM receives and how its reply is read is decided by a [protocol](/weightspace-lab/docs/protocols/), chosen under **Protocol**. The one called **Default** sends the weights as integers and reads statements. You can make your own, for example to get whole matrices back. This page describes the default one where they differ.
 
 ## Query and try
 

@@ -34,7 +34,7 @@ Vite forwards `/api` to the backend.
 
 ## Trial with a real LLM
 
-`backend/scripts/llm_trial.py` trains a 2-256-256-256-1 MLP, breaks three copies of it in known ways and asks Claude to repair them, once with every weight in the request and once with queries and trials. It spends API credit, so it asks for a cap:
+`backend/scripts/llm_trial.py` trains a 2-256-256-256-1 MLP, breaks three copies of it in known ways and asks Claude to repair them, once with every weight in the request and once with queries and trials. It trains with `backend/scripts/recipe.py`, which the app does not use. It spends API credit, so it asks for a cap:
 
 ```powershell
 .venv\Scripts\python backend\scripts\llm_trial.py --estimate     # request sizes; nothing is sent

@@ -61,6 +61,8 @@ In **Proposal**, choose the model and the effort and write the goal. The proposa
 
 **Export** downloads the chosen version as a complete model: sizes, activations, weights and data. To open it again, copy the file to `data/models` and reload the page. The exported version is its "Original".
 
+Models created from an architecture proposal with version 0.3.0 or earlier still open and their history shows where they come from (an export keeps it only for the original), and old architecture proposals stay in the log. To ask for architectures, use version 0.3.0.
+
 The file carries the data, including the test points, because without them it cannot be evaluated. Keep that in mind before sharing it.
 
 The weights are in `state`:
@@ -74,4 +76,4 @@ model["state"]["capa1.weight"]
 
 ## What the LLM receives
 
-With an external provider, the app shows the full request and does not send it until you confirm. The LLM gets validation data, never test data. Weights are only sent when you ask it for weight changes.
+With an external provider, the app shows the full request and does not send it until you confirm. The LLM gets validation data, never test data.

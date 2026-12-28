@@ -61,6 +61,8 @@ A **Proposta**, tria el model i l'effort i escriu l'objectiu. La proposta omple 
 
 **Exporta** baixa la versió triada com un model complet: mides, activacions, pesos i dades. Per tornar-lo a obrir, copia el fitxer a `data/models` i recarrega la pàgina. La versió exportada n'és l'«Original».
 
+Els models creats a partir d'una proposta d'arquitectura amb la versió 0.3.0 o anterior s'obren igualment i l'historial en mostra l'origen (una exportació només el conserva si és de l'original), i les propostes d'arquitectura antigues continuen al registre. Per demanar arquitectures, fes servir la versió 0.3.0.
+
 El fitxer porta les dades, també els punts de prova, perquè sense elles no es pot avaluar. Tingues-ho present abans de compartir-lo.
 
 Els pesos són a `state`:
@@ -74,4 +76,4 @@ model["state"]["capa1.weight"]
 
 ## Què rep l'LLM
 
-Amb un proveïdor extern, l'aplicació ensenya la petició completa i no l'envia fins que ho confirmes. L'LLM rep dades de validació, mai les de prova. Els pesos només s'envien quan li demanes canvis de pesos.
+Amb un proveïdor extern, l'aplicació ensenya la petició completa i no l'envia fins que ho confirmes. L'LLM rep dades de validació, mai les de prova.

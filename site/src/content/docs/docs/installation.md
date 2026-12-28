@@ -37,7 +37,7 @@ npm run build
 
 ## First model
 
-The first time, the app offers to train the example MLP: 2-8-8-1 with `tanh`, 105 parameters, on synthetic two-moons data. It stops early on purpose, to leave room for improvement.
+WeightSpace Lab does not train: models come already trained. The first time, the app offers to open the example MLP: 2-8-8-1 with `tanh`, 105 parameters, on synthetic two-moons data. Its training was stopped early on purpose, to leave room for improvement.
 
 If you already have a 2D MLP saved by WeightSpace Lab, copy it to `data/models` and reload the page.
 
