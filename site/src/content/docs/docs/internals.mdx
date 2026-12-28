@@ -6,7 +6,7 @@ import Mermaid from '../../../components/Mermaid.astro';
 
 Frontend in React and TypeScript (Vite). Backend in Python with FastAPI and PyTorch. The computation happens in the backend.
 
-<Mermaid label="Component diagram" code={"flowchart LR\n  UI[React interface] -->|/api| APP[app.py]\n  APP --> STORE[store.py: patches and versions]\n  APP --> ROUNDS[rounds.py]\n  APP --> LIB[library.py]\n  LIB --> PROTO[protocol.py / template.py / worker.py]\n  ROUNDS --> PROTO\n  STORE --> ADAPT[adapters.py]\n  ROUNDS --> ADAPT\n  ROUNDS --> LLM[llm.py]\n  ADAPT --> ACT[activations.py]\n  STORE --> DATA[(data/)]\n  LLM --> EXT[Claude, Ollama or OpenAI-compatible]"} />
+<Mermaid label="Component diagram" code={"flowchart LR\n  UI[React interface] -->|/api| APP[app.py]\n  APP --> STORE[store.py: patches and versions]\n  APP --> ROUNDS[rounds.py]\n  APP --> LIB[library.py]\n  LIB --> PROTO[protocol.py / template.py / worker.py]\n  ROUNDS --> PROTO\n  STORE --> ADAPT[adapters.py]\n  ROUNDS --> ADAPT\n  ROUNDS --> LLM[llm.py]\n  ADAPT --> CARD[card.py]\n  ADAPT --> NET[network.py]\n  ADAPT --> EVAL[evaluation.py]\n  NET --> ACT[activations.py]\n  EVAL --> RES[results.py]\n  ROUNDS --> RES\n  STORE --> DATA[(data/)]\n  LLM --> EXT[Claude, Ollama or OpenAI-compatible]"} />
 
 ## Backend modules (`backend/weightspace`)
 
@@ -14,7 +14,11 @@ Frontend in React and TypeScript (Vite). Backend in Python with FastAPI and PyTo
 |---|---|
 | `app.py` | HTTP API and in-memory state. |
 | `store.py` | Shared core: validate patches, versions, save and export models. |
-| `adapters.py` | What is specific to each family of models, and the registry of families. For now, `MLP2D`. |
+| `adapters.py` | What the core asks of a model, and the registry of families. For now, `MLP2D`, which converts each file into a card, a network and an evaluation. |
+| `card.py` | Reads, validates and writes the card of a network, `model.toml`. The 2D MLP is converted to one in memory. |
+| `network.py` | The default network, built from a card. |
+| `evaluation.py` | The built-in classification evaluation. |
+| `results.py` | The shape of a result, the same for any network, and how two are compared. |
 | `blocks.py` | The model as nested blocks: groups the layers and folds the repeated ones. |
 | `llm.py` | Connection to the LLMs. |
 | `protocol.py` | What a protocol is, the conversation of a round, and the validation of a proposal. |
@@ -43,11 +47,28 @@ Each text carries both versions in the same place: `tr(en, ca)` in the backend a
 
 A model is a `.pt` whose `format` says which family opens it. The 2D MLP uses `weightspace-mlp-2d-1` or `weightspace-mlp-2d-2` (one activation per layer, and the origin), with weights and data. Every file is loaded with `weights_only=True`.
 
-A version stores its changes and those of the versions it comes from. The weights are rebuilt by applying them all, in order, on top of the original. A version with operations also stores `ops`, the discarded weights and `"format": 2`; in each link the order is operations, discarded weights back to the parent's value, then single changes. Statements are read with `ast.parse` and a closed list of nodes: nothing is run.
+A version stores its changes and those of the versions it comes from. The weights are rebuilt by applying them all, in order, on top of the original. A version with operations also stores `ops` and the discarded weights; in each link the order is operations, discarded weights back to the parent's value, then single changes. Statements are read with `ast.parse` and a closed list of nodes: nothing is run.
 
-A whole matrix is an operation with `"op": "matrix"`: it has no `value`, and `ref` is the SHA-256 digest of the matrix, which names its file in `data/versions/<model>/matrices`. Keep that folder next to the versions. Until it is saved it is in `data/drafts/matrices`, and `data/drafts/held.json` notes what each page, browser and iteration uses, so that it is not deleted: matrices, base versions (`base:`) and entries of the log (`log:`). A version with such an operation has `"format": 3`. An older app does not check the format of what it opens, so do not open these versions with it. From 0.3.0 the app refuses formats newer than the ones it knows. A version that comes from another has `"format": 4` and a `trace`: every step since the original, with its `id`, `name`, `created` and changes. It can be rebuilt without the others, and `parent` only says where it comes from. Versions from before the trace are left as they are until one they come from is deleted: then the trace is added, after checking that it gives exactly the same weights. `last.json` keeps the last number used. Each version records the model's SHA-256: if the file changes, it is not loaded. It also records the app that saved it, in `app_version`; older files do not have it.
+A whole matrix is an operation with `"op": "matrix"`: it has no `value`, and `ref` is the SHA-256 digest of the matrix, which names its file in `data/versions/<model>/matrices`. Keep that folder next to the versions. Until it is saved it is in `data/drafts/matrices`, and `data/drafts/held.json` notes what each page, browser and iteration uses, so that it is not deleted: matrices, base versions (`base:`) and entries of the log (`log:`). A version that comes from another has a `trace`: every step since the original, with its `id`, `name`, `created` and changes. It can be rebuilt without the others, and `parent` only says where it comes from. Versions from before the trace are left as they are until one they come from is deleted: then the trace is added, after checking that it gives exactly the same weights. `last.json` keeps the last number used. Each version records the model's SHA-256: if the file changes, it is not loaded. It also records the app that saved it, in `app_version`; older files do not have it.
+
+Versions are saved with `"format": 5`: their results have the shape described in [Results](#results). Older files (formats 1 to 4) are read and converted in memory, without rewriting them. 0.3.0 asks you to update it to open the new ones. Apps older than 0.3.0 do not check the format, so do not open versions with operations with them.
 
 Each family decides what an exported file carries. The 2D MLP exports in format 2, with its data. Every export adds `exported`: the model, SHA-256, version and date it comes from, and `app_version`. An export without data can only be reopened if the family's loader accepts it. The `origin` of a model created from an architecture proposal (version 0.3.0 or earlier) is only kept when exporting the original, because its results do not hold for other weights.
+
+## Results
+
+Evaluating a version or a round gives the same shape for any network:
+
+| Field | Contents |
+|---|---|
+| `split` | `val` or `test`. |
+| `metrics` | The value of each metric, by `id`. An old version may lack one. |
+| `examples` | If the network has them: `{id, ok, output}` for each one. `id` is its position in the split and `ok` says whether it is right. |
+| `views` | Data for the panels of the interface. In the 2D MLP, `{kind: "boundary", grid}`. |
+| `part` | The half of validation, if only one was measured: `explore` or `confirm`. |
+| `measured_with` | Fingerprints of the network and the evaluation. |
+
+Only `split` and `metrics` are always there. The hits are the examples with `ok`. The “broken” metric compares two results, so it is not in `metrics`.
 
 ## Proposals
 
@@ -59,7 +80,7 @@ Every LLM reply, valid or not, is a JSON file in `data/proposals`:
 | `mode`, `base`, `model_sha256` | `weights` (`architecture` in old proposals), and what it starts from. |
 | `app_version` | Version of the app that asked. |
 | `error` | Why it is invalid, or `null`. |
-| `results` | Every measurement on validation: what was evaluated and the result. |
+| `results` | Every measurement on validation: `changes`, `ops` if there are any, `metrics` and, if there are examples, `examples` (`ok` and `total`). With queries and trials, also `explore` and `confirm`, with the figures of each half. Older entries stay as they were. |
 | `protocol`, `system` | A copy of the protocol (`id`, `name`, `sha256` and `files`) and the system text sent. |
 | `tools`, `steps` | Only in rounds with queries and trials: the budget, and each step with what was asked, the answer and the literal reply. |
 
@@ -67,25 +88,28 @@ Nothing from the test set is ever stored there. Old proposals, without these fie
 
 ## Adding a family of models
 
-The core (`app.py`, `store.py`, `rounds.py`) only knows the interfaces in `adapters.py`. An adapter is built from the dictionary saved in the file.
+The core (`app.py`, `store.py`, `rounds.py`) only knows the interfaces in `adapters.py`. An adapter is built from the dictionary saved in the file. Nothing asks which family a model is: `can` says what can be done with it.
 
 | `Adapter` member | What it is |
 |---|---|
 | `family`, `state`, `origin` | Name of the family, the weights, and where the model comes from (or `None`). |
+| `can` | Booleans: `run` (compute its output), `measure` (evaluate weights), `inspect` (look at its neurons), `examples` (results say how each example does) and `halves` (validation splits into `explore` and `confirm`). The 2D MLP can do all of them. |
 | `structure()` | `family`, `inputs`, `layers`, `tree`, `flow`, `params` and `note`. `tree` nests the layers in blocks and `flow` is `series` or `unknown`: with `unknown` no arrows are drawn. |
-| `view()` | Fixed data for the evaluation panel. The 2D MLP gives `points` and `bounds`. |
-| `evaluate(state, split)` | Yields progress and returns the result for `val` or `test`. |
-| `metrics()`, `score(...)` | What can be a criterion of the automatic iteration, and its value. |
-| `brief(result)` | The figures kept in the proposal log. The 2D MLP keeps `total`, `correct` and `loss`. |
+| `view()` | Fixed data that the views of its results need, by kind of view. The 2D MLP gives `boundary`, with `points` and `bounds`; `{}` if there is none. |
+| `evaluate(state, split, part)` | Yields progress and returns the [result](#results) for `val` or `test`. `part` is only given if `can.halves`. |
+| `upgrade(old)` | Converts a result saved by 0.3.0 or earlier to the current shape. |
+| `metrics()` | The validation metrics that can be criteria of the automatic iteration. `better` is `max` or `min`, and the first one is the default main one. |
 | `llm_task`, `llm_examples`, `llm_effect`, `llm_line` | What the LLM reads, in English. The core adds the weights. |
 | `export(state, note, origin)` | The exported file. The family decides whether the data goes in. |
 
-A family whose LLM can query and try implements `Inspectable`: `part_ids` (the two halves of validation), `exploration`, `activations`, `influence` and `evaluate(state, split, part)`. What the LLM reads must only come from the exploration half.
+An adapter with `can.inspect`, whose LLM can query and try, also implements `Inspectable`: `exploration`, `activations` and `influence`. What the LLM reads must only come from the exploration half.
+
+Each layer of `structure()` is `{id, name, type, inputs, outputs, activation, size, params}`. `size` is the number of weights, and `params` lists its tensors as `{name, role, shape}`, with `role` `weight`, `bias` or another word. A layer may have no bias, or only vectors. A `weight` matrix has shape `[outputs, inputs]`. What protocols read in `ctx.layers` does not change.
 
 To add a family:
 
 1. Write the adapter and add each `format` of its files to `FAMILIES`. `load_model` reads the file and picks the class.
-2. In `frontend/src/families.tsx`, add its entry under the same `family` name: the evaluation panel, the short result, the difference with another version, the sentences for “evaluated” and “saved”, what a request to the LLM sends, and how a round is compared. Without an entry, the app works and says that there is no evaluation view yet.
+2. The interface draws what the data asks for, not what the family is: `frontend/src/views.tsx` is the catalogue of views, one for each kind in `view()` and in the `views` of a result. If the family needs a new kind, add it there.
 
 `tests/test_families.py` has a minimal example. Some of the interface and of the LLM instructions is still worded for the 2D MLP, such as the hints in the request form. Check it when adding a real family.
 
@@ -101,7 +125,7 @@ To add a family:
 | `POST /api/drafts/free` | Deletes the unsaved matrices that nobody uses. |
 | `GET /api/models` | List of models. |
 | `POST /api/models/example` | Copies the example MLP, already trained, if it is not there. |
-| `GET /api/models/{name}` | Family, structure, data, metrics and versions. |
+| `GET /api/models/{name}` | Family, capabilities (`can`), structure, view data, metrics and versions. |
 | `GET /api/models/{name}/versions/{vid}/params/{param}` | Piece of a matrix. |
 | `GET /api/models/{name}/versions/{vid}/params/{param}/map` | Mean and largest absolute value of a matrix by zones. `rows` and `cols`, from 1 to 64, set how many. |
 | `GET /api/models/{name}/versions/{vid}/export` | Downloads the version as a complete model. `?lang=en` or `ca` picks the language. |

@@ -107,7 +107,11 @@ cd frontend; npm ci; npm run dev        # interfície amb recàrrega, amb el bac
 ```
 
 - `backend/weightspace/store.py`: nucli comú (millores i versions).
-- `backend/weightspace/adapters.py`: el que és propi de cada família de models. L'autoencoder FDD hi serà un altre adaptador.
+- `backend/weightspace/adapters.py`: el que el nucli demana a un model, i l'MLP 2D. L'autoencoder FDD hi serà un altre adaptador.
+- `backend/weightspace/card.py`: la fitxa d'una xarxa (`model.toml`). L'MLP 2D es converteix en una fitxa en memòria.
+- `backend/weightspace/network.py`: la xarxa per defecte, construïda a partir d'una fitxa.
+- `backend/weightspace/evaluation.py`: l'avaluació de classificació incorporada.
+- `backend/weightspace/results.py`: la forma d'un resultat i com se'n comparen dos.
 - `backend/weightspace/llm.py`: connexió amb els LLM.
 - `backend/weightspace/rounds.py`: rondes i iteració automàtica.
 - `backend/weightspace/activations.py`: activacions per nom o per fórmula.
