@@ -12,6 +12,7 @@ from typing import Any
 from . import matrices
 from .adapters import Adapter
 from .problem import Problem
+from .results import check_metrics
 
 OUTSIDE = "outside"
 Record = dict[str, Any]  # {"key", "kind", "name", "created", "metrics", "evaluation": {split: Result}, "model_sha256"}
@@ -28,6 +29,14 @@ def outside_key(name: str) -> str:
 def definitions(adapter: Adapter) -> list[dict[str, Any]]:
     """In both languages if the adapter can, as a record is read later."""
     return adapter.definitions() if hasattr(adapter, "definitions") else adapter.metrics()
+
+
+def defined(adapter: Adapter, ids: list[str]) -> list[dict[str, Any]]:
+    """Definitions for figures that came without them: those of the model for the ids it knows, plain ones for the rest."""
+    if not ids:
+        return []
+    known = {m["id"]: m for m in definitions(adapter)}
+    return [known.get(k) or check_metrics([{"id": k}])[0] for k in ids]
 
 
 def file(folder: Path, vid: str) -> Path:

@@ -37,8 +37,8 @@ class Can:
 class Adapter(Protocol):
     """What the core uses of any model. A family's adapter is built from the dictionary saved in the model's file.
 
-    One that cannot be measured (`can.measure`) has no `evaluate`, `upgrade`, `llm_line` nor `export`: `pack(state, path)` writes
-    its export. Only an adapter with a card has `described`, its card and the notes about it, and `save_card`.
+    One that cannot be measured (`can.measure`) has no `evaluate`, `upgrade`, `llm_line` nor `export`. One with `pack(state, path)`
+    writes its export with it, as a package to import. Only an adapter with a card has `described`, its card and the notes about it, and `save_card`.
 
     Optional too: `measured_with`, the fingerprints {"network", "evaluation"} of what measures now, or None while nothing does;
     it may change while the model is open, and results with other ones are not compared (without it, all count as of now).

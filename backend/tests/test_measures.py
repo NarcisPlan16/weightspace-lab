@@ -124,6 +124,16 @@ def test_another_evaluation_makes_the_earlier_ones_old(api, tmp_path):
     assert v["evaluation"] == {} and {x["key"] for x in v["others"]} == {"net-1", "net-2"}
 
 
+def test_old_results_of_a_version_file_alone_are_named_and_stay_as_they_are(api, make, tmp_path):
+    save(api)
+    (tmp_path / "versions/tiny/measures/v1.json").unlink()
+    Slow.version = "2"
+    c = make()
+    for _ in range(2):  # Shown again, the same.
+        [old] = versions(c)["v1"]["others"]
+        assert old["kind"] == "old" and set(old["evaluation"]) == {"val"} and [m["label"] for m in old["metrics"]] == ["Errada"]
+
+
 def test_an_evaluation_of_something_else_cannot_start_a_round(api):
     e = evaluate(api)["evaluation"]
     Slow.version = "2"
@@ -233,7 +243,8 @@ def test_a_target_out_of_the_limits_is_explained(api, monkeypatch, low, high, to
     assert r.status_code == 422 and told in r.json()["error"], r.text
 
 
-def test_stopping_a_run_stops_its_measurement(api, fake, tmp_path):
+def test_stopping_a_run_stops_its_measurement(api, fake, tmp_path, monkeypatch):
+    monkeypatch.setattr(Slow, "described", lambda self: ({}, []), raising=False)
     fake.reply = PATCH
     pre = auto(api, -5).json()
     Slow.hold, closed = threading.Event(), Slow.closed
@@ -242,6 +253,7 @@ def test_stopping_a_run_stops_its_measurement(api, fake, tmp_path):
         if len(Slow.measured) > 1:
             break
         time.sleep(0.01)
+    assert api.put(f"{M}/card", json={"card": {}}).status_code == 409  # What measures does not change under a run.
     api.post(f"/api/runs/{run['id']}/stop")
     assert settle(api, "run", run["id"])["reason"] == "stopped" and Slow.closed == closed + 1
     assert len(list((tmp_path / "proposals").glob("*.json"))) == 1  # The paid reply is kept.

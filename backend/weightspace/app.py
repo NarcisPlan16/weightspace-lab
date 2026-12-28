@@ -467,6 +467,7 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
     @app.put("/api/models/{name}/card")
     def put_card(name: str, body: CardIn):
         w = space(name)
+        idle(name)  # A run compares with what it measured when it started.
         if described(w.adapter)[0] is None:
             raise Problem("This model has no card to change.", "Aquest model no té cap fitxa per canviar.", 422)
         card = from_dict(body.card)
@@ -510,8 +511,8 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
         def work(job: Job):
             done = {} if body.again else w.evaluation(vid)
             wanted = [s for s in dict.fromkeys(body.splits) if s not in done]
-            metrics = measures.definitions(w.adapter)
             for i, split in enumerate(wanted):  # Each one is kept as soon as it is ready.
+                metrics = measures.definitions(w.adapter)
                 result = drain(w.adapter.evaluate(state, split), lambda p, i=i: job.tick((i + p) / len(wanted)))
                 w.record(vid, split, result, metrics)
             return shown(w, w.version(vid))
@@ -529,10 +530,8 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
                           "No hi ha cap resultat: dona els de validació, de test o tots dos.", 422)
         declared = None if body.metrics is None else check_metrics(body.metrics, ("Metrics", "Mètriques"))
         results = {s: {"split": s, **check_result(x, declared, (f"Results ({s})", f"Resultats ({s})"))} for s, x in body.results.items()}
-        if declared is None:  # Those of the model, for the ids it knows.
-            known = {m["id"]: m for m in measures.definitions(w.adapter)}
-            ids = dict.fromkeys(k for x in results.values() for k in x["metrics"])
-            declared = [known.get(k) or check_metrics([{"id": k}])[0] for k in ids]
+        if declared is None:
+            declared = measures.defined(w.adapter, list(dict.fromkeys(k for x in results.values() for k in x["metrics"])))
         w.outside(vid, title, results, declared)
         return shown(w, w.version(vid))
 
@@ -598,7 +597,7 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
     def export(name: str, vid: str, lang: Literal["en", "ca"] | None = None):
         w = space(name)
         w.version(vid)
-        suffix = ".pt" if w.adapter.can.measure else ".zip"
+        suffix = ".zip" if hasattr(w.adapter, "pack") else ".pt"
         fd, tmp = tempfile.mkstemp(suffix=suffix)
         os.close(fd)
         # A download link cannot set headers, so the language of the note comes in the address.
@@ -658,8 +657,8 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
             eid = evaluations.put({"model": name, "base": body.base, "changes": changes, "ops": ops, "excluded": excluded,
                                    "val": result, "metrics": metrics})
             return {"evaluation": eid, "val": result, **moved,
-                    **({"parts": figures({p: drain(w.adapter.evaluate(state, "val", part=p)) for p in ("explore", "confirm")})}
-                       if halves else {})}
+                    **({"parts": figures({p: drain(w.adapter.evaluate(state, "val", part=p), lambda _: job.tick(job.progress))
+                                          for p in ("explore", "confirm")})} if halves else {})}
 
         return start_on(name, body.base, work, new=False).view()
 

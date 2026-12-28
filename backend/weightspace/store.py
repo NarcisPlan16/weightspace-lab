@@ -116,6 +116,7 @@ class Workspace:
         matrices.register(self.matrices)
         self.drafts = drafts or matrices.Drafts(root.parent / "drafts")
         self.lock, self.top = threading.Lock(), 0
+        self._read: dict[str, tuple[tuple[int, int, int], list[measures.Record]]] = {}  # Of each file of measures, as it was.
         self.versions: dict[str, dict[str, Any]] = {ORIGINAL: {
             "id": ORIGINAL, "name": "Original", "parent": None, "changes": [], "created": None,
             "evaluation": self._both(self.adapter.state)}}
@@ -155,12 +156,17 @@ class Workspace:
         return not result or "measured_with" not in result or self.current(measures.key_of(result["measured_with"]))
 
     def _records(self, vid: str) -> list[measures.Record]:
+        path = measures.file(self.dir, vid)
         try:
-            with self.lock:
-                found = measures.read(measures.file(self.dir, vid))[0]
+            with self.lock:  # Asked for every version each time the model is shown: a file that has not changed is read once.
+                found = path.stat()
+                now = (found.st_mtime_ns, found.st_size, found.st_ino)
+                if vid not in self._read or self._read[vid][0] != now:
+                    self._read[vid] = now, measures.read(path)[0]
+                records = self._read[vid][1]
         except OSError:
             return []
-        return [r for r in found if r.get("model_sha256") == self.sha]
+        return [r for r in records if r.get("model_sha256") == self.sha]
 
     def evaluation(self, vid: str) -> dict[str, Result]:
         """The results of now of a version, in the shape of now: those it was saved with and those measured later."""
@@ -174,6 +180,7 @@ class Workspace:
         """What was measured with something else, or outside: the newest first."""
         v = self.version(vid)
         out = [r for r in reversed(self._records(vid)) if r["kind"] == measures.OUTSIDE or not self.current(r["key"])]
+        out = [{**r, "evaluation": dict(r["evaluation"])} for r in out]  # A copy: what was read is kept.
         found = {r["key"]: r for r in out}
         for split, result in v["evaluation"].items():
             if self.fresh(result):
@@ -182,7 +189,12 @@ class Workspace:
             if key not in found:
                 found[key] = {"key": key, "kind": "old", "name": "", "created": v["created"] or "", "metrics": [], "evaluation": {}}
                 out.append(found[key])
-            found[key]["evaluation"].setdefault(split, result)
+            record = found[key]
+            record["evaluation"].setdefault(split, result)
+            if record["kind"] == "old":  # Its file has no definitions: those of now name the figures they share.
+                have = {m["id"] for m in record["metrics"]}
+                missing = [k for k in result.get("metrics", {}) if k not in have]
+                record["metrics"] = [*record["metrics"], *measures.defined(self.adapter, missing)]
         return [{**{k: x for k, x in r.items() if k != "model_sha256"}, "metrics": told(r["metrics"]),
                  "kind": measures.OUTSIDE if r["kind"] == measures.OUTSIDE else "old"} for r in out]
 
@@ -190,6 +202,7 @@ class Workspace:
         with self.lock:
             self.version(vid)  # It may have been deleted meanwhile.
             new = {**record, "created": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "model_sha256": self.sha}
+            self._read.pop(vid, None)
             measures.change(measures.file(self.dir, vid), lambda records: measures.merged(records, new))
 
     def record(self, vid: str, split: str, result: Result, metrics: list[dict[str, Any]] | None = None) -> None:
@@ -211,6 +224,7 @@ class Workspace:
 
         with self.lock:
             self.version(vid)
+            self._read.pop(vid, None)
             measures.change(measures.file(self.dir, vid), without)
 
     def val(self, vid: str, tick: Callable[[float], None] | None = None) -> Result:
@@ -331,6 +345,7 @@ class Workspace:
                 for k in sorted(ids, key=lambda k: -int(k[1:])):
                     matrices.remove(self.dir / f"{k}.json")
                     del self.versions[k]
+                    self._read.pop(k, None)
                     with suppress(OSError):  # A number is not given again: what stays behind harms nobody.
                         matrices.remove(measures.file(self.dir, k))
             except OSError:
@@ -386,9 +401,9 @@ class Workspace:
 
     def export(self, vid: str, path: Path) -> None:
         """A model file made by the adapter. It can be opened again from the models folder; one without data,
-        only if the family's loader accepts it. A model that cannot be measured gives a package to import."""
+        only if the family's loader accepts it. A model opened from any file of weights gives a package to import."""
         v = self.version(vid)
-        if not self.adapter.can.measure:
+        if hasattr(self.adapter, "pack"):
             self.adapter.pack(self.state(vid), path)
             return
         # The origin holds results of the original weights: a changed version cannot inherit them.
