@@ -2,6 +2,7 @@ import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { call, matrixSlice, type DraftOp, type Layer, type Model, type Param, type Slice } from './api'
 import ByHand, { layerTargets, neuronsOf } from './ByHand'
+import Example from './Example'
 import { decimal, t } from './i18n'
 import { activationOf, assumedNote, capital, differs, fmt, inputName, key, mainParam, matrixOf, paramTitle, parseNumber, sizeOf, valueAt, valueName, words, type Changed, type Draft } from './model'
 import { range } from './Network'
@@ -31,6 +32,7 @@ export default function Matrix(p: Props) {
           {activation && layer.source === 'assumed' && <p className="muted small">{assumedNote()}</p>}
         </div>
       </div>
+      {model.can.inspect && <Example key={`${model.name} ${p.version} ${layer.id}`} model={model} version={p.version} layer={layer} row={p.focusRow} />}
       <ByHand key={layer.id} name={layer.name} targets={layerTargets(layer)} layer={layer} neurons={neuronsOf(layer)} onAdd={p.onAdd} />
       <div className="matrices">
         {layer.params.map(x => <Grid key={model.name + p.version + x.name} {...p} param={x} slice={sliceOf(slices, x).join()} title={paramTitle(x.role)} main={x === mainParam(layer)}

@@ -1,0 +1,30 @@
+/* The views that a result brings, and the example of a neuron. */
+.view { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; margin-top: 4px; }
+.view-title { overflow-wrap: anywhere; }
+.axis { font-size: 12px; color: var(--ink-2); } .axis.end { text-align: right; }
+.chart { display: block; width: 100%; max-width: 520px; height: auto; }
+.chart text { font-size: 10.5px; fill: var(--ink-2); font-variant-numeric: tabular-nums; }
+.chart .grid { stroke: var(--line); fill: none; }
+.series { fill: none; stroke-width: 2; stroke-linejoin: round; } .series.before { stroke-width: .9; }
+.dots { fill: none; stroke-width: 5; stroke-linecap: round; } .dots.before { stroke-width: 3; }
+.bars { fill-opacity: .14; stroke-width: 1.6; }
+.threshold { fill: none; stroke: var(--bad); stroke-width: 1.5; stroke-dasharray: 12 3 3 3; }
+.figures summary, .example summary { min-height: 24px; }
+.view-scroll { max-width: 100%; max-height: 320px; overflow: auto; }
+.view-table { min-width: 100%; font-size: 13px; }
+.view-table th, .view-table td { padding: 4px 8px; text-align: right; font-weight: 400; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.view-table thead th { font-size: 12px; font-weight: 550; color: var(--ink-2); position: sticky; top: 0; background: var(--bg); }
+.view-table [data-text], .view-table tbody th { text-align: left; }
+.confusion { min-width: 0; } .confusion tbody th { font-weight: 550; }
+.confusion td { min-width: 44px; height: 36px; border: 1px solid var(--line); }
+.confusion td[data-hit] { font-weight: 700; box-shadow: inset 0 0 0 2px var(--ink-2); }
+/* On a shaded cell, the difference keeps its contrast on a plain ground. */
+.confusion small { display: block; width: max-content; margin-left: auto; padding: 0 3px; border-radius: 3px; background: var(--surface); font-size: 11px; font-weight: 600; line-height: 1.3; }
+.example { max-width: 100%; } .example summary { cursor: pointer; font-weight: 550; } .example[open] summary { margin-bottom: 8px; }
+.example form { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; } .example label { display: grid; gap: 4px; min-width: 0; font-size: 13px; font-weight: 550; }
+.example label input { width: 110px; font-size: 14px; font-weight: 400; }
+.example-body { display: grid; gap: 10px; min-width: 0; }
+.example .stepper { display: flex; align-items: center; gap: 2px; } .example .stepper input { width: 80px; }
+.example dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 16px; font-variant-numeric: tabular-nums; } .example dd summary { font-weight: 400; color: var(--accent); margin: 0; }
+.neuron-value strong { font-size: 16px; font-variant-numeric: tabular-nums; }
+@media (max-width: 640px) { .figures summary, .example summary { min-height: 44px; align-content: center; } .example .stepper .icon { width: 44px; height: 44px; } }
