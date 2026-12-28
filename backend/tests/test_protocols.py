@@ -1,9 +1,11 @@
 """Protocols: templates, Python and the library, from the file to the evaluated proposal."""
 import base64
+import hashlib
 import io
 import json
 import time
 import zipfile
+from pathlib import Path
 
 import pytest
 import torch
@@ -11,8 +13,13 @@ import torch
 from test_ops import weights
 from test_rounds import FakeLLM, M, api, ask, auto, finish, go, outcome, reply  # noqa: F401
 from weightspace import worker
+from weightspace.adapters import EXAMPLE
+from weightspace.context import Context
+from weightspace.library import Library
+from weightspace.llm import DEFAULTS, LLM
 from weightspace.problem import Problem
-from weightspace.template import Template
+from weightspace.store import Workspace
+from weightspace.template import SCHEMA, Template
 
 HEAD = "---\nname: {name}\nreply: {reads}\n---\n"
 ASK = "# System\nEdit. {{reply_format}}\n\n# User\n{{task}}\n\n{{weights digits=4}}\n\n{{best}}\n\n{{history rounds=1}}\n\n{{goal}}\n"
@@ -259,6 +266,16 @@ def test_the_reading_test_sends_and_writes_nothing(api, fake, tmp_path):
     assert r.json()["weights"] == 3
     assert api.post(f"{M}/protocols/default/read", json={"base": "original", "text": "x"}).status_code == 502
     assert not fake.sent and not (tmp_path / "proposals").exists() and not (tmp_path / "versions/mlp-2d/matrices").exists()
+
+
+@pytest.mark.parametrize("p", DEFAULTS)
+def test_the_weights_request_is_unchanged(p, tmp_path):
+    asked = Library(Path("nowhere")).load("default").request(Context(Workspace(EXAMPLE, tmp_path), "original", "g", max_statements=64))
+    body = LLM(DEFAULTS).body(p, "m", asked.text, task=asked.task(False))
+    system = body.get("system") or body["messages"][0]["content"]
+    # The text that was sent before protocols. If the default one changes on purpose, this digest changes too.
+    assert hashlib.sha256(system.encode()).hexdigest() == "bcc4ceb16c5f31774b7218016164e49b9940d0c41e6e527ba63dbb45a1cf86b7"
+    assert json.dumps(SCHEMA) in json.dumps(body)
 
 
 # Library

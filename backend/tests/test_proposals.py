@@ -1,12 +1,7 @@
 """The proposal log: the literal reply and every measurement made of it."""
 import json
 
-import pytest
-
 from test_app import wait
-from test_arch_api import RECIPE, arch, reference, train
-from test_arch_api import ask as ask_arch
-from test_arch_run import auto as auto_arch
 from test_rounds import M, api, ask, auto, evaluate, fake, finish, go, manual, outcome, patch  # noqa: F401
 
 
@@ -72,29 +67,6 @@ def test_round_by_round_adds_the_measurement(api, fake, tmp_path):
     assert [c["author"] for c in a["changes"]] == ["llm"] and sorted(c["author"] for c in b["changes"]) == ["llm", "manual"]
 
 
-def test_architecture_keeps_layers_and_recipe(api, fake, tmp_path):
-    ref = reference(api)
-    fake.replies = [arch((4, "tanh"))]
-    run = finish(api, go(api, auto_arch(api, ref, limits={"rounds": 1})))
-    auto_id = run["rounds"][0]["proposal"]["id"]
-    r = folder(tmp_path)[auto_id]
-    [result] = r["results"]
-    assert r["mode"] == "architecture" and r["base"] == "original" and r["reply"] == json.dumps(arch((4, "tanh")))
-    assert set(result) == {"layers", "params", "low", "high", "correct", "total", "loss", "recipe"}
-    assert result["layers"] == [{"units": 4, "activation": "tanh"}] and result["params"] == 17 and result["recipe"]["seeds"] == 2
-    fake.replies = [arch((5, "tanh"))]
-    fake.sent.clear()
-    p = wait(api, api.post(f"/api/previews/{ask_arch(api, ref).json()['id']}/send"))["result"]
-    body = {"layers": p["layers"], "size": {"layers": 8, "units": 256, "params": 4000}, "recipe": RECIPE, "reference": ref["id"]}
-    for _ in range(2):
-        assert wait(api, api.post(f"{M}/train", json={**body, "proposal": p["id"]}))["status"] == "done"
-    assert [x["params"] for x in folder(tmp_path)[p["id"]]["results"]] == [21]
-    # Retraining an automatic round does not repeat its measurement.
-    assert wait(api, api.post(f"{M}/train", json={**body, "layers": [{"units": 4, "activation": "tanh"}], "proposal": auto_id}))
-    assert len(folder(tmp_path)[auto_id]["results"]) == 1
-    assert train(api, p["layers"])["status"] == "done"
-
-
 def test_a_bad_identifier_breaks_nothing(api, fake, tmp_path):
     fake.replies = [patch(0.1)]
     p = outcome(api, ask(api))["result"]
@@ -114,11 +86,8 @@ def test_nothing_from_the_test_set(api, fake, tmp_path):
     finish(api, go(api, auto(api, limits={"rounds": 1})))
     p = outcome(api, ask(api))["result"]
     measure(api, p["id"], manual(0.1))
-    ref = reference(api)
-    fake.replies = [json.dumps(arch((4, "tanh")))]
-    finish(api, go(api, auto_arch(api, ref, limits={"rounds": 1})))
     saved = folder(tmp_path)
-    assert len(saved) == 3 and all(r["results"] for r in saved.values())
+    assert len(saved) == 2 and all(r["results"] for r in saved.values())
     assert not keys(list(saved.values())) & {"test", "pred", "grid"}
 
 

@@ -12,7 +12,7 @@ from typing import Any
 import torch
 
 from .adapters import State
-from .context import HISTORY, Changes, Context, manual, measure_part, num, place  # noqa: F401  `num` is also imported from here.
+from .context import Changes, Context, manual, measure_part, place
 from .edits import covers
 from .i18n import both, speak, tr
 from .llm import CACHE_WRITE, LLM, MAX_TOKENS, Failure, Reply, Task, check_fits
@@ -86,7 +86,7 @@ class Late(Exception):
 
 
 class Run:
-    """Iterates unattended up to the target or until a limit trips. This one proposes patches; `ArchRun`, architectures."""
+    """Iterates unattended, proposing patches, up to the target or until a limit trips."""
 
     mode = "weights"
 
@@ -151,8 +151,6 @@ class Run:
 
     def named(self, metric: str) -> str:
         return next(m["label"] for m in self.metrics() if m["id"] == metric)
-
-    # What changes with the thing being proposed.
 
     def metrics(self) -> list[dict[str, Any]]:
         return self.w.adapter.metrics()
@@ -235,8 +233,6 @@ class Run:
     def choose(self, e: dict[str, Any]) -> dict[str, Any]:
         """The best after a new round: this one, the previous best or an earlier one."""
         return e if self.rank(e) > self.rank(self.best) else self.best
-
-    # What is shared.
 
     def remaining(self) -> float | None:
         most = self.spec["limits"]["seconds"]
@@ -380,7 +376,7 @@ class Run:
             reply = self.converse(body)
             if reply is None:
                 return
-            entry = {"n": len(self.rounds) + 1, "error": None, "changes": [], "ops": [], "evaluation": None, "val": None, "trained": None, "scores": None}
+            entry = {"n": len(self.rounds) + 1, "error": None, "changes": [], "ops": [], "evaluation": None, "val": None, "scores": None}
             summary, e = "", None
             try:
                 out = self.read(reply)
