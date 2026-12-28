@@ -33,6 +33,7 @@ class Bench:
         self.state = state
         self.net = None if network is None else Net(network, state, buffers, folder, aliases)
         self._ran = False  # `net.ids` is only right once the network has run.
+        self._wrong: tuple[dict[str, Tensor], set[int]] | None = None
         self.measurer = self.dataset = None
         self.batch = 1024
         if evaluation:
@@ -131,7 +132,7 @@ class Bench:
         if loss is None:
             raise Problem("The influence cannot be computed: this evaluation has no loss. Define “loss(output, data)” in its evaluation.py.",
                           "No es pot calcular la influència: l'avaluació no té pèrdua. Defineix «loss(output, data)» al seu evaluation.py.", 422)
-        wrong = set(measurer.mistakes(self._forward(state)))
+        wrong = self._mistaken(state)
         data = dataset.take("val")
         rows = [i for i, id in enumerate(data.ids) if id in wrong]
         if not rows:
@@ -141,6 +142,13 @@ class Bench:
             some = _rows(data, rows[at:at + self.batch])
             total = total + net.influence(state, layer, some.x, lambda out, some=some: loss(out, some))
         return total
+
+    def _mistaken(self, state) -> set[int]:
+        """Kept for the last weights: with an evaluation.py it is a whole measurement, and each layer would repeat it."""
+        kept = self._wrong
+        if not kept or kept[0].keys() != state.keys() or not all(torch.equal(t, state[k]) for k, t in kept[0].items()):
+            self._wrong = kept = state, set(self.measurer.mistakes(self._forward(state)))
+        return kept[1]
 
     def example(self, state, layer: str, id: int) -> dict[str, Any]:
         net, dataset = self._layer(layer), self._dataset()
