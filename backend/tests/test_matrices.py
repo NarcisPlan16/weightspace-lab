@@ -29,7 +29,7 @@ def test_a_matrix_is_evaluated_saved_and_opened_again(api, make, tmp_path, forge
     j = run(api, [matrix("capa1.weight", new, stored(tmp_path, new))], [change("capa1.weight", [0, 0], 4.0)],
             [change("capa1.weight", [1, 0], 9.0, "llm")])
     v = save(api, j)
-    assert v["format"] == 3 and v["ops"][0]["count"] and set(v["ops"][0]["top"]) == {"index", "before", "after"}
+    assert v["format"] == 5 and v["ops"][0]["count"] and set(v["ops"][0]["top"]) == {"index", "before", "after"}
     expected = new.clone()
     expected[0, 0], expected[1, 0] = 4.0, weights(api, "original", "capa1.weight")[1, 0]
     assert torch.equal(weights(api, "v1", "capa1.weight"), expected)
@@ -80,7 +80,7 @@ def test_a_changed_file_is_not_used(tmp_path, forget):
 def test_a_version_from_a_newer_application_is_not_misread(api, make, tmp_path):
     save(api, run(api, changes=[change("capa1.bias", [0], 1.0)]))
     f = tmp_path / "versions/mlp-2d/v1.json"
-    f.write_text(json.dumps({**json.loads(f.read_text("utf-8")), "format": 99}), "utf-8")
+    f.write_text(json.dumps({**json.loads(f.read_text("utf-8")), "format": 6}), "utf-8")
     r = make().get(M)
     assert r.status_code == 409 and "més nou" in r.json()["error"]
 

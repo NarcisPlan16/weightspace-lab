@@ -3,7 +3,8 @@ from weightspace.blocks import outline
 
 
 def layer(id, a=4, b=4, act="relu"):
-    return {"id": id, "name": id.rsplit(".", 1)[-1], "type": "Linear", "inputs": a, "outputs": b, "activation": act, "params": a * b + b}
+    return {"id": id, "name": id.rsplit(".", 1)[-1], "type": "Linear", "inputs": a, "outputs": b, "activation": act, "size": a * b + b,
+            "params": [{"name": f"{id}.weight", "role": "weight", "shape": [b, a]}, {"name": f"{id}.bias", "role": "bias", "shape": [b]}]}
 
 
 def transformer(n, odd=None):
@@ -26,7 +27,7 @@ def test_repeated_blocks_are_folded():
     assert len(blocks) == 12 and tree[1]["name"] == "layers 0 – layers 11" and blocks[4]["id"] == "layers.4"
     assert [n["name"] for n in blocks[4]["children"]] == ["attn", "mlp"]
     assert leaves(tree) == [x["id"] for x in layers]
-    assert sum(n["params"] for n in tree) == sum(x["params"] for x in layers)
+    assert sum(n["params"] for n in tree) == sum(x["size"] for x in layers)
     assert tree[1]["flow"] == "unknown" and "shape" not in str(tree)
 
 

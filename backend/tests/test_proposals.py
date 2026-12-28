@@ -4,6 +4,8 @@ import json
 from test_app import wait
 from test_rounds import M, api, ask, auto, evaluate, fake, finish, go, manual, outcome, patch  # noqa: F401
 
+from weightspace.results import summary
+
 
 def folder(tmp_path):
     return {f.stem: json.loads(f.read_text("utf-8")) for f in (tmp_path / "proposals").glob("*.json")}
@@ -27,7 +29,7 @@ def test_automatic_keeps_reply_and_result(api, fake, tmp_path):
     assert r["mode"] == "weights" and r["base"] == "original" and r["model_sha256"] == api.get(M).json()["sha256"]
     [result] = r["results"]
     again = evaluate(api, *[{k: c[k] for k in ("param", "index", "after", "author")} for c in result["changes"]])
-    assert again["val"]["correct"] == result["correct"] and again["val"]["loss"] == result["loss"] and result["total"] == 200
+    assert summary(again["val"]) == {k: result[k] for k in ("metrics", "examples")} and result["examples"]["total"] == 200
     assert set(result["changes"][0]) == {"param", "index", "before", "after", "author"}
 
 

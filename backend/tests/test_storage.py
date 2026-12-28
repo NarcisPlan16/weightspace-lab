@@ -37,11 +37,12 @@ def files(tmp_path):
 
 
 def old(tmp_path, *names):
-    """As versions were saved before the trace."""
+    """As versions were saved before the trace, in the format of then."""
     for n in names:
         f = tmp_path / f"versions/mlp-2d/{n}.json"
         v = json.loads(f.read_text("utf-8"))
         v.pop("trace", None)
+        v["format"] = 3 if any(o["op"] == "matrix" for o in v.get("ops", [])) else 2
         f.write_text(json.dumps(v), "utf-8")
 
 
@@ -63,15 +64,15 @@ def test_a_child_stays_the_same_without_its_parents(api, make_again, tmp_path, b
         matrices._recent.clear()
         assert all(torch.equal(weights(c, "v3", p), w) for p, w in want.items())
         v = c.get(M).json()["versions"][-1]
-        assert [s["name"] for s in v["trace"]] == ["Versió 1", "Versió 2"] and v["format"] == 4
+        assert [s["name"] for s in v["trace"]] == ["Versió 1", "Versió 2"] and v["format"] == (4 if before else 5)
         assert stored(c, "versions")["mlp-2d/v3"]["parent"] == {"name": "Versió 2", "deleted": True}
     assert delete(api, "versions", "mlp-2d/v3")["children"] == []
     assert not list((tmp_path / "versions/mlp-2d/matrices").glob("*.pt"))
 
 
-def test_a_first_version_is_saved_as_before(api):
+def test_a_first_version_has_no_trace(api):
     v = save(api, evaluate(api, [], [change("capa1.bias", [0], 2.0)]))
-    assert "trace" not in v and "format" not in v
+    assert "trace" not in v and v["format"] == 5
 
 
 def test_a_deleted_number_is_never_used_again(api, make_again):
