@@ -4,7 +4,7 @@ import { call, type Change, type DraftChange, type DraftOp, type Model, type Op,
 import Ask, { pref, setPref } from './Ask'
 import { BeforeAfter } from './Heatmap'
 import { grouped, lang, t } from './i18n'
-import { de, fmt, items, key, label, layerOf, opKey, opLabel, opSize, reading, signature, signed, statement, type Draft, type Round } from './model'
+import { de, fmt, items, key, label, layerOf, opKey, opLabel, opSize, paramOf, reading, signature, signed, sliceName, statement, words, type Draft, type Round } from './model'
 import Protocols, { DEFAULT } from './Protocols'
 import { Provenance } from './Provenance'
 import RunPanel from './RunPanel'
@@ -17,6 +17,8 @@ export interface Props {
   onProposal: (base: string, p: Proposal & { changes: Change[]; ops: Op[] }) => void
   onRun: (r: Run) => void; onError: (message: string) => void; onRecover: (r: Round) => void
   onToggle: (keys: string[], on: boolean) => void; onRemove: (k: string) => void
+  /** Without measures: has the backend keep the patch, to send it, and returns its id. */
+  keep: () => Promise<string>
 }
 export default function Patch(p: Props) {
   const [protocols, setProtocols] = useState<Protocol[] | null>(null)
@@ -56,11 +58,11 @@ function Rounds({ model, draft, onRecover }: Props) {
   if (!rounds.length) return null
   // Stored rounds may come with or without figures. With marked examples they are counted, and otherwise the first metric is shown.
   const [metric] = model.metrics
-  const marked = rounds.some(r => r.examples), measured = !marked && rounds.some(r => r.metrics?.[metric.id] !== undefined)
+  const marked = rounds.some(r => r.examples), measured = !marked && rounds.some(r => r.metrics?.[metric?.id] !== undefined)
   const sig = signature(draft), top = Math.max(...rounds.map(r => r.examples?.ok ?? 0))
   return (
     <section>
-      <h3>{t('Evaluated rounds', 'Rondes avaluades')}</h3>
+      <h3>{model.can.measure ? t('Evaluated rounds', 'Rondes avaluades') : t('Rounds', 'Rondes')}</h3>
       <div className="scroll">
         <table className="changes rounds">
           <thead><tr><th scope="col">{t('Round', 'Ronda')}</th>{marked && <><th scope="col" className="num">{t('Correct', 'Encerts')}</th><th scope="col" className="num">{t('Fixed', 'Arreglats')}</th><th scope="col" className="num">{t('Broken', 'Espatllats')}</th></>}{measured && <th scope="col" className="num">{metric.label}</th>}<th scope="col" className="num">{t('Changes', 'Canvis')}</th><th scope="col"><span className="sr">{t('Actions', 'Accions')}</span></th></tr></thead>
@@ -85,8 +87,8 @@ function Rounds({ model, draft, onRecover }: Props) {
 
 /** What a matrix changes, in the row of its operation. */
 function MatrixFacts({ model, o, open, onOpen }: { model: Model; o: DraftOp & { op: 'matrix' }; open: boolean; onOpen: () => void }) {
-  const { top } = o, one = layerOf(model, o.param).outputs === 1
-  const where = top && [!one && `${t('neuron', 'neurona')} ${top.index[0] + 1}`, top.index.length > 1 && `${t('input', 'entrada')} ${top.index[1] + 1}`].filter(Boolean).join(', ')
+  const { top } = o, l = layerOf(model, o.param), p = paramOf(model, o.param), w = words(l)
+  const where = top && [p.shape[0] > 1 && `${w.row} ${top.index[0] + 1}`, top.index.length > 1 && `${w.col} ${top.index[1] + 1}`, sliceName(l, p, top.index.slice(2))].filter(Boolean).join(', ')
   return <>
     {o.count === 0 ? <p className="reason">{t('It is the same as now: no weight changes.', 'És igual que ara: no canvia cap pes.')}</p>
       : top && <p className="reason">{t('Biggest change', 'Canvi més gran')}: {where && `${where}, `}{t(`from ${fmt(top.before)} to ${fmt(top.after)}`, `de ${fmt(top.before)} a ${fmt(top.after)}`)}</p>}

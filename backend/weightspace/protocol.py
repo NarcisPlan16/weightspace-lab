@@ -3,15 +3,16 @@ returns, applies every limit and measures what it proposes. The default protocol
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 import torch
 
 from . import matrices
-from .edits import LIMITS, Limits, Op, State, apply_ops, parse_statement, split, whole
+from .edits import LIMITS, Limits, Op, State, apply_ops, fixed, parse_statement, split, whole
 from .llm import Reply, Task, clean, name
+from .maps import differs
 from .problem import Problem
 
 if TYPE_CHECKING:
@@ -134,14 +135,13 @@ def converse(protocol: Protocol, ctx: Context, request: Request, ask: Callable[[
         ctx.messages += [{"role": "assistant", "content": reply.text}, {"role": "user", "content": out.text}]
 
 
-def as_matrix(state: State, param: Any, values: Any) -> torch.Tensor:
+def as_matrix(state: State, param: Any, values: Any, locked: Collection[str] = ()) -> torch.Tensor:
     """The proposed values with the type of the parameter. The shape has to be the same."""
     if param not in state:
         raise Problem(f"There is no parameter “{name(param)}”.", f"No existeix cap paràmetre «{name(param)}».", 422)
+    if why := fixed(state, param, locked):
+        raise Problem(*why, 422)
     old = state[param]
-    if old.dim() not in (1, 2):
-        raise Problem(f"Only vectors and matrices can be changed, and {param} has shape {list(old.shape)}.",
-                      f"Només es poden canviar vectors i matrius, i {param} té forma {list(old.shape)}.", 422)
     try:
         new = torch.as_tensor(values, dtype=torch.float64)
     except (ValueError, TypeError, RuntimeError, OverflowError):
@@ -159,7 +159,7 @@ def as_matrix(state: State, param: Any, values: Any) -> torch.Tensor:
 
 
 def read_proposal(state: State, p: Proposal, limits: Limits, drafts: matrices.Drafts | None, most: int | None = None,
-                  model: str = "") -> tuple[list[Op], list[dict[str, Any]]]:
+                  model: str = "", locked: Collection[str] = ()) -> tuple[list[Op], list[dict[str, Any]]]:
     """The proposal as operations and changes weight by weight. Whatever is not valid rejects it whole.
     Without `drafts` the matrices are not kept. `most` is the user's limit of statements."""
     from .store import check_changes
@@ -170,20 +170,20 @@ def read_proposal(state: State, p: Proposal, limits: Limits, drafts: matrices.Dr
         raise Problem(f"It has {len(found)} statements and the maximum is {most}.", f"Té {len(found)} sentències i el màxim és {most}.", 422)
     ops: list[Op] = []
     for param, values in p.weights.items():
-        new = as_matrix(state, param, values)
-        if torch.equal(new, state[param]):
+        new = as_matrix(state, param, values, locked)
+        if not differs(new, state[param]).any():
             continue
         ops.append(whole(state, param, drafts.put(new, {"model": model, "param": param}) if drafts else matrices.hold(new), {"author": "llm", "reason": clean(p.reasons.get(param, ""), 300)}))
     if drafts:
         drafts.prune()
     after = apply_ops(state, ops)
-    written = [{**parse_statement(name(s.get("statement")), state, n, limits), "author": "llm", "reason": clean(s.get("reason", ""), 300)}
+    written = [{**parse_statement(name(s.get("statement")), state, n, limits, locked), "author": "llm", "reason": clean(s.get("reason", ""), 300)}
                for n, s in enumerate(found, 1)]
     apply_ops(after, written, limits)  # The range of the results, naming the statement.
     if not ops and not written:
         raise Problem("The proposal changes no weight.", "La proposta no canvia cap pes.", 422)
     ops, changes = split([*ops, *written])
-    return ops, [{**c, "proposed": None} for c in check_changes(state, changes)]
+    return ops, [{**c, "proposed": None} for c in check_changes(state, changes, locked)]
 
 
 def loads(text: str) -> Any:

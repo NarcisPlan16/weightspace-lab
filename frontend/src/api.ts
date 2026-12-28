@@ -6,8 +6,9 @@ export interface Change {
   author: Author; proposed: number | null; reason: string
 }
 export interface DraftChange extends Change { on: boolean }
-/** A change by blocks: `rows` and `cols` leave out the end, and a bias has no `cols`. */
-export type Op = { param: string; rows: [number, number]; cols: [number, number] | null; author: Author; reason: string } & (
+/** A change by blocks: `rows` and `cols` leave out the end, and a bias has no `cols`. A tensor of more than two dimensions
+    also has `rest`, one range per remaining dimension. */
+export type Op = { param: string; rows: [number, number]; cols: [number, number] | null; rest?: [number, number][]; author: Author; reason: string } & (
   | { op: 'set' | 'mul' | 'add'; value: number | number[] }
   /** The whole parameter replaced by a stored matrix. `count`: the weights that change; `top`: the biggest change. */
   | { op: 'matrix'; value: null; ref: string; count?: number; top?: { index: number[]; before: number; after: number } })
@@ -41,18 +42,22 @@ export interface Step { n: number; tool: string; args: string; result: string; r
 export type Parts = Record<'explore' | 'confirm', Summary>
 export interface Version {
   id: string; name: string; parent: string | null; created: string | null; changes: Change[]
-  provenance?: Proposal[]; evaluation: Record<Split, Result>
+  provenance?: Proposal[]
+  /** Empty for a model that is not measured. */
+  evaluation: Partial<Record<Split, Result>>
   /** Only versions made with operations have them. */
   ops?: Op[]
   /** The steps before this one, from the original, so that it does not need the versions it comes from. Old ones and first ones lack it. */
   trace?: TraceStep[]
 }
 export type TraceStep = Pick<Version, 'id' | 'name' | 'created' | 'changes' | 'ops'>
-/** A tensor of a layer. `role` is "weight", "bias" or another word; a matrix "weight" is [outputs, inputs]. */
-export interface Param { name: string; role: string; shape: number[] }
+/** A tensor of a layer. `role` is "weight", "bias" or another word; a matrix "weight" is [outputs, inputs]. A `buffer`
+    is an internal memory, which is never edited; `shared` are other names of the same tensor. */
+export interface Param { name: string; role: string; shape: number[]; buffer?: boolean; shared?: string[] }
+/** `inputs` and `outputs` are null when the tensors do not say them. `source` says whether something is a guess. */
 export interface Layer {
-  id: string; name: string; type: string; inputs: number; outputs: number
-  activation: string; size: number; params: Param[]
+  id: string; name: string; type: string; inputs: number | null; outputs: number | null
+  activation: string; source?: 'recognised' | 'assumed' | 'user'; size: number; params: Param[]
 }
 /** The model in nested blocks. A `repeat` stands for as many identical blocks as children it has. */
 export type Block =
@@ -68,6 +73,24 @@ export interface Model {
   structure: { inputs: string[]; layers: Layer[]; tree: Block[]; flow: 'series' | 'unknown'; params: number; note: string }
   versions: Version[]; metrics: Metric[]
   origin: Origin | null
+  /** Null for the 2D MLP, which is all code. */
+  card: Card | null
+  notes: Note[]
+}
+export type Task = 'classification' | 'regression' | 'reconstruction' | 'other'
+export type LayerType = 'linear' | 'convolution' | 'embedding' | 'normalization' | 'activation' | 'dropout' | 'other'
+/** Where what a card says of a layer comes from: all from its tensors, partly a guess, or the user. */
+export type Source = 'recognised' | 'assumed' | 'user'
+export interface LayerCard { type: LayerType; params?: string; activation?: string; source?: Source }
+export interface Card {
+  name: string; task: Task; description?: string; inputs?: string[]; evaluation?: string
+  network: { kind: 'layers' | 'python' | 'unknown'; layers?: LayerCard[]; entry?: string }
+}
+export interface Note { level: 'assumed' | 'warning' | 'info'; text: string }
+/** What an import would save. A 2D MLP has no card. */
+export interface Inspection {
+  name: string; exists: boolean; free_name: string; files: string[]; bytes: number
+  card: Card | null; structure: Model['structure']; notes: Note[]
 }
 export interface Metric {
   id: string; label: string; unit: string; better: 'max' | 'min'; min: number; max: number; integer: boolean; example: number
@@ -102,6 +125,12 @@ export interface Protocol {
   code: boolean; builtin: boolean; path: string | null; ext: '.md' | '.zip'; max_statements: number | null; error: string | null
 }
 export interface Preview { id: string; local: boolean; url: string; request: unknown }
+/** JSON has no numbers that are not finite: the backend writes them as these words, and so do the stored drafts. */
+const WORDS: Partial<Record<string, number>> = { NaN: NaN, inf: Infinity, '-inf': -Infinity }
+const read = (x: unknown): unknown => Array.isArray(x) ? x.map(read) : typeof x === 'string' ? WORDS[x] ?? x : x
+export const revive = (key: string, x: unknown) => key === 'values' || key === 'before' || key === 'after' ? read(x) : x
+export const spell = (_: string, x: unknown) => typeof x !== 'number' || Number.isFinite(x) ? x : Number.isNaN(x) ? 'NaN' : x > 0 ? 'inf' : '-inf'
+
 export interface Slice { shape: [number, number]; row: number; col: number; window: number; max: number; values: number[][] }
 
 /** Where a model made from an architecture proposal comes from. */
@@ -115,35 +144,56 @@ export interface Origin extends Measured {
   reference: Measured; verdict: Verdict; proposals: Proposal[]; created: string
 }
 
-/** The values of stored matrices, as they are asked for. A ref names its content, so they never go stale. */
+/** The values of stored matrices, as they are asked for. A ref names its content, so they never go stale. `at` is the
+    position in the third dimension and on. */
 const stored = new Map<string, number[][]>()
-export const matrixValue = (ref: string, i: number, j = 0): number | undefined => stored.get(ref)?.[i]?.[j]
-export async function matrixSlice(model: string, ref: string, row: number, col: number) {
-  const s = await call<Slice>(`/models/${model}/matrices/${ref}?row=${row}&col=${col}`)
-  if (!stored.has(ref)) stored.set(ref, [])
-  const m = stored.get(ref)!
+export const matrixValue = (ref: string, i: number, j = 0, at: number[] = []): number | undefined => stored.get(`${ref}|${at}`)?.[i]?.[j]
+export async function matrixSlice(model: string, ref: string, row: number, col: number, at: number[] = []) {
+  const s = await call<Slice>(`/models/${model}/matrices/${ref}?row=${row}&col=${col}${at.length ? `&at=${at}` : ''}`)
+  if (!stored.has(`${ref}|${at}`)) stored.set(`${ref}|${at}`, [])
+  const m = stored.get(`${ref}|${at}`)!
   s.values.forEach((r, i) => r.forEach((v, j) => { (m[s.row + i] ??= [])[s.col + j] = v }))
   return s
 }
 
 interface Job<T> { id: string; status: 'running' | 'done' | 'failed' | 'cancelled'; progress: number; result: T; error: string | null; data?: unknown }
 
+const offline = () => new Error(t('No connection to the backend. Check that it is running and try again.',
+  'No hi ha connexió amb el backend. Comprova que estigui en marxa i torna-ho a provar.'))
+const refused = (status: number, data: { error?: string } | null) => new Error(data?.error ?? t(`The backend replied with error ${status}. Check that it is running.`,
+  `El backend ha respost amb l'error ${status}. Comprova que estigui en marxa.`))
+
 export async function call<T>(path: string, body?: unknown, method = body === undefined ? 'GET' : 'POST'): Promise<T> {
   let r: Response
   try {
-    r = await fetch('/api' + path, {
+    // Names of models and parameters go in the path as they are. The browser encodes spaces, but `%` and `#` would be read as its own.
+    r = await fetch('/api' + path.replaceAll('%', '%25').replaceAll('#', '%23'), {
       method, headers: { 'Accept-Language': lang, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
       body: body === undefined ? undefined : JSON.stringify(body),
     })
-  } catch {
-    throw new Error(t('No connection to the backend. Check that it is running and try again.',
-      'No hi ha connexió amb el backend. Comprova que estigui en marxa i torna-ho a provar.'))
-  }
-  const data = await r.json().catch(() => null)
-  if (!r.ok) throw new Error(data?.error ?? t(`The backend replied with error ${r.status}. Check that it is running.`,
-    `El backend ha respost amb l'error ${r.status}. Comprova que estigui en marxa.`))
+  } catch { throw offline() }
+  const data = await r.text().then(x => JSON.parse(x, revive)).catch(() => null)
+  if (!r.ok) throw refused(r.status, data)
   return data as T
 }
+
+/** Sends a file as it is, telling how many of its bytes have gone: `fetch` cannot. */
+export const upload = (path: string, file: File, signal: AbortSignal, onProgress: (sent: number) => void) => new Promise<void>((ok, no) => {
+  const x = new XMLHttpRequest()
+  x.open('PUT', '/api' + path)
+  x.setRequestHeader('Accept-Language', lang)
+  x.upload.onprogress = e => onProgress(e.loaded)
+  x.onload = () => {
+    if (x.status < 300) return ok()
+    let data = null
+    try { data = JSON.parse(x.responseText) } catch { /* not from the application */ }
+    no(refused(x.status, data))
+  }
+  x.onerror = () => no(offline())
+  x.onabort = () => no(new DOMException('', 'AbortError'))
+  signal.addEventListener('abort', () => x.abort())
+  x.send(file)
+})
 
 /** Starts a job and waits for it. Returns null if it is cancelled. */
 export async function run<T>(path: string, body: unknown, onStart: (id: string) => void, onProgress?: (p: number) => void, onData?: (d: unknown) => void): Promise<T | null> {

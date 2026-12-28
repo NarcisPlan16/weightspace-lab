@@ -4,6 +4,7 @@
     python check_ui.py BASE_URL       runs the checks; screenshots go to shots/ next to this file
 """
 import copy
+import hashlib
 import io
 import json
 import os
@@ -13,7 +14,7 @@ import sys
 import tempfile
 import zipfile
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -64,9 +65,23 @@ def proposed_origin(base, layers):
             "app_version": "0.3.0", "created": "2026-12-25T10:05:00+0100"}
 
 
+def any_weights():
+    """The weights of a network that is not the MLP of the app, with some that are not finite. Its output shares the tensor of
+    its embedding."""
+    torch.manual_seed(5)
+    nn = torch.nn
+    net = nn.ModuleDict({"emb": nn.Embedding(100, 16), "conv": nn.Conv2d(2, 80, 3), "bn": nn.BatchNorm2d(80),
+                         "fc": nn.Linear(16, 16), "out": nn.Linear(16, 100, bias=False)})
+    net["out"].weight = net["emb"].weight
+    with torch.no_grad():
+        net["conv"].weight[0, 0, 0, 0], net["fc"].weight[0, 0], net["fc"].bias[1] = float("nan"), float("inf"), float("-inf")
+    return net.state_dict()
+
+
 def make_data(data):
     path = data / "models" / "mlp-2d.pt"
     path.parent.mkdir(parents=True, exist_ok=True)
+    torch.save(any_weights(), path.parent / "zz-any.pt")  # Last in the list: another model opens first.
     shutil.copyfile(EXAMPLE, path)
     base = MLP2D.load(path)
     drafts = matrices.Drafts(data / "drafts")
@@ -111,6 +126,29 @@ def transformer():
     return layers, tree
 
 
+def generic(i, kind, a, b, shapes, act="", **extra):
+    """A layer of a served sample of any kind: `shapes` are its tensors, by role. A shape ending in "!" is an internal memory."""
+    params = [{"name": f"{i}.{r}", "role": r, "shape": [n for n in shape if n != "!"], **({"buffer": True} if "!" in shape else {})} for r, shape in shapes.items()]
+    return {"id": i, "name": i, "type": kind, "inputs": a, "outputs": b, "activation": act, "source": "recognised",
+            "size": sum(torch.Size(p["shape"]).numel() for p in params), "params": params, **extra}
+
+
+def generics():
+    """A small CNN, a model with an LSTM, an embedding that shares its tensor with the head, and a model without layers."""
+    cnn = [generic("conv1", "Conv2d", 3, 8, {"weight": [8, 3, 3, 3], "bias": [8]}, "relu"),
+           generic("bn1", "BatchNorm", 8, 8, {"weight": [8], "bias": [8], "running_mean": [8, "!"], "running_var": [8, "!"], "num_batches_tracked": ["!"]}),
+           generic("conv2", "Conv2d", 40, 64, {"weight": [64, 40, 3, 3], "bias": [64]}),
+           generic("head", "Linear", 64, 10, {"weight": [10, 64], "bias": [10]})]
+    lstm = [generic("conv", "Conv1d", 4, 16, {"weight": [16, 4, 5]}),
+            generic("lstm", "Other", None, None, {"weight_ih_l0": [64, 16], "weight_hh_l0": [64, 16], "bias_ih_l0": [64]}),
+            generic("out", "Linear", 16, 2, {"weight": [2, 16]})]
+    tied = [generic("embed", "Embedding", 100, 16, {"weight": [100, 16]}),
+            generic("fc", "Linear", 16, 16, {"weight": [16, 16]}, "gelu", source="assumed"),
+            generic("head", "Linear", 16, 100, {})]
+    tied[0]["params"][0]["shared"] = ["head.weight"]
+    return {name: ([], layers, outline(layers), "unknown") for name, layers in (("cnn", cnn), ("lstm", lstm), ("tied", tied), ("empty", []))}
+
+
 def samples():
     """The models only served to the browser: the names of their inputs, their layers, their tree and how these connect."""
     dense = sample_layer("dense", "Linear", 4, 3, "relu", roles=("weight",))  # Without bias.
@@ -118,11 +156,16 @@ def samples():
     bare, normalised = [dense, head], [dense, sample_layer("norm", "LayerNorm", 3, 3), head]
     return {"transformer": ([f"t{i}" for i in range(512)], *transformer(), "unknown"),
             "unbiased": (list("abcd"), bare, outline(bare, "series"), "series"),
-            "normalised": (list("abcd"), normalised, outline(normalised, "series"), "series")}
+            "normalised": (list("abcd"), normalised, outline(normalised, "series"), "series"), **generics()}
 
 
-def mock(page, base):
-    """Serves the samples as more models, from the answers of the example one."""
+def spans(op):
+    return tuple(slice(*r) for r in (op["rows"], op["cols"], *op.get("rest", [])) if r is not None)
+
+
+def mock(page, base, asked=None):
+    """Serves the samples as more models, from the answers of the example one. It also does what the samples need of a backend
+    for tensors of more than two dimensions: `at`, `rest` and stored matrices. `asked` collects the bodies of `/diff`."""
     real = json.load(urlopen(base + "/api/models/mlp-2d"))
     original = real["versions"][0]
     changed = {"id": "v1", "name": "Version 1", "parent": "original", "created": None, "evaluation": original["evaluation"],
@@ -130,7 +173,7 @@ def mock(page, base):
                             "author": "manual", "proposed": None, "reason": ""}]}
     served, shapes = {}, {}
     for name, (inputs, layers, tree, flow) in samples().items():
-        served[name] = {**copy.deepcopy(real), "name": name, "sha256": name[0] * 64, "origin": None,
+        served[name] = {**copy.deepcopy(real), "name": name, "sha256": hashlib.sha256(name.encode()).hexdigest(), "origin": None,
                         "versions": [original, changed] if name == "transformer" else [original],
                         "structure": {"inputs": inputs, "layers": layers, "tree": tree, "flow": flow,
                                       "params": sum(x["size"] for x in layers), "note": "Sample with random weights."}}
@@ -146,6 +189,27 @@ def mock(page, base):
             cache[model, vid, name] = t
         return cache[model, vid, name]
 
+    def stored(model, vid, name):
+        """The matrix that takes the place of a parameter: all of it doubled."""
+        return tensor(model, vid, name) * 2
+
+    def sliced(t, at):
+        return t[(slice(None), slice(None), *at)] if t.dim() > 2 else t.reshape(1) if not t.dim() else t
+
+    def patched(model, body):
+        state = {k: tensor(model, body["base"], k).clone() for k in shapes[model]}
+        for op in body.get("ops", []):
+            if op["op"] == "matrix":
+                state[op["param"]] = stored(model, body["base"], op["param"])
+            elif "rest" in op:
+                part = state[op["param"]][spans(op)]
+                part.copy_(torch.full_like(part, op["value"]) if op["op"] == "set" else part * op["value"] if op["op"] == "mul" else part + op["value"])
+            else:
+                state = apply_ops(state, [op])
+        for c in body.get("changes", []):
+            state[c["param"]][tuple(c["index"])] = c["after"]
+        return state
+
     def handle(route):
         url = urlparse(route.request.url)
         parts = url.path.split("/")[2:]
@@ -156,20 +220,29 @@ def mock(page, base):
             return route.fulfill(json=served[model])
         if parts[-1] == "run":
             return route.fulfill(json=None)
-        if parts[-1] == "diff":  # A patch with operations: the backend counts what it changes.
+        q = parse_qs(url.query)
+        if parts[-1] == "diff":  # A patch with operations: the backend counts what it changes, and zones the slice asked for.
             body = route.request.post_data_json
-            against = {k: tensor(model, body["against"], k) for k in shapes[model]}
-            state = apply_ops({k: tensor(model, body["base"], k) for k in shapes[model]}, body.get("ops", []))
-            for c in body.get("changes", []):
-                state[c["param"]][tuple(c["index"])] = c["after"]
-            found = {k: differences(against[k], v) for k, v in state.items()}
-            return route.fulfill(json={"params": {k: v for k, v in found.items() if v["count"]}})
+            if asked is not None:
+                asked.append(body)
+            found = {}
+            for k, v in patched(model, body).items():
+                old = tensor(model, body["against"], k)
+                if int((old != v).sum()):
+                    at = body.get("at", {}).get(k, [0] * max(v.dim() - 2, 0))
+                    found[k] = {"count": int((old != v).sum()), "zones": differences(sliced(old, at), sliced(v, at))["zones"]}
+            return route.fulfill(json={"params": found})
         is_map = parts[-1] == "map"
-        t = tensor(model, parts[3], parts[5])
+        if parts[2] == "matrices":  # The only stored matrices are those of `conv1.weight`.
+            t = stored(model, "original", "conv1.weight")
+        elif parts[2] == "versions":
+            t = tensor(model, parts[3], parts[5])
+        else:
+            return route.continue_()
+        t = sliced(t, [int(x) for x in q["at"][0].split(",")] if "at" in q else [0] * max(t.dim() - 2, 0))
         if is_map:
             return route.fulfill(json=summarise(t, 32, 32))
         t = t.reshape(t.shape[0], -1)
-        q = parse_qs(url.query)
         row, col = int(q.get("row", [0])[0]), int(q.get("col", [0])[0])
         route.fulfill(json={"shape": list(t.shape), "row": row, "col": col, "window": 32, "max": float(t.abs().max()),
                             "values": t[row:row + 32, col:col + 32].tolist()})
@@ -191,7 +264,7 @@ def checks(base):
             flow(page, expect, width)
             assert not errors, errors
             page.close()
-            for review in (bare_layers, welcome, without_examples, old_drafts, origin, focus_while_loading, ranges, contrast, unknown_flow, sidebar_reveals, edit_evaluate_save, blocks_by_hand, query_and_try, protocols, whole_matrices, settings, manage):
+            for review in (not_finite, convolutions, other_kinds, bare_layers, welcome, without_examples, old_drafts, origin, focus_while_loading, ranges, contrast, unknown_flow, sidebar_reveals, edit_evaluate_save, blocks_by_hand, query_and_try, protocols, whole_matrices, settings, manage, importing, unmeasured):
                 page = browser.new_page(viewport={"width": width, "height": height}, locale="en-US")
                 errors = []
                 page.on("pageerror", lambda e: errors.append(str(e)))
@@ -520,6 +593,389 @@ def bare_layers(page, expect):
     page.locator(".top .language").select_option("en")
 
 
+def convolutions(page, expect):
+    """Tensors of more than two dimensions: one slice at a time, shared by the map, the zone and the matrix, and internal memories."""
+    width = page.viewport_size["width"]
+    asked = []
+    mock(page, BASE, asked)
+
+    def shot(name):
+        page.wait_for_timeout(350)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), f"{name}: the page scrolls sideways"
+        page.screenshot(path=str(SHOTS / f"{name}-{width}.png"), full_page=True)
+
+    def form(where):
+        box = page.locator(f"{where} details.by-hand")
+        if box.get_attribute("open") is None:
+            box.locator("summary").click()
+        return box
+
+    def matrix_of(layer):
+        page.locator(".side button.dims").nth(layer).evaluate("e => e.click()")  # The sidebar may be folded.
+
+    spin = lambda where, name: page.locator(where).first.get_by_role("spinbutton", name=name)
+    cell = lambda: page.locator(".matrix table").first.locator("tbody tr").nth(1).locator("td").nth(2)
+
+    start(page, expect, "cnn")
+    expect(page.locator(".block-main[data-id=conv1]")).to_contain_text("Conv2d, 3 → 8")
+    expect(page.locator("svg.net")).to_have_count(0)
+    open_block(page, "conv1")
+    weights_ = page.locator(".heat").first
+    expect(weights_.locator("h3")).to_have_text("Weights 8 × 3 × 3 × 3")
+    expect(weights_.locator("[role=gridcell]")).to_have_count(8 * 3)
+    expect(weights_.get_by_role("spinbutton")).to_have_count(2)
+    expect(page.locator(".heat[data-vector=true]").get_by_role("spinbutton")).to_have_count(0)
+    first = page.locator("[data-cell='conv1.weight:0,0']")
+    expect(first).to_be_focused()
+
+    # A selector with the keyboard: arrows, a typed number, the ends and the buttons. Out of range stays inside.
+    before = first.get_attribute("aria-label")
+    row = spin(".heat", "Kernel row")
+    expect(row).to_have_attribute("aria-valuemax", "3")
+    row.focus()
+    page.keyboard.press("ArrowUp")
+    expect(row).to_have_value("2")
+    expect(first).not_to_have_attribute("aria-label", before)
+    expect(row).to_be_focused()
+    page.keyboard.press("End")
+    expect(row).to_have_value("3")
+    row.fill("9")
+    row.press("Enter")
+    expect(row).to_have_value("3")
+    row.fill("x")
+    row.press("Enter")
+    expect(row).to_have_value("3")
+    previous = weights_.get_by_role("button", name="Previous: kernel row")
+    previous.focus()
+    page.keyboard.press("Enter")
+    expect(row).to_have_value("2")
+    expect(previous).to_be_focused()
+    spin(".heat", "Kernel column").fill("2")
+    spin(".heat", "Kernel column").press("Enter")
+    shot("cnn-map")
+
+    # The matrix of the same parameter shows the same slice. A change in it is of that slice only.
+    matrix_of(0)
+    expect(spin(".matrix", "Kernel row")).to_have_value("2")
+    expect(spin(".matrix", "Kernel column")).to_have_value("2")
+    expect(page.locator(".matrix table").first.locator("thead th")).to_have_text(["Output channel", "input channel 1", "input channel 2", "input channel 3"])
+    old = cell().inner_text()
+    cell().dblclick()
+    expect(cell().locator("input")).to_have_attribute("aria-label", "New value, output channel 2, input channel 3")
+    cell().locator("input").fill("5")
+    cell().locator("input").press("Enter")
+    expect(cell()).to_have_attribute("data-state", "on")
+    expect(cell()).to_contain_text(old)
+    expect(page.locator(".matrix .elsewhere")).to_have_count(1)
+    expect(page.locator(".matrix .elsewhere")).to_have_text("")
+    spin(".matrix", "Kernel column").press("ArrowUp")
+    expect(page.locator(".matrix .elsewhere")).to_have_text("1 change in other slices")
+    expect(cell()).not_to_have_attribute("data-state", "on")
+    expect(cell()).not_to_contain_text("5.000")
+    shot("cnn-matrix")
+    page.get_by_role("tab", name="Proposal").click()
+    expect(page.locator(".changes tbody tr")).to_contain_text("conv1, output channel 2")
+    expect(page.locator(".changes tbody tr")).to_contain_text("weight, input channel 3, kernel row 2, kernel column 2")
+    expect(page.locator(".changes code")).to_have_text("conv1.weight[1,2,1,1]")
+
+    # The map marks the change only in its slice.
+    page.get_by_role("tab", name="Structure").click()
+    expect(spin(".heat", "Kernel column")).to_have_value("3")
+    expect(page.locator(".cells [data-mod=true]")).to_have_count(0)
+    expect(weights_.locator(".elsewhere")).to_have_text("1 change in other slices")
+    spin(".heat", "Kernel column").press("ArrowDown")
+    expect(page.locator(".cells [data-mod=true]")).to_have_count(1)
+    expect(page.locator("[data-cell='conv1.weight:1,2']")).to_have_attribute("data-mod", "true")
+    expect(weights_.locator(".elsewhere")).to_have_text("")
+
+    # By hand on a zone: its ranges and only the slice shown, said in words.
+    page.locator(".crumbs").get_by_role("button", name="Model").click()
+    open_block(page, "conv2")
+    spin(".heat", "Kernel row").press("ArrowUp")
+    spin(".heat", "Kernel column").press("ArrowUp")
+    zone = page.locator("[data-cell='conv2.weight:0,0']")
+    expect(zone).to_have_attribute("aria-label", re.compile(r"^Output channels 1–2, input channel 1: "))
+    zone.focus()
+    page.keyboard.press("Enter")
+    expect(page.locator(".crumbs [aria-current]")).to_have_text("Output channels 1–2, input channel 1")
+    expect(page.locator(".blocks").get_by_role("spinbutton", name="Kernel row")).to_have_value("2")
+    box = form(".blocks")
+    expect(box.locator("summary")).to_contain_text("Weights, output channels 1–2, input channel 1, kernel row 2, kernel column 2")
+    box.get_by_label("Value").fill("2")
+    expect(box).to_contain_text("Touches 2 weights.")
+    box.get_by_role("button", name="Add to the patch").click()
+    expect(page.locator("footer.bar")).to_contain_text("Added to the patch.")
+    shot("cnn-zone")
+    page.locator(".blocks").get_by_role("spinbutton", name="Kernel row").press("ArrowDown")
+    expect(page.locator(".blocks .elsewhere")).to_have_text("2 changes in other slices")
+    page.locator(".blocks").get_by_role("spinbutton", name="Kernel row").press("ArrowUp")
+    expect(page.locator(".blocks .elsewhere")).to_have_text("")
+    assert asked[-1]["at"]["conv2.weight"] == [1, 1], asked[-1].get("at")
+    assert asked[-1]["ops"] == [{"param": "conv2.weight", "rows": [0, 2], "cols": [0, 1], "rest": [[1, 2], [1, 2]], "op": "mul", "value": 2, "author": "manual", "reason": ""}], asked[-1]["ops"]
+    page.locator(".crumbs").get_by_role("button", name="conv2").click()
+    expect(zone).to_have_attribute("data-mod", "true")
+    expect(zone).to_have_text("2")
+
+    # On the whole layer, all its slices; on one output channel, the whole first index.
+    page.locator(".crumbs").get_by_role("button", name="Model").click()
+    expect(page.locator(".block .badge")).to_have_text(["1 weight changed", "2 weights changed"])
+    page.locator(".block-main[data-id=conv2]").click()
+    box = form(".facts")
+    box.get_by_label("Value").fill("2")
+    expect(box).to_contain_text("Touches 23,104 weights.")
+    box.get_by_label("Applies to").select_option(label="One output channel")
+    box.get_by_label("Output channel", exact=True).fill("65")
+    box.get_by_role("button", name="Add to the patch").click()
+    expect(box.get_by_role("alert")).to_have_text("Enter an output channel between 1 and 64.")
+    box.get_by_label("Output channel", exact=True).fill("3")
+    expect(box).to_contain_text("Touches 361 weights.")
+    box.get_by_role("button", name="Add to the patch").click()
+    page.get_by_role("tab", name="Proposal").click()
+    ops = page.locator(".changes tr[data-op]")
+    expect(ops).to_have_count(3)
+    expect(ops.nth(0)).to_contain_text("conv2, output channels 1–2, input channel 1, kernel row 2, kernel column 2: × 2")
+    expect(ops.nth(0)).to_contain_text("conv2.weight[0:2, 0, 1, 1] *= 2")
+    expect(ops.nth(1)).to_contain_text("conv2, output channel 3: × 2")
+    expect(ops.nth(1)).to_contain_text("conv2.weight[2, :, :, :] *= 2")
+    expect(ops.nth(1)).to_contain_text("360 weights")
+
+    # Internal memories: seen, not edited, and left out of the changes by hand.
+    page.get_by_role("tab", name="Structure").click()
+    open_block(page, "bn1")
+    expect(page.locator(".heat h3")).to_have_text(["Weights 8", "Biases 8", "running_mean 8", "running_var 8", "num_batches_tracked 1"])
+    expect(page.get_by_text("Internal memory: it can be seen but not edited.")).to_have_count(3)
+    box = form(".facts")
+    expect(box).to_contain_text("Touches 16 weights.")
+    page.locator("[data-cell='bn1.running_mean:0,0']").focus()
+    page.keyboard.press("Enter")
+    expect(page.locator(".crumbs [aria-current]")).to_have_text("Row 1")
+    expect(page.locator(".blocks details.by-hand")).to_have_count(0)
+    matrix_of(1)
+    memory = page.locator(".matrix table").nth(2)
+    expect(memory).to_have_attribute("aria-readonly", "true")
+    expect(memory.locator("td[aria-readonly=true]")).to_have_count(8)
+    memory.locator("td").first.focus()
+    page.keyboard.press("Enter")
+    page.keyboard.press("5")
+    memory.locator("td").first.dblclick()
+    expect(memory.locator("input")).to_have_count(0)
+    expect(page.locator(".matrix table").first.locator("[aria-readonly]")).to_have_count(0)
+    shot("cnn-memories")
+
+    # The draft survives a reload, with its slices counted from the first one.
+    start(page, expect, "cnn")
+    expect(page.locator(".block .badge")).to_have_count(2)
+    page.get_by_role("tab", name="Proposal").click()
+    expect(ops).to_have_count(3)
+    expect(page.locator(".changes code").last).to_have_text("conv1.weight[1,2,1,1]")
+    page.locator(".top .language").select_option("ca")
+    expect(ops.nth(0)).to_contain_text("conv2, canals de sortida 1–2, canal d'entrada 1, fila 2 del nucli, columna 2 del nucli: × 2")
+    expect(page.locator(".changes tbody tr").last).to_contain_text("conv1, canal de sortida 2")
+    matrix_of(0)
+    expect(spin(".matrix", "Fila del nucli")).to_have_value("1")
+    expect(page.locator(".matrix .elsewhere")).to_have_text("1 canvi en altres talls")
+    shot("cnn-catalan")
+    page.locator(".top .language").select_option("en")
+
+    # A stored matrix for a tensor of four dimensions: before and after, slice by slice.
+    page.evaluate("""sha => localStorage.setItem(`weightspace-drafts-${sha}`, JSON.stringify({ original: { changes: [], chain: [], library: {}, rounds: [],
+        ops: [{ param: 'conv1.weight', rows: [0, 8], cols: [0, 3], rest: [[0, 3], [0, 3]], op: 'matrix', value: null, ref: 'sample', author: 'llm', reason: '', on: true }] } }))""",
+                  hashlib.sha256(b"cnn").hexdigest())
+    start(page, expect, "cnn")
+    page.get_by_role("tab", name="Proposal").click()
+    expect(ops).to_contain_text("conv1.weight (8 × 3 × 3 × 3)")
+    page.get_by_role("button", name=re.compile("^See before and after")).click()
+    twin = page.locator(".twin")
+    expect(twin.locator(".cells")).to_have_count(2)
+    expect(twin).to_contain_text("Rows: output channels. Columns: input channels.")
+    paint = lambda: twin.locator(".cells").first.inner_html()
+    old = paint()
+    twin.get_by_role("spinbutton", name="Kernel column").press("ArrowUp")
+    expect(twin.get_by_role("spinbutton", name="Kernel column")).to_have_value("2")
+    page.wait_for_function("old => document.querySelector('.twin .cells').innerHTML !== old", arg=old)
+    shot("cnn-before-after")
+    matrix_of(0)
+    expect(spin(".matrix", "Kernel column")).to_have_value("2")
+    expect(cell()).to_have_attribute("data-state", "on")
+    now, was = page.evaluate("""() => { const td = document.querySelector('.matrix td'), n = x => Number(x.replace('−', '-'))
+        return [n(td.firstChild.textContent), n(td.querySelector('s').textContent)] }""")
+    assert abs(now - 2 * was) < 0.002, (now, was)
+
+
+def other_kinds(page, expect):
+    """Layers that are not a chain of Linear ones: any size, shared tensors, a guessed activation and models with no layers."""
+    width = page.viewport_size["width"]
+
+    def shot(name):
+        page.wait_for_timeout(350)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), f"{name}: the page scrolls sideways"
+        page.screenshot(path=str(SHOTS / f"{name}-{width}.png"), full_page=True)
+
+    def matrix_of(layer):
+        page.locator(".side button.dims").nth(layer).evaluate("e => e.click()")
+
+    start(page, expect, "lstm")
+    card = page.locator(".block-main[data-id=lstm]")
+    expect(card).to_contain_text("Other, 64 × 16, 64 × 16, 64")
+    expect(card).not_to_contain_text("→")
+    card.click()
+    expect(page.locator(".facts dt")).to_have_text(["Identifier", "Type", "Size", "Parameters"])
+    shot("lstm-blocks")
+    matrix_of(1)
+    expect(page.locator(".pane-head p").first).to_have_text("Other, 64 × 16, 64 × 16, 64. Double-click or press Enter to edit a weight.")
+    expect(page.locator(".matrix table").first.locator("thead th").first).to_have_text("Row")
+    box = page.locator("#panel details.by-hand")
+    box.locator("summary").click()
+    box.get_by_label("Applies to").select_option(label="One row")
+    expect(box).to_contain_text("Touches 33 weights.")
+    box.get_by_label("Value").fill("2")
+    box.get_by_role("button", name="Add to the patch").click()
+    page.get_by_role("tab", name="Proposal").click()
+    expect(page.locator(".changes tr[data-op]").first).to_contain_text("lstm, row 1, weight_ih_l0: × 2")
+    matrix_of(0)
+    selector = page.locator(".matrix .slices").get_by_role("spinbutton")
+    expect(selector).to_have_attribute("aria-label", "Dimension 3")
+    expect(selector).to_have_attribute("aria-valuemax", "5")
+    shot("lstm-conv1d")
+
+    start(page, expect, "tied")
+    expect(page.locator(".block-main[data-id=fc]")).to_contain_text("Linear, 16 → 16")
+    page.locator(".block-main[data-id=fc]").click()
+    expect(page.locator(".facts")).to_contain_text("gelu (assumed)")
+    expect(page.locator(".facts")).to_contain_text("the file of weights does not say which activation follows")
+    shot("tied-blocks")
+    open_block(page, "embed")
+    expect(page.get_by_text("Shared with head.weight: a change applies to both.")).to_be_visible()
+    expect(page.locator("svg.net")).to_have_count(0)
+    matrix_of(0)
+    expect(page.get_by_text("Shared with head.weight: a change applies to both.")).to_be_visible()
+    expect(page.locator(".matrix table thead th").first).to_have_text("Entry")
+    expect(page.locator(".matrix table thead th").nth(1)).to_have_text("column 1")
+    expect(page.locator(".window span").first).to_have_text("Entries 1–32 of 100, columns 1–16 of 16")
+    expect(page.locator("#panel details.by-hand option").nth(1)).to_have_text("One entry")
+    shot("tied-matrix")
+    expect(page.locator(".side button.dims")).to_have_count(2)  # The head has no tensor of its own.
+    toggle = page.locator(".side-toggle")
+    if toggle.is_visible():
+        toggle.click()
+    page.locator(".side nav").first.get_by_role("button", name="head", exact=True).click()
+    if toggle.is_visible():
+        toggle.click()
+    page.get_by_role("tab", name="Matrix").click()
+    expect(page.locator(".pane-head p").first).to_have_text("Linear, 16 → 100. This layer has no parameters of its own.")
+    expect(page.locator("#panel details.by-hand")).to_have_count(0)
+
+    page.locator(".model select").select_option("empty")
+    expect(page.get_by_text("This model has no layers to show.")).to_be_visible()
+    page.get_by_role("tab", name="Matrix").click()
+    expect(page.locator("#panel table")).to_have_count(0)
+
+
+def not_finite(page, expect):
+    """A real file with weights that are not finite, opened by the backend: seen, set by hand, and never in the way."""
+    width = page.viewport_size["width"]
+
+    def shot(name):
+        page.wait_for_timeout(350)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), f"{name}: the page scrolls sideways"
+        page.screenshot(path=str(SHOTS / f"{name}-{width}.png"), full_page=True)
+
+    def form(where):
+        box = page.locator(f"{where} details.by-hand")
+        if box.get_attribute("open") is None:
+            box.locator("summary").click()
+        return box
+
+    def matrix_of(name):
+        page.locator(".side button.dims").filter(has_text=f"open the matrix of {name}").evaluate("e => e.click()")
+
+    # What it needs of the backend for tensors of more than two dimensions, shared ones and internal memories.
+    real = json.load(urlopen(BASE + "/api/models/zz-any"))
+    layers = {x["id"]: x for x in real["structure"]["layers"]}
+    params = {p["name"]: p for x in layers.values() for p in x["params"]}
+    assert params["emb.weight"]["shared"] == ["out.weight"] and "out.weight" not in params, params
+    assert "out" not in layers  # All it has is shared: it is not listed.
+    assert params["bn.num_batches_tracked"] == {"name": "bn.num_batches_tracked", "role": "num_batches_tracked", "shape": [], "buffer": True}
+    at = f"{BASE}/api/models/zz-any/versions/original/params"
+    assert json.load(urlopen(f"{at}/bn.num_batches_tracked"))["values"] == [[0]]
+    assert json.load(urlopen(f"{at}/bn.num_batches_tracked/map"))["shape"] == [1, 1]
+    assert json.load(urlopen(f"{at}/conv.weight?at=0,0"))["values"][0][0] == "NaN"
+    assert json.load(urlopen(f"{at}/conv.weight?at=1,2"))["shape"] == [80, 2]
+
+    start(page, expect, "zz-any")
+    open_block(page, "conv")
+    zone = page.locator("[data-cell='conv.weight:0,0']")
+    expect(zone).to_have_text("!")
+    expect(zone).to_have_attribute("aria-label", re.compile(r"^Output channels 1–2, input channel 1: has values that are not finite$"))
+    assert zone.evaluate("e => e.style.background") == ""
+    assert "NaN%" not in page.locator(".heats").inner_html()
+    shot("notfinite-map")
+    page.locator(".heat").first.get_by_role("spinbutton", name="Kernel row").press("ArrowUp")
+    expect(zone).not_to_have_text("!")
+    page.locator(".heat").first.get_by_role("spinbutton", name="Kernel row").press("ArrowDown")
+    expect(zone).to_have_text("!")
+
+    # Multiplying over them is refused with the reason; setting them works, and only that counts as a change.
+    zone.focus()
+    page.keyboard.press("Enter")
+    box = form(".blocks")
+    box.get_by_label("Value").fill("2")
+    box.get_by_role("button", name="Add to the patch").click()
+    expect(page.locator("footer.bar [role=alert]")).to_contain_text("some value is not finite")
+    page.locator("footer.bar").get_by_role("button", name="Discard").click()
+    box = form(".blocks")
+    box.get_by_label("Change", exact=True).select_option("set")
+    box.get_by_role("button", name="Add to the patch").click()
+    expect(page.locator("footer.bar [role=alert]")).to_have_count(0)
+    page.locator(".crumbs").get_by_role("button", name="conv").click()
+    expect(zone).to_have_text("2")
+    page.locator(".crumbs").get_by_role("button", name="Model").click()
+    expect(page.locator(".block .badge")).to_have_text("2 weights changed")
+
+    # The matrix: written, without colour, and editable to a finite value.
+    matrix_of("fc")
+    weights_, biases = page.locator(".matrix table").nth(0), page.locator(".matrix table").nth(1)
+    first, second = weights_.locator("tbody td").first, biases.locator("tbody td").nth(1)
+    expect(first).to_have_text("∞")
+    expect(second).to_have_text("−∞")
+    expect(first).not_to_have_attribute("data-state", "on")
+    assert "%" not in (first.get_attribute("style") or "").replace(" 0%", ""), first.get_attribute("style")
+    first.dblclick()
+    expect(first.locator("input")).to_have_value("")
+    first.locator("input").press("Enter")
+    expect(first.locator("input")).to_have_count(0)
+    expect(first).not_to_have_attribute("data-state", "on")
+    first.dblclick()
+    first.locator("input").fill("0.5")
+    first.locator("input").press("Enter")
+    expect(first).to_have_attribute("data-state", "on")
+    expect(first).to_contain_text("0.500")
+    expect(first.locator("s")).to_have_text("∞")
+    shot("notfinite-matrix")
+    page.get_by_role("tab", name="Proposal").click()
+    row = page.locator(".changes tbody tr:not([data-op])")
+    expect(row).to_contain_text("∞")
+    expect(row).not_to_contain_text("Infinity")
+
+    # The neuron diagram of the layer, and the draft after a reload.
+    start(page, expect, "zz-any")
+    open_block(page, "fc")
+    expect(page.locator("svg.net line")).to_have_count(256)
+    assert not re.search(r'="(NaN|Infinity)', page.locator("svg.net").inner_html())
+    shot("notfinite-neurons")
+    matrix_of("fc")
+    expect(first.locator("s")).to_have_text("∞")
+    expect(second).to_have_text("−∞")
+
+    # A shared tensor, the internal memory of no dimensions and the output without tensors of its own.
+    matrix_of("emb")
+    expect(page.get_by_text("Shared with out.weight: a change applies to both.")).to_be_visible()
+    matrix_of("bn")
+    expect(page.locator(".matrix h3").last).to_have_text("num_batches_tracked 1")
+    expect(page.locator(".matrix table").last.locator("td")).to_have_text("0.000")
+    page.locator("footer.bar").get_by_role("button", name="Discard").click()
+
+
 def welcome(page, expect):
     """Without models, the example is offered and opens at once."""
     width = page.viewport_size["width"]
@@ -542,6 +998,296 @@ def welcome(page, expect):
     page.get_by_role("button", name="Open the example MLP").click()
     expect(page.locator("svg.net")).to_be_visible()
     assert asked == ["POST"], asked
+
+
+ODD = "tiny net #1 50%"  # A name that only works encoded.
+
+
+def opened(count=2):
+    """What the backend says of an imported network of `count` linear layers, the first activation and every fifth one assumed."""
+    sizes = [4, *([3] * (count - 1)), 2]
+    layers = [sample_layer(f"net.{n}", "Linear", a, b, "relu" if n < count - 1 else "") for n, (a, b) in enumerate(zip(sizes, sizes[1:]))]
+    cards = [{"type": "linear", "params": x["id"], "activation": x["activation"], "source": "assumed" if n % 5 == 0 else "recognised"} for n, x in enumerate(layers)]
+    for x, c in zip(layers, cards):
+        x["source"] = c["source"]
+    return {"card": {"name": "tiny", "task": "other", "description": "", "network": {"kind": "layers", "layers": cards}},
+            "structure": {"inputs": list("abcd"), "layers": layers, "tree": outline(layers, "series"), "flow": "series",
+                          "params": sum(x["size"] for x in layers), "note": ""},
+            "notes": [{"level": "assumed", "text": "The file does not say which activations there are: ReLU is assumed."},
+                      {"level": "warning", "text": "One tensor is not a number and was left out."}]}
+
+
+def fits(page, where):
+    """Nothing sticks out of the page or of the open dialog."""
+    wide = page.evaluate("""() => { const d = document.querySelector('dialog[open]')
+        return [document.documentElement.scrollWidth - innerWidth, d ? d.scrollWidth - d.clientWidth : 0] }""")
+    assert max(wide) <= 0, (where, wide)
+
+
+def both(page, name):
+    fits(page, name)
+    page.screenshot(path=str(SHOTS / f"{name}-{page.viewport_size['width']}.png"))
+
+
+def importing(page, expect):
+    """Choosing, sending, reviewing and saving a model, with the backend made up."""
+    seen = {"files": [], "deleted": 0, "saved": [], "hold": False, "fail": "", "count": 2, "exists": False}
+    held = []
+
+    def handle(route):
+        request = route.request
+        path = urlparse(request.url).path.split("/api/imports")[1].split("/")[1:]
+        if request.method == "DELETE":
+            seen["deleted"] += 1
+            return route.fulfill(json={})
+        if not path:
+            return route.fulfill(json={"id": "i1"})
+        if len(path) > 1 and path[1] == "files":
+            seen["files"].append(unquote(path[2]))
+            return held.append(route) if seen["hold"] else route.fulfill(json={"files": []})
+        if path[-1] == "inspect":
+            if seen["fail"]:
+                return route.fulfill(status=422, json={"error": seen["fail"]})
+            info = {"name": "mlp-2d", "exists": True, "free_name": "mlp-2d-2", "files": seen["files"], "bytes": 2_400_000, "card": None,
+                    "structure": opened()["structure"], "notes": []} if seen["exists"] else {
+                    "name": "tiny", "exists": False, "free_name": "tiny", "files": seen["files"], "bytes": 2_400_000, **opened(seen["count"])}
+            return route.fulfill(json=info)
+        seen["saved"].append(request.post_data_json)
+        refused, seen["fail_save"] = seen["fail_save"], ""
+        if refused:
+            return route.fulfill(status=422, json={"error": refused})
+        route.fulfill(json={"name": "mlp-2d"})
+
+    seen["fail_save"] = ""
+    page.route("**/api/imports**", handle)
+    folder = Path(tempfile.mkdtemp()) / "autoencoder"
+    (folder / "runs").mkdir(parents=True)
+    for name in ("model.toml", "weights.safetensors", "notes.txt", "runs/old.pt"):
+        (folder / name).write_text("x")
+    file = {"name": "my net #2.pt", "mimeType": "application/octet-stream", "buffer": b"x" * 100_000}
+    page.goto(BASE)
+    expect(page.locator("svg.net")).to_be_visible()
+    button = page.get_by_role("button", name="Import a model")
+    dialog = page.get_by_role("dialog", name="Import a model")
+    inputs = dialog.locator("input[type=file]")
+    # With the keyboard: the dialog opens on choosing a file, and Escape leaves it.
+    button.focus()
+    page.keyboard.press("Enter")
+    expect(dialog.get_by_role("button", name="Choose a file")).to_be_focused()
+    both(page, "import-choose")
+    page.keyboard.press("Escape")
+    expect(dialog).to_have_count(0)
+    expect(button).to_be_focused()
+    assert not seen["deleted"], "there was nothing to delete"
+    button.click()
+    # What cannot be imported is not sent.
+    inputs.first.set_input_files({"name": "notes.txt", "mimeType": "text/plain", "buffer": b"x"})
+    expect(dialog.get_by_role("alert")).to_contain_text("cannot be imported")
+    dialog.locator(".drop").evaluate("""el => { const data = new DataTransfer(); for (const n of ['a.pt', 'b.pth']) data.items.add(new File(['x'], n))
+        el.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: data })) }""")
+    expect(dialog.get_by_role("alert")).to_contain_text("A model has one file of weights, and there are 2")
+    assert not seen["files"]
+    # Sending can be cancelled.
+    seen["hold"] = True
+    inputs.first.set_input_files(file)
+    expect(dialog.get_by_role("progressbar")).to_be_visible()
+    both(page, "import-sending")
+    dialog.get_by_role("button", name="Cancel").click()
+    expect(dialog.get_by_role("button", name="Choose a file")).to_be_focused()
+    page.wait_for_timeout(100)
+    assert seen["deleted"] == 1 and seen["files"] == ["my net #2.pt"], seen
+    for r in held:
+        r.abort()
+    # What the backend refuses is said, and the import is deleted.
+    seen.update(hold=False, files=[], fail="The file holds a whole model, not only its weights.")
+    inputs.first.set_input_files(file)
+    expect(dialog.get_by_role("alert")).to_contain_text("holds a whole model")
+    page.wait_for_timeout(100)
+    assert seen["deleted"] == 2, seen
+    # Of a folder, only the card and the weights are sent.
+    seen.update(files=[], fail="")
+    inputs.nth(1).set_input_files(folder)
+    expect(dialog.get_by_label("Name", exact=True)).to_be_focused()
+    assert sorted(seen["files"]) == ["model.toml", "weights.safetensors"], seen["files"]
+    expect(dialog).to_contain_text("2 layers and 23 weights.")
+    expect(dialog).to_contain_text("ReLU is assumed.")
+    expect(dialog.locator(".card-layers tbody tr")).to_have_count(2)
+    expect(dialog.locator(".source").first).to_have_text("Assumed")
+    both(page, "import-review")
+    dialog.get_by_label("Type of net.1").select_option("other")
+    expect(dialog.locator(".source").nth(1)).to_have_text("Set by you")
+    dialog.get_by_role("button", name="Everything is right").click()
+    expect(dialog.get_by_text("Nothing is left as assumed.")).to_be_focused()
+    expect(dialog.locator(".source").first).to_have_text("Set by you")
+    dialog.get_by_label("Activation of net.0").fill("tanh")
+    dialog.get_by_label("Activation of net.0").press("Enter")  # It does not save.
+    dialog.get_by_label("Task").select_option("regression")
+    dialog.get_by_label("Name of input 2").fill("height")
+    dialog.get_by_label("Description").fill("Guesses a price.")
+    assert not seen["saved"]
+    seen["fail_save"] = "That name cannot be a file."
+    dialog.get_by_role("button", name="Save the model").click()
+    expect(dialog.get_by_role("alert")).to_have_text("That name cannot be a file.")
+    dialog.get_by_role("button", name="Save the model").click()
+    expect(dialog).to_have_count(0)
+    card = seen["saved"][-1]["card"]
+    assert seen["saved"][-1]["name"] == "tiny" and card["task"] == "regression" and card["description"] == "Guesses a price." and card["inputs"] == ["a", "height", "c", "d"], card
+    assert [(x["type"], x.get("activation"), x["source"]) for x in card["network"]["layers"]] == [("linear", "tanh", "user"), ("other", None, "user")], card
+    assert seen["deleted"] == 2, "a saved import is not deleted"
+    expect(page.locator(".top .model select")).to_be_focused()
+    # A large network shows what is assumed, and the rest folded. Dropped, and in Catalan.
+    seen.update(count=200, files=[])
+    page.locator(".language").select_option("ca")
+    page.get_by_role("button", name="Importa un model").click()
+    dialog = page.get_by_role("dialog", name="Importa un model")
+    both(page, "import-choose-ca")
+    dialog.locator(".drop").evaluate("""el => { const data = new DataTransfer(); data.items.add(new File(['x'], 'big.safetensors'))
+        el.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: data })) }""")
+    expect(dialog.locator(".card-layers tbody tr")).to_have_count(40)
+    expect(dialog.get_by_text("Les altres 160 capes")).to_be_visible()
+    both(page, "import-large-ca")
+    dialog.get_by_text("Les altres 160 capes").click()
+    expect(dialog.locator(".card-layers tbody tr")).to_have_count(90)
+    dialog.get_by_role("button", name="Mostra'n 50 més de 110").click()
+    expect(dialog.locator(".card-layers tbody tr")).to_have_count(140)
+    dialog.locator(".card-layers").first.scroll_into_view_if_needed()
+    fits(page, "large")
+    dialog.get_by_role("button", name="Cancel·la").click()
+    expect(dialog).to_have_count(0)
+    page.wait_for_timeout(100)
+    assert seen["deleted"] == 3, seen
+    # A 2D MLP has no card, and its name is taken.
+    seen.update(exists=True, files=[])
+    page.get_by_role("button", name="Importa un model").click()
+    dialog.locator("input[type=file]").first.set_input_files(file)
+    expect(dialog.get_by_label("Nom", exact=True)).to_have_value("mlp-2d-2")
+    expect(dialog).to_contain_text("Ja hi ha un model que es diu «mlp-2d»")
+    expect(dialog.locator(".card-layers")).to_have_count(0)
+    both(page, "import-mlp-ca")
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(100)
+    assert seen["deleted"] == 4, seen
+    shutil.rmtree(folder.parent)
+
+
+def unmeasured(page, expect):
+    """A model that is not measured: its card, saving without evaluating, and rounds with an LLM."""
+    real = json.load(urlopen(BASE + "/api/models/mlp-2d"))
+    original = {**real["versions"][0], "evaluation": {}}
+    info = {**real, "name": ODD, "sha256": "b" * 64, "view": {}, "metrics": [], "versions": [original], "origin": None, "weight_tokens": 100,
+            "can": {"run": False, "measure": False, "inspect": False, "examples": False, "halves": False}, **opened()}
+    asked = {"evaluate": [], "preview": [], "versions": [], "card": []}
+    change = {"param": "net.1.bias", "index": [0], "before": 0, "after": 1, "author": "llm", "proposed": None, "reason": "r"}
+    made_up_llm(page, expect, change)
+
+    def handle(route):
+        request = route.request
+        url = urlparse(request.url)
+        path = unquote(url.path).split(f"/api/models/{ODD}")[1]
+        if not path:
+            return route.fulfill(json=info)
+        if path == "/run":
+            return route.fulfill(json=None)
+        if path == "/card":
+            asked["card"].append(request.post_data_json["card"])
+            info.update(card=asked["card"][-1], notes=info["notes"][1:])
+            return route.fulfill(json=info)
+        if path == "/preview":
+            asked["preview"].append(request.post_data_json)
+            return route.fulfill(json={"id": "p", "local": False, "url": "https://api.anthropic.com/v1/messages", "request": {"messages": []}})
+        if path == "/evaluate":
+            asked["evaluate"].append(request.post_data_json)
+            return route.fulfill(json={"id": "e", "status": "done", "progress": 1, "error": None,
+                                       "result": {"evaluation": f"{len(asked['evaluate']):032x}", "val": None}})
+        if path == "/versions":
+            asked["versions"].append(request.post_data_json)
+            v = {**original, "id": f"v{len(info['versions'])}", "name": request.post_data_json["name"] or f"Version {len(info['versions'])}",
+                 "parent": "original", "changes": [change]}
+            info["versions"] = [*info["versions"], v]
+            return route.fulfill(json=v)
+        if path == "/diff":
+            return route.fulfill(json={"params": {}})
+        shape = next(p["shape"] for x in info["structure"]["layers"] for p in x["params"] if p["name"] == path.split("/")[4])
+        t = torch.full(shape, 0.1)
+        if path.endswith("/map"):
+            return route.fulfill(json=summarise(t, 32, 32))
+        t = t.reshape(len(t), -1)
+        route.fulfill(json={"shape": list(t.shape), "row": 0, "col": 0, "window": 32, "max": 0.1, "values": t.tolist()})
+
+    page.route(lambda u: u.endswith("/api/models"), lambda r: r.fulfill(json=["mlp-2d", ODD]))
+    page.route(lambda u: f"/api/models/{ODD}" in unquote(u), handle)
+    page.goto(BASE)
+    expect(page.locator("svg.net")).to_be_visible()
+    expect(page.get_by_role("button", name="Card")).to_have_count(0)  # The 2D MLP has none.
+    page.locator(".model select").select_option(ODD)
+    evaluation = page.locator(".evaluation")
+    expect(evaluation.get_by_text("Not measured", exact=True)).to_be_visible()
+    expect(evaluation.locator("table")).to_have_count(0)
+    expect(page.locator(".vscore")).to_have_count(0)
+    expect(page.locator(".card-bar")).to_contain_text("Some of what is shown of this network is assumed.")
+    both(page, "unmeasured-structure")
+    # The card, from the keyboard. A confirmed one leaves no note about what is assumed.
+    page.get_by_role("button", name="Review it").focus()
+    page.keyboard.press("Enter")
+    dialog = page.get_by_role("dialog", name=f"Card of {ODD}")
+    expect(dialog.get_by_role("button", name="Save the card")).to_be_disabled()
+    both(page, "card")
+    dialog.get_by_role("button", name="Everything is right").click()
+    dialog.get_by_role("button", name="Save the card").click()
+    expect(dialog).to_have_count(0)
+    assert asked["card"][0]["network"]["layers"][0]["source"] == "user", asked["card"]
+    expect(page.locator(".card-bar p")).to_have_count(0)
+    # A round with an LLM: nothing to automate, and it says what goes and that its effect is not measured.
+    page.get_by_role("tab", name="Proposal").click()
+    ask = page.locator(".ask-slot")
+    expect(ask.get_by_role("button", name="Automatic")).to_have_count(0)
+    expect(ask.get_by_text("Criteria")).to_have_count(0)
+    ask.get_by_label("Goal for the LLM").fill("Halve it")
+    ask.get_by_role("button", name="Review the request").click()
+    expect(ask.locator(".preview")).to_contain_text("The network is not run, so no effect of any change is measured or sent.")
+    ask.get_by_role("button", name="Send to api.anthropic.com").click()
+    rounds = page.locator(".rounds tbody tr")
+    expect(rounds).to_have_count(1)
+    expect(page.get_by_role("heading", name="Rounds", exact=True)).to_be_visible()
+    assert asked["preview"][0]["auto"] is None and asked["preview"][0]["evaluation"] is None and len(asked["evaluate"]) == 1, asked
+    bar = page.locator("footer.bar")
+    expect(bar).to_contain_text("Nothing has been measured.")
+    expect(bar.get_by_role("button", name=re.compile("Evaluate"))).to_have_count(0)
+    expect(evaluation.locator("h2")).to_have_text("Evaluation of the patch")
+    expect(evaluation.locator(".warn")).to_have_count(0)
+    both(page, "unmeasured-proposal")
+    # The next one carries the current patch and the earlier round.
+    expect(ask).to_contain_text("The LLM will get the current patch, whose effect is not measured.")
+    ask.get_by_role("button", name="Review another round").click()
+    expect(ask.locator(".preview")).to_contain_text("the current patch")
+    body = asked["preview"][1]
+    assert body["evaluation"] == f"{2:032x}" and body["history"] == [f"{1:032x}"] or body["history"] == [body["evaluation"]], body
+    ask.get_by_role("button", name="Don't send it").click()
+    # Restoring a round.
+    page.get_by_role("button", name=re.compile("^Remove .* from the patch$")).click()
+    page.get_by_role("button", name="Restore round 1").click()
+    expect(bar).to_contain_text("Round restored.")
+    expect(bar).not_to_contain_text("Evaluate it again")
+    # Ctrl + Enter does nothing; Ctrl + S saves.
+    before = len(asked["evaluate"])
+    page.get_by_role("tab", name="Proposal").focus()
+    page.keyboard.press("Control+Enter")
+    page.wait_for_timeout(100)
+    assert len(asked["evaluate"]) == before and not asked["versions"], asked
+    page.keyboard.press("Control+s")
+    expect(bar).to_contain_text("Version 1 saved. Nothing has been measured.")
+    assert asked["versions"][0]["evaluation"] == f"{before + 1:032x}", asked
+    expect(page.locator(".vscore")).to_have_count(0)
+    both(page, "unmeasured-saved")
+    page.locator(".language").select_option("ca")
+    expect(evaluation.get_by_text("Sense mesurar", exact=True)).to_be_visible()
+    page.get_by_role("tab", name="Estructura").click()
+    page.get_by_role("button", name="Fitxa").click()
+    both(page, "card-ca")
+    page.keyboard.press("Escape")
+    page.get_by_role("tab", name="Proposta").click()
+    fits(page, "proposal-ca")
+    both(page, "unmeasured-proposal-ca")
 
 
 def made_up_llm(page, expect, change):

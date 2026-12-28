@@ -9,6 +9,10 @@ title: "Iterar amb un LLM"
 
 En automàtic confirmes la primera petició i els límits. Les altres es poden consultar.
 
+## Sense mesura
+
+Amb [una xarxa pròpia](/weightspace-lab/ca/docs/open-your-network/) no es mesura res. L'LLM pot igualment proposar canvis ronda a ronda: es comproven i es poden desar, però **ningú no n'ha mesurat l'efecte**, i la petició següent no pot dir què han arreglat o espatllat. No hi ha iteració automàtica ni proves, i per tant no s'hi apliquen les parts d'aquesta pàgina sobre criteris, controls d'aturada i consultes.
+
 ## Protocols
 
 Què rep l'LLM i com es llegeix la seva resposta ho decideix un [protocol](/weightspace-lab/ca/docs/protocols/), que es tria a **Protocol**. El que es diu **Per defecte** envia els pesos com a enters i llegeix sentències. En pots fer de propis, per exemple per rebre matrius senceres. Quan hi ha diferències, aquesta pàgina descriu el que es fa per defecte.

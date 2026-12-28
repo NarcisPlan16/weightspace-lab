@@ -265,3 +265,44 @@ input[type=radio] { width: 16px; height: 16px; min-height: 0; margin: 0; padding
 .manage-bar { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin: 0 -20px -20px; padding: 10px 20px; border-top: 1px solid var(--line); background: var(--bg); }
 .trace { margin: 0; padding-left: 20px; color: var(--ink-2); }
 @media (max-width: 640px) { .stored .icon { width: 44px; height: 44px; } .manage .segmented { flex-wrap: wrap; } }
+
+/* Importing a model and its card. */
+.top > .btn.import { flex: none; margin-left: 0; padding: 0 8px; }
+.card-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; padding: 12px 24px 0; } .card-bar .btn { margin-left: auto; }
+.card-bar p { display: flex; flex: 1 1 200px; gap: 8px; min-width: 0; } .card-bar p svg { flex: none; margin-top: 2px; color: var(--warn-ink); } .card-bar + .pane { padding-top: 12px; }
+.card-dialog { width: min(860px, calc(100vw - 24px)); max-height: calc(100dvh - 48px); padding: 0; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface); color: var(--ink); } .card-dialog::backdrop { background: #1b1f2366; }
+.card-dialog h2 { min-width: 0; overflow-wrap: anywhere; }
+.sheet { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; padding: 16px 20px 20px; scroll-padding-bottom: 64px; overflow-wrap: anywhere; } .card-dialog { scroll-padding: 56px 0 72px; }
+.sheet-bar { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 8px; margin: 0 -20px -20px; padding: 10px 20px; border-top: 1px solid var(--line); background: var(--bg); } .sheet-bar p { flex: 1 1 240px; }
+.stacked { display: grid; gap: 4px; max-width: 420px; font-weight: 550; } .stacked > :is(input, select, textarea) { width: 100%; font-weight: 400; } .stacked textarea { resize: vertical; }
+.sending { display: grid; gap: 8px; justify-items: start; } .sending progress { width: 100%; }
+.notes { display: grid; gap: 6px; } .notes li { display: flex; gap: 8px; padding: 8px 10px; border-radius: var(--r); background: var(--warn-bg); color: var(--warn-ink); } .notes svg { flex: none; margin-top: 2px; } .notes li[data-level=info] { background: var(--bg); color: var(--ink-2); }
+.confirm { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
+.card-layers { width: 100%; } .card-layers th, .card-layers td { padding: 6px 8px 6px 0; text-align: left; vertical-align: middle; border-bottom: 1px solid var(--line); }
+.card-layers thead th { font-size: 12px; font-weight: 550; color: var(--ink-2); border-color: var(--line-strong); } .card-layers tbody th { font-weight: 550; }
+.card-layers select, .card-layers input { width: 100%; min-width: 0; } .card-layers td:nth-child(2) { width: 160px; } .card-layers td:nth-child(4) { width: 140px; }
+.card-layers small { display: block; font-size: 12px; color: var(--ink-2); }
+.source { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; font-size: 13px; color: var(--ink-2); } .source[data-source=assumed] { padding: 1px 6px; border-radius: 4px; background: var(--warn-bg); color: var(--warn-ink); font-weight: 600; } .source[data-source=user] { color: var(--accent); font-weight: 600; }
+.input-names { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 8px; } .input-names input { min-width: 0; }
+.unmeasured { display: inline-block; margin-left: 8px; font-weight: 550; }
+@media (max-width: 820px) { .card-bar { padding: 12px 16px 0; } .top .import span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); } }
+@media (max-width: 640px) {
+  .top { gap: 6px; padding: 0 10px; } .top > .btn.import { min-height: 36px; }
+  .card-layers, .card-layers tbody, .card-layers tr { display: block; } .card-layers thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .card-layers tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; padding: 10px 0; border-bottom: 1px solid var(--line-strong); }
+  .card-layers th, .card-layers td { display: block; padding: 0; border: 0; } .card-layers td:nth-child(n) { width: auto; } .card-layers tbody th { grid-column: 1 / -1; }
+  .card-layers td::before { content: attr(data-label); display: block; font-size: 12px; color: var(--ink-2); }
+}
+
+/* Slices of tensors of more than two dimensions, and what there is to know about a tensor. */
+.slices { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; }
+.stepper { display: flex; align-items: center; gap: 4px; font-size: 13px; font-weight: 550; } .stepper > span:first-child { margin-right: 4px; }
+.stepper > span:first-child { min-width: 8.5em; }
+.stepper input { width: 6ch; padding: 4px 6px; text-align: center; font-variant-numeric: tabular-nums; font-weight: 400; } .stepper .of { font-weight: 400; color: var(--ink-2); white-space: nowrap; }
+.elsewhere { font-size: 13px; font-weight: 600; color: var(--accent); } .elsewhere:empty { display: none; }
+.param-note { max-width: 60ch; font-size: 13px; color: var(--ink-2); overflow-wrap: anywhere; }
+.matrix td[aria-readonly=true] { cursor: default; } .matrix td[aria-readonly=true]:hover { box-shadow: none; }
+.matrix > .slices, .matrix > .param-note, .heat > .slices, .heat > .param-note { width: 0; min-width: 100%; }
+.twin > .slices { flex-basis: 100%; } .twin .slices span { display: inline; height: auto; box-shadow: none; font-size: inherit; font-weight: inherit; line-height: inherit; }
+.block-main span, .layer-main span { overflow-wrap: anywhere; }
+@media (max-width: 640px) { .stepper .icon { width: 44px; height: 44px; } .stepper input { min-height: 44px; } .stepper { flex-wrap: wrap; } }

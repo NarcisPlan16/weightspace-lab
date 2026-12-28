@@ -34,7 +34,10 @@ def patch_key(base: State, new: State) -> str:
     Empty if it changes none, so the same patch written in another way has the same one."""
     digest, touched = hashlib.sha256(), False
     for name in sorted(base):
-        a, b = (torch.round(t[name].double() * 1e4).long() for t in (base, new))
+        if new[name] is base[name]:
+            continue
+        # What is not finite gets a whole number of its own, apart from the rest.
+        a, b = (torch.round(t[name].double() * 1e4).nan_to_num(nan=9e18, posinf=8e18, neginf=-8e18).long() for t in (base, new))
         if not torch.equal(a, b):
             touched = True
             digest.update(name.encode("utf-8", "replace") + b"\0" + b.numpy().tobytes())
@@ -69,7 +72,7 @@ def admit(state: State, ops: Changes, changes: Changes, fixed_ops: Changes, fixe
 def measured(changes: Changes, figures: dict[str, Any], ops: Changes = ()) -> dict[str, Any]:
     """What the proposal log keeps of an evaluated patch. Always in the same order, so none is repeated."""
     return {"changes": [{k: c[k] for k in ("param", "index", "before", "after", "author")} for c in sorted(changes, key=place)],
-            **({"ops": [{k: o[k] for k in ("param", "rows", "cols", "op", "value", "ref", "author") if k in o} for o in ops]} if ops else {}),
+            **({"ops": [{k: o[k] for k in ("param", "rows", "cols", "rest", "op", "value", "ref", "author") if k in o} for o in ops]} if ops else {}),
             **figures}
 
 
@@ -199,7 +202,8 @@ class Run:
         """Validates the proposal and measures it. The result always has `val`."""
         s = self.spec
         state, excluded = self.w.state(s["base"]), s["excluded"]
-        found = read_proposal(state, out["proposal"], s["protocol"].limits, self.w.drafts, s["max_changes"], self.w.name)
+        found = read_proposal(state, out["proposal"], s["protocol"].limits, self.w.drafts, s["max_changes"], self.w.name,
+                              getattr(self.w.adapter, "locked", ()))
         ops, changes = admit(state, *found, self.fixed_ops, self.fixed, excluded, self.tried)
         e = {"changes": changes, "ops": ops, "excluded": excluded}
         self.tried.append(key_of(state, e))

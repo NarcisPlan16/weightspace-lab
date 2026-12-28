@@ -5,23 +5,27 @@ import hashlib
 import json
 import math
 import os
-import re
 import threading
 import time
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
 import torch
 
-from . import __version__, matrices
-from .adapters import Adapter, State, load_model
-from .edits import apply_ops, check_op, covers
+from . import __version__, matrices, package
+from .adapters import Adapter, State
+from .edits import apply_ops, check_op, covers, fixed, own
+from .generic import open_model
 from .i18n import tr
+from .package import RESERVED  # noqa: F401  (the names of protocols leave them out too)
 from .problem import Problem
 from .results import Result
 
 ORIGINAL = "original"
-FORMAT = 5  # Of a saved version: 2 has operations, 3 whole matrices, 4 its trace and 5 results in the common shape (`results.py`).
+# Of a saved version: 2 has operations, 3 whole matrices, 4 its trace, 5 results in the common shape (`results.py`) and 6 changes to
+# parameters of more than two dimensions. A version only says 6 if it has them, so that older applications can open the others.
+FORMAT = 6
 STEP = ("id", "name", "created", "changes", "ops", "excluded")  # What the trace keeps of each earlier version.
 
 
@@ -33,13 +37,15 @@ def drain(steps) -> dict[str, Any]:
             return end.value
 
 
-def check_changes(state: State, changes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def check_changes(state: State, changes: list[dict[str, Any]], locked: Collection[str] = ()) -> list[dict[str, Any]]:
     """Validates a patch and adds each previous value, read from the model."""
     seen, out = set(), []
     for n, c in enumerate(changes, 1):
         name, index, value = c.get("param"), c.get("index"), c.get("after")
         if name not in state:
             raise Problem(f"Change {n}: there is no parameter “{name}”.", f"Canvi {n}: no existeix cap paràmetre «{name}».", 422)
+        if why := fixed(state, name, locked):
+            raise Problem(f"Change {n}: {why[0]}", f"Canvi {n}: {why[1]}", 422)
         shape = state[name].shape
         ok = (isinstance(index, list) and len(index) == len(shape)
               and all(type(i) is int and 0 <= i < s for i, s in zip(index, shape)))
@@ -58,14 +64,14 @@ def check_changes(state: State, changes: list[dict[str, Any]]) -> list[dict[str,
 
 
 def apply(state: State, changes: list[dict[str, Any]]) -> State:
-    new = {k: v.clone() for k, v in state.items()}
+    new = dict(state)
     for c in changes:
-        new[c["param"]][tuple(c["index"])] = c["after"]
+        own(new, state, c["param"])[tuple(c["index"])] = c["after"]
     return new
 
 
-def check_ops(state: State, ops: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [check_op(state, op, n) for n, op in enumerate(ops, 1)]
+def check_ops(state: State, ops: list[dict[str, Any]], locked: Collection[str] = ()) -> list[dict[str, Any]]:
+    return [check_op(state, op, n, locked) for n, op in enumerate(ops, 1)]
 
 
 def resolve(base: State, ops: list[dict[str, Any]], changes: list[dict[str, Any]], excluded: list[dict[str, Any]] = ()) -> State:
@@ -73,25 +79,13 @@ def resolve(base: State, ops: list[dict[str, Any]], changes: list[dict[str, Any]
     back to their value in the base, then the changes weight by weight. The base is not modified."""
     new = apply_ops(base, ops)
     for c in excluded:
-        new[c["param"]][tuple(c["index"])] = base[c["param"]][tuple(c["index"])]
+        own(new, base, c["param"])[tuple(c["index"])] = base[c["param"]][tuple(c["index"])]
     return apply(new, changes) if changes else new
-
-
-RESERVED = {"con", "prn", "aux", "nul", *(f"{k}{i}" for k in ("com", "lpt") for i in "123456789¹²³")}
 
 
 def save_model(models: Path, versions: Path, name: str, blob: dict[str, Any]) -> str:
     """Saves a new model. It never replaces one."""
-    name = name.strip(" ")
-    if not re.fullmatch(r"\w[\w .\-]{0,59}", name) or name[-1] == "." or name.split(".")[0].strip().lower() in RESERVED:
-        raise Problem("The name must be 1 to 60 letters, digits, spaces, dots or hyphens, and cannot start or end with a dot.",
-                      "El nom ha de tenir entre 1 i 60 lletres, xifres, espais, punts o guions, i no pot començar ni acabar amb un punt.", 422)
-    if name.lower() in {p.stem.lower() for p in models.glob("*.pt")}:
-        raise Problem(f"There is already a model called “{name}”. Choose another name.",
-                      f"Ja hi ha un model que es diu «{name}». Tria un altre nom.", 409)
-    if any((versions / name).glob("v*.json")):
-        raise Problem(f"There are saved versions of another model that was called “{name}”. Choose another name.",
-                      f"Hi ha versions desades d'un altre model que es deia «{name}». Tria un altre nom.", 409)
+    name = package.check_name(models, versions, name)
     tmp = models / f"{name}.tmp"
     torch.save(blob, tmp)
     os.replace(tmp, models / f"{name}.pt")
@@ -101,10 +95,14 @@ def save_model(models: Path, versions: Path, name: str, blob: dict[str, Any]) ->
 class Workspace:
     """A loaded model: the original untouched and the saved versions kept apart."""
 
-    def __init__(self, model_path: Path, root: Path, drafts: matrices.Drafts | None = None):
-        self.name = model_path.stem
-        self.sha = hashlib.sha256(model_path.read_bytes()).hexdigest()
-        self.adapter: Adapter = load_model(model_path)
+    def __init__(self, model_path: Path, root: Path, drafts: matrices.Drafts | None = None, name: str | None = None,
+                 card: Path | None = None):
+        """`model_path` is the file of weights. `card` is where its card is, or would be."""
+        self.name = name or model_path.stem
+        self.card_path = card or model_path.with_name(f"{self.name}.toml")
+        with model_path.open("rb") as f:
+            self.sha = hashlib.file_digest(f, "sha256").hexdigest()
+        self.adapter: Adapter = open_model(model_path, self.card_path, self.name)
         self.dir = root / self.name
         self.dir.mkdir(parents=True, exist_ok=True)
         self.matrices = self.dir / "matrices"
@@ -128,6 +126,9 @@ class Workspace:
             self.versions[v["id"]] = v
 
     def _both(self, state: State) -> dict[str, Any]:
+        """Nothing if the model cannot be measured."""
+        if not self.adapter.can.measure:
+            return {}
         return {s: drain(self.adapter.evaluate(state, s)) for s in ("val", "test")}
 
     def version(self, vid: str) -> dict[str, Any]:
@@ -234,7 +235,9 @@ class Workspace:
                     if new is self.versions[k]:
                         continue
                     was, will = self.state(k), self._rebuild([*json.loads(json.dumps(new["trace"])), self._chain(k)[0][-1]])
-                    if not all(torch.equal(was[p], will[p]) for p in was):
+                    # By content too: NaN is not equal to itself.
+                    if not all(was[p] is will[p] or torch.equal(was[p], will[p]) or matrices.digest(was[p]) == matrices.digest(will[p])
+                               for p in was):
                         raise Problem(f"“{new['name']}” would change without the version it comes from. Nothing was deleted.",
                                       f"«{new['name']}» canviaria sense la versió d'on ve. No s'ha esborrat res.", 409)
                     self._write(new)
@@ -258,7 +261,7 @@ class Workspace:
             for ref in set(self._files()) - self._needed(set(self.versions)):
                 self.drafts.take(ref, self.matrices)
 
-    def save(self, base: str, changes: list[dict[str, Any]], name: str, val: dict[str, Any],
+    def save(self, base: str, changes: list[dict[str, Any]], name: str, val: dict[str, Any] | None,
              provenance: list[dict[str, Any]], ops: list[dict[str, Any]] = (),
              excluded: list[dict[str, Any]] = ()) -> dict[str, Any]:
         whole = {ref: matrices.load(ref) for ref in matrices.refs_of(ops)}
@@ -266,14 +269,16 @@ class Workspace:
         # Only a discarded weight that an operation touches is needed to rebuild the weights.
         held = [{"param": c["param"], "index": c["index"]} for c in excluded
                 if any(covers(op, c["param"], c["index"]) for op in ops)]
-        test = drain(self.adapter.evaluate(state, "test"))
+        results = {"val": val, "test": drain(self.adapter.evaluate(state, "test"))} if self.adapter.can.measure else {}
         with self.lock:
             n = self._last() + 1
             before = self.trace(base)
             v = {"id": f"v{n}", "name": name.strip() or tr(f"Version {n}", f"Versió {n}"), "parent": base,
                  "changes": changes, "created": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                  "model_sha256": self.sha, "app_version": __version__, "provenance": provenance,
-                 "evaluation": {"val": val, "test": test}, "format": FORMAT}
+                 "evaluation": results}
+            touched = [x["param"] for s in (*before, {"changes": changes, "ops": ops}) for x in (*s["changes"], *s.get("ops", []))]
+            v["format"] = FORMAT if any(state[p].dim() > 2 for p in touched) else 5
             for ref, t in whole.items():  # Before the version that needs them.
                 matrices.write(self.matrices, ref, t)
             if ops:
@@ -287,8 +292,11 @@ class Workspace:
 
     def export(self, vid: str, path: Path) -> None:
         """A model file made by the adapter. It can be opened again from the models folder; one without data,
-        only if the family's loader accepts it."""
+        only if the family's loader accepts it. A model that cannot be measured gives a package to import."""
         v = self.version(vid)
+        if not self.adapter.can.measure:
+            self.adapter.pack(self.state(vid), path)
+            return
         # The origin holds results of the original weights: a changed version cannot inherit them.
         origin = self.adapter.origin if vid == ORIGINAL else None
         note = tr(f"Exported from “{self.name}”, {v['name']}.", f"Exportat de «{self.name}», {v['name']}.")

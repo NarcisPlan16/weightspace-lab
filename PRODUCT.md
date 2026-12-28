@@ -28,7 +28,9 @@ Every weight edit is a reversible version, tied to its evaluation, whether a per
 5. Save or export.
 
 ## Capabilities and Constraints
-- PyTorch models. Planned families: MLP, autoencoder for FDD (Tennessee Eastman) and small open-weight LLMs.
+- PyTorch models. Opens any file of PyTorch weights (`.pt`, `.pth`, `.safetensors`, a folder or a package) to explore, edit, compare, save versions and export. Files that need to run code are refused.
+- Without an evaluation, edits are kept and shown as not measured. What is assumed about a network (such as its activations) is said, on screen and to the LLM.
+- Planned families: MLP, autoencoder for FDD (Tennessee Eastman) and small open-weight LLMs.
 - End-to-end order: first a 2D classification MLP; then the FDD autoencoder with TEP; then small LLMs as the inspected model.
 - The editor LLM can be local or behind an external API, and is configurable. Each proposal says which LLM made it and what data it received.
 - The LLM can iterate knowing the effect of the previous patch: round by round, or on its own up to a target, with a limit on rounds, time or cost.
@@ -40,7 +42,7 @@ Every weight edit is a reversible version, tied to its evaluation, whether a per
 - The original model is never modified. Patches are saved separately.
 - The computation happens in the backend. Long evaluations show progress and can be cancelled.
 - The FDD detector is trained on normal operation only. The interface must tell apart edits that have seen faults from those that have not.
-- Terms: model, adapter, patch, version, evaluation, protocol.
+- Terms: model, card, package, adapter, patch, version, evaluation, protocol.
 - Languages: English (default) and Catalan, in the app, the website and the README. Code and LLM instructions in English.
 - To be decided: maximum LLM size and hardware.
 

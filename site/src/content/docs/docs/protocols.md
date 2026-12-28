@@ -98,6 +98,8 @@ Each line is `option: value`. All are optional.
 | `max_list` | The most values in the list of one statement, or `none`. | 64 |
 | `max_value` | The largest absolute value a statement can leave in a weight, or `none`. | 100 |
 
+A tensor with more than two dimensions takes an index or a range in each one, as in `conv.weight[3, :, 0, 0] *= 0.5`.
+
 The three limits apply to statements. A whole matrix only has to have the right shape and finite values. When the app reads statements, **Max changes per proposal** applies too, and the smaller number counts.
 
 ## Statement and matrix replies
@@ -119,7 +121,7 @@ With `reply: matrices`:
 }
 ```
 
-Each entry replaces a whole parameter. `values` has its rows, with final numbers (not integers with a scale) and the same shape as now. A bias is one row. A parameter can appear only once. A matrix equal to the current one is not counted as a change. The current one has more figures than the LLM was sent, so a matrix written back from rounded numbers counts as changed.
+Each entry replaces a whole parameter. With more than two dimensions, `values` is nested to the full shape. Otherwise, `values` has its rows, with final numbers (not integers with a scale) and the same shape as now. A bias is one row. A parameter can appear only once. A matrix equal to the current one is not counted as a change. The current one has more figures than the LLM was sent, so a matrix written back from rounded numbers counts as changed.
 
 With **Can query and try**, the template asks for one JSON per step, with `action` (`look`, `try` or `propose`), `tool`, `args`, `summary` and `edits`, and also `matrices` for matrix protocols. `{{reply_format}}` explains it to the LLM. Trials are always written as statements.
 
@@ -167,7 +169,11 @@ The function you do not define is done by `protocol.md`. `protocol.md` is still 
 
 `reply_format` is not available through `ctx.field`.
 
+With [a network of your own](/weightspace-lab/docs/open-your-network/) nothing is measured: `ctx.metrics` is `{}`, `ctx.examples` is `[]`, the `metrics` of `best`, `previous` and `history` are `{}`, and `ctx.tools` has nothing that measures. Do not count on any of them. In `ctx.layers`, `inputs` and `outputs` can be `None` and `activation` empty.
+
 ### Example: weights as CSV
+
+It is written for vectors and matrices, not for tensors with more dimensions.
 
 ```markdown title="protocol.md"
 ---
@@ -283,7 +289,7 @@ Whatever the protocol, the app itself:
 - With an external provider, sends a proposal round only after you have seen the first request. In automatic mode, you confirm the first one and the limits.
 - Rejects the whole proposal if anything in it is not valid: an unknown parameter, a wrong shape, a value that is not finite, a statement outside the limits, or no change at all.
 - Keeps your decision on weights you set by hand or discarded, and rejects repeated proposals.
-- Measures the result itself, and never modifies the original.
+- Measures the result itself when the network can be evaluated, says that it is not measured when it cannot, and never modifies the original.
 - Saves a copy of the protocol's files with each proposal and with the versions that use it.
 
 ## Not covered

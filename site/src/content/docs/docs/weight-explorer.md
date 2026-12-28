@@ -4,6 +4,8 @@ title: "Weight explorer"
 
 ## The screen
 
+This page follows the 2D MLP. [A network of your own](/weightspace-lab/docs/open-your-network/) is explored and edited the same way, but nothing is evaluated: its changes are saved as **not measured**.
+
 - **Header:** the model, the open version and whether it has a draft, **Export** and the language selector.
 - **Left:** the model's layers, with the size of their weights, and the list of versions. The name selects the layer and the size opens the matrix. With more than 12 layers, they are folded into the model's blocks.
 - **Centre:** the **Structure**, **Matrix** and **Proposal** tabs.
@@ -28,7 +30,7 @@ Every neuron and connection is drawn when the layers are consecutive (each one t
 - A matrix of up to 64 × 64 is shown neuron by neuron. A larger one is shown as a map of at most 32 × 32 zones, coloured by the mean of each zone; each one gives its rows, columns, mean and largest absolute value. Opening a zone shows up to 32 × 32 neurons, with arrows to the ones next to them. A neuron opens its row in the matrix.
 - A block or zone with changed weights carries a mark with the number of changes.
 
-**Matrix** shows the weights and biases of the layer. Large matrices are shown in 32 × 32 pieces.
+**Matrix** shows the weights and biases of the layer. Large matrices are shown in 32 × 32 pieces. A tensor with more than two dimensions is shown as the matrix of the first two, at the position you pick in the others. Internal memories cannot be edited, and shared weights appear once, with their other names.
 
 ## Edit a weight
 
@@ -38,7 +40,7 @@ Double-click or press Enter on a cell and type the new value, between −100 and
 
 **Change by hand** multiplies, adds to or zeroes a whole block, a layer, one neuron or a zone of a map. It appears under the data of a block, on a zone and in **Matrix**, and says how many weights it touches before you add it.
 
-In **Proposal**, each of these operations is one row, with the weights it touches, its author and a box to leave it out. Its statement is written under it: `capa2.weight[6, :] = 0`. Rows and columns in a statement start at 0, and a range leaves out its end.
+In **Proposal**, each of these operations is one row, with the weights it touches, its author and a box to leave it out. Its statement is written under it: `capa2.weight[6, :] = 0`. Rows and columns in a statement start at 0, and a range leaves out its end. A tensor with more dimensions takes a position or a range in each one: `conv.weight[3, :, 0, 0] *= 0.5`.
 
 Operations are applied in order on the starting weights. A weight you discarded or set by hand keeps your decision. The number you type goes from −100 to 100; the result can go beyond that, but it has to be finite.
 
@@ -59,7 +61,7 @@ In **Proposal**, choose the model and the effort and write the goal. The proposa
 
 ## Export
 
-**Export** downloads the chosen version as a complete model: sizes, activations, weights and data. To open it again, copy the file to `data/models` and reload the page. The exported version is its "Original".
+For a network of your own, **Export** downloads a package: see [Export and use in PyTorch](/weightspace-lab/docs/open-your-network/#export-and-use-in-pytorch). For the 2D MLP, **Export** downloads the chosen version as a complete model: sizes, activations, weights and data. To open it again, copy the file to `data/models` and reload the page. The exported version is its "Original".
 
 Models created from an architecture proposal with version 0.3.0 or earlier still open, and the "Proposal" tab shows where they come from (an export keeps it only for the original). Old architecture proposals stay in the log. To ask for architectures, use version 0.3.0.
 
@@ -76,4 +78,4 @@ model["state"]["capa1.weight"]
 
 ## What the LLM receives
 
-With an external provider, the app shows the full request and does not send it until you confirm. The LLM gets validation data, never test data.
+With an external provider, the app shows the full request and does not send it until you confirm. The LLM gets validation data, never test data. For a network of your own there is no data: it is told what is assumed about the network and that nothing is measured.

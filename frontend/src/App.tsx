@@ -1,15 +1,18 @@
-import { ChevronDown, Download, Play, Save, Trash2, X } from 'lucide-react'
+import { ChevronDown, Download, FileText, FolderInput, Play, Save, Trash2, TriangleAlert, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { LANGUAGES, lang, setLang, t, type Lang } from './i18n'
 import { call, run, type Author, type DraftOp, type Layer, type Model, type AutoRound, type Parts, type Result, type Run, type Version } from './api'
+import { assumed, CardDialog } from './Card'
 import Evaluation from './Evaluation'
 import { hold } from './hold'
+import ImportDialog from './Import'
 import Matrix from './Matrix'
 import OriginPanel from './Origin'
 import Patch from './Patch'
 import { Provenance } from './Provenance'
 import { everyNeuron, LayerList, placeOf, TOP, type At } from './Blocks'
 import SettingsButton from './Settings'
+import { useSlices } from './Slices'
 import Structure from './Structure'
 import { addOp, addRound, addRun, chainOps, counted, differing, editByHand, EMPTY, fromDiff, figuresOf, items, key, makeRound, mergeProposal, opLabel, plural, parentOf, readDrafts, recover, refsOf, signature, writeDrafts, type Draft, type Round } from './model'
 import { caption, delta, evaluated, saved, score } from './views'
@@ -48,6 +51,7 @@ export default function App() {
   }, [])
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [importing, setImporting] = useState(false)
 
   const open = useCallback(async (name: string) => {
     setError('')
@@ -76,9 +80,17 @@ export default function App() {
     setBusy(false)
   }
 
+  const imported = async (name: string) => {
+    setError('')
+    try { setNames(await call<string[]>('/models')) } catch (e) { setError((e as Error).message) }
+    await open(name)
+    setTimeout(() => document.querySelector<HTMLElement>('.top .model select')?.focus())
+  }
+
   const explorers = Object.values(opened).map(m => <Explorer key={m.name + m.sha256} active={m.name === model} model={m} names={names ?? []} picker={<><LanguagePicker onPick={pickLanguage} /><SettingsButton onVersions={reload} /></>} onModel={open}
+    onImport={() => setImporting(true)} onCard={next => setOpened(o => ({ ...o, [m.name]: next }))}
     onVersion={v => setOpened(o => ({ ...o, [m.name]: { ...o[m.name], versions: [...o[m.name].versions, v] } }))} />)
-  return <>{explorers}{!model && (
+  return <>{explorers}{importing && <ImportDialog onClose={() => setImporting(false)} onImported={n => void imported(n)} />}{!model && (
     <main className="welcome">
       <Brand size={40} />
       <LanguagePicker onPick={pickLanguage} />
@@ -94,20 +106,24 @@ export default function App() {
           </ol>
           <p>{t('Open the example MLP, which classifies points into two classes. It is already trained and stays on this computer.', "Obre l'MLP d'exemple, que classifica punts en dues classes. Ja ve entrenat i es queda en aquest ordinador.")}</p>
           <button className="btn primary" disabled={busy} onClick={() => void example()}><Play size={16} aria-hidden />{busy ? t('Opening…', 'Obrint…') : t('Open the example MLP', "Obre l'MLP d'exemple")}</button>
-          <p className="muted small">{t('If you already have a 2D MLP saved by WeightSpace Lab, copy it to', "Si ja tens un MLP 2D desat per WeightSpace Lab, copia'l a")} <code>data/models</code> {t('and reload the page.', 'i recarrega la pàgina.')}</p>
+          <button className="btn" aria-haspopup="dialog" onClick={() => setImporting(true)}><FolderInput size={16} aria-hidden />{t('Import your own model', 'Importa un model teu')}</button>
+          <p className="muted small">{t('Any file of PyTorch weights: .pt, .pth, .safetensors, a .zip package or a folder.', 'Qualsevol fitxer de pesos de PyTorch: .pt, .pth, .safetensors, un paquet .zip o una carpeta.')}</p>
         </>}
     </main>
   )}</>
 }
 
-function Explorer({ active, model, names, picker, onModel, onVersion }: { active: boolean; model: Model; names: string[]; picker: React.ReactNode; onModel: (n: string) => void; onVersion: (v: Version) => void }) {
+function Explorer({ active, model, names, picker, onModel, onVersion, onImport, onCard }: { active: boolean; model: Model; names: string[]; picker: React.ReactNode; onModel: (n: string) => void; onVersion: (v: Version) => void
+  onImport: () => void; onCard: (m: Model) => void }) {
   const store = `weightspace-drafts-${model.sha256}`
   const { layers } = model.structure
+  const { measure } = model.can
+  const [carding, setCarding] = useState(false)
   const [picked, setSel] = useState('original')
   /** The open version may have been deleted in the settings. */
   const sel = model.versions.some(v => v.id === picked) ? picked : 'original'
   const [tab, setTab] = useState<Tab>('structure')
-  const [layerId, setLayerId] = useState(layers[0].id)
+  const [layerId, setLayerId] = useState(layers[0]?.id ?? '')
   const [row, setRow] = useState<number | null>(null)
   const [at, setAt] = useState<At>(TOP)
   const [chosen, setChoice] = useState('auto')
@@ -138,11 +154,15 @@ function Explorer({ active, model, names, picker, onModel, onVersion }: { active
 
   const version = model.versions.find(v => v.id === sel)!
   const draft = drafts[sel] ?? EMPTY
+  const draftsRef = useRef(drafts)
+  draftsRef.current = drafts
   const update = (base: string, f: (d: Draft) => Draft) => setDrafts(ds => ({ ...ds, [base]: f(ds[base] ?? EMPTY) }))
-  const layer = layers.find(l => l.id === layerId)!
+  // Saving the card may change the layers.
+  const layer = layers.find(l => l.id === layerId) ?? layers[0]
   const listed = items(draft).length
   const on = items(draft).filter(c => c.on).length
-  const ev = listed ? draft.evaluation : undefined
+  // Without measures, the backend keeping a patch says nothing to show.
+  const ev = listed && measure ? draft.evaluation : undefined
   const stale = !!ev && ev.sig !== signature(draft)
   const autoId = ev ? sel : version.parent
   const refId = choice === 'auto' ? autoId : choice
@@ -152,9 +172,10 @@ function Explorer({ active, model, names, picker, onModel, onVersion }: { active
   const keysChanged = useMemo(() => differing(model.versions, sel, against?.id ?? sel, draft.changes), [model.versions, sel, against, draft.changes])
   const onOps = useMemo(() => draft.ops.filter(o => o.on), [draft.ops])
   const ops = useMemo(() => [...chainOps(model.versions, sel, against?.id ?? sel), ...onOps], [model.versions, sel, against, onOps])
-  /** With operations, the changes are counted by the backend. */
+  const slices = useSlices(model)
+  /** With operations, the changes are counted by the backend: the zones, in the slices on screen. */
   const asked = ops.length ? JSON.stringify({ base: sel, against: against?.id ?? sel, ops: onOps.map(plain),
-    changes: draft.changes.filter(c => c.on).map(plain), excluded: draft.changes.filter(c => !c.on).map(plain) }) : ''
+    changes: draft.changes.filter(c => c.on).map(plain), excluded: draft.changes.filter(c => !c.on).map(plain), at: Object.keys(slices).length ? slices : undefined }) : ''
   const [diff, setDiff] = useState<{ of: string; params: Record<string, { count: number; zones: number[][] }> } | null>(null)
   useEffect(() => {
     if (!asked) return
@@ -173,7 +194,7 @@ function Explorer({ active, model, names, picker, onModel, onVersion }: { active
     const seen = `weightspace-run-${first.id}`
     const base = model.versions.find(v => v.id === first.base)
     if (!base) return  // Deleted after the iteration ended.
-    const figures = (val: Result) => figuresOf(val, base.evaluation.val)
+    const figures = (val: Result) => figuresOf(val, base.evaluation.val!)
     let all: AutoRound[] = [], now = first, before = ''
     setDrafts(ds => { before = signature(ds[first.base] ?? EMPTY); return ds })
     for (;;) {
@@ -206,37 +227,67 @@ function Explorer({ active, model, names, picker, onModel, onVersion }: { active
   const pick = (id: string) => { setSel(id); setChoice('auto'); setError(''); setNotice(null); setName('') }
   const openLayer = (l: Layer, r?: number) => { setLayerId(l.id); setRow(r ?? null); setTab('matrix') }
 
+  /** What a request to evaluate a patch carries. */
+  const patch = (base: string, { ops, changes, chain }: Draft) => ({ base, ops: ops.filter(o => o.on).map(plain), changes: changes.filter(c => c.on).map(plain),
+    excluded: changes.filter(c => !c.on).map(plain), proposal: chain.at(-1) ?? null })
+  /** Without measures, evaluating only checks a patch and keeps it in the backend, to save it or to send it to the LLM. */
+  const keep = async (base: string, d: Draft) => {
+    const sig = signature(d)
+    const r = await run<{ evaluation: string }>(`/models/${model.name}/evaluate`, patch(base, d), () => {})
+    if (!r) throw new Error(t('The patch could not be prepared. Try again.', "No s'ha pogut preparar la millora. Torna-ho a provar."))
+    const evaluation = { id: r.evaluation, sig, val: null }
+    update(base, now => ({ ...now, ...(signature(now) === sig && { evaluation }), rounds: now.rounds.map(x => x.sig === sig ? { ...x, evaluation } : x) }))
+    return r.evaluation
+  }
+  /** Without measures no evaluation makes a round, so each proposal does, as it arrives. */
+  const propose = (base: string, p: Parameters<typeof mergeProposal>[1]) => {
+    if (measure) {
+      update(base, d => mergeProposal(d, p))
+      setNotice({ text: t(`${plural(size(p), 'change proposed', 'changes proposed')}. Review them and evaluate the patch.`, `${plural(size(p), 'canvi proposat', 'canvis proposats')}. Revisa'ls i avalua la millora.`) })
+      return
+    }
+    const take = (d: Draft) => {
+      const m = mergeProposal(d, p)
+      return addRound(m, { ...makeRound(m.changes, m.ops, m.chain, '', null, {}, false), evaluation: undefined })
+    }
+    const next = take(draftsRef.current[base] ?? EMPTY)
+    update(base, take)
+    setNotice({ text: t(`${plural(size(p), 'change proposed', 'changes proposed')}. Review them and save the version.`, `${plural(size(p), 'canvi proposat', 'canvis proposats')}. Revisa'ls i desa la versió.`) })
+    // If it fails, this round is only missing from what later requests tell the LLM.
+    if (items(next).some(c => c.on)) void keep(base, next).catch(() => {})
+  }
   const evaluate = async () => {
     const base = sel, sig = signature(draft), { changes, chain } = draft
     setError(''); setNotice(null)
     setJob({ base, id: '', progress: 0 })
     try {
       const ops = draft.ops
-      const r = await run<{ evaluation: string; val: Result; parts?: Parts }>(`/models/${model.name}/evaluate`,
-        { base, ops: ops.filter(o => o.on).map(plain), changes: changes.filter(c => c.on).map(plain), excluded: changes.filter(c => !c.on).map(plain), proposal: chain.at(-1) ?? null },
+      const r = await run<{ evaluation: string; val: Result; parts?: Parts }>(`/models/${model.name}/evaluate`, patch(base, draft),
         id => setJob({ base, id, progress: 0 }), progress => setJob(j => j && { ...j, progress }))
       // The halves only matter for a patch from an LLM that saw one of them.
       const parts = draft.library[chain.at(-1) ?? '']?.tools ? r?.parts : undefined
       if (r) { update(base, d => addRound(
         // If an already evaluated round was restored meanwhile, its result is not overwritten.
         d.evaluation && signature(d) !== sig && d.evaluation.sig === signature(d) ? d : { ...d, evaluation: { id: r.evaluation, sig, val: r.val, parts } },
-        makeRound(changes, ops, chain, r.evaluation, r.val, { ...figuresOf(r.val, version.evaluation.val), parts }, false))); setNotice({ text: evaluated(model, r.val) }) }
+        makeRound(changes, ops, chain, r.evaluation, r.val, { ...figuresOf(r.val, version.evaluation.val!), parts }, false))); setNotice({ text: evaluated(model, r.val) }) }
       else setNotice({ text: t('Evaluation cancelled. The patch is kept.', 'Avaluació cancel·lada. La millora es conserva.') })
     } catch (e) { setError((e as Error).message) }
     setJob(null)
   }
   const save = async () => {
-    if (!ev || stale) return
+    if (!canSave) return
+    const base = sel
     setSaving(true); setError('')
     try {
-      const v = await call<Version>(`/models/${model.name}/versions`, { evaluation: ev.id, name, proposals: draft.chain.slice(-200) })
+      const evaluation = measure ? ev!.id : await keep(base, draft)
+      const v = await call<Version>(`/models/${model.name}/versions`, { evaluation, name, proposals: draft.chain.slice(-200) })
       onVersion(v)
-      setDrafts(ds => { const { [sel]: _, ...rest } = ds; return rest })
+      setDrafts(ds => { const { [base]: _, ...rest } = ds; return rest })
       pick(v.id)
       setNotice({ text: saved(model, v) })
     } catch (e) {
       // Without a valid evaluation in the backend, it must be possible to evaluate again.
-      update(sel, d => ({ ...d, evaluation: undefined }))
+      update(base, d => ({ ...d, evaluation: undefined }))
       setError((e as Error).message)
     }
     setSaving(false)
@@ -247,15 +298,17 @@ function Explorer({ active, model, names, picker, onModel, onVersion }: { active
     setError('')
     try { await Promise.all(refsOf(r).map(ref => call(`/models/${model.name}/matrices/${ref}/map?rows=1&cols=1`))) } catch (e) { setNotice(null); setError((e as Error).message); return }
     update(base, d => recover(d, r))
-    setNotice({ text: r.evaluation ? t('Round restored.', 'Ronda recuperada.') : t('Round restored. Evaluate it again to save it.', 'Ronda recuperada. Torna-la a avaluar per desar-la.') })
+    setNotice({ text: r.evaluation || !measure ? t('Round restored.', 'Ronda recuperada.') : t('Round restored. Evaluate it again to save it.', 'Ronda recuperada. Torna-la a avaluar per desar-la.') })
   }
   const discard = () => {
     const base = sel, old = draft
     update(base, () => EMPTY); setError('')
     setNotice({ text: t('Patch discarded.', 'Millora descartada.'), holds: inUse(model.name, base, old), undo: () => { update(base, () => old); setNotice(null) } })
   }
-  const canSave = !!ev && !stale && on > 0 && !saving
-  const canEvaluate = listed > 0 && on > 0 && !job && !canSave
+  /** Saving is the next step: the patch is evaluated or cannot be. */
+  const ready = on > 0 && (!measure || !!ev && !stale)
+  const canSave = ready && !saving
+  const canEvaluate = measure && listed > 0 && on > 0 && !job && !canSave
   const addByHand = (ops: DraftOp[]) => {
     const base = sel, old = draft
     update(base, d => ops.reduce(addOp, d)); setError('')
@@ -267,6 +320,8 @@ function Explorer({ active, model, names, picker, onModel, onVersion }: { active
     if (!active || document.querySelector('dialog[open]') || !(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.repeat) return
     const field = (e.target as HTMLElement).closest('textarea, input:not([type=checkbox]), select')
     if (e.key === 'Enter' && canEvaluate && !field) { e.preventDefault(); void evaluate() }
+    // Where there is nothing to evaluate, it must not press the focused button.
+    if (e.key === 'Enter' && !measure && !field) e.preventDefault()
     if (e.key.toLowerCase() === 's' && canSave) { e.preventDefault(); void save() }
   }
   useEffect(() => {
@@ -289,9 +344,10 @@ function Explorer({ active, model, names, picker, onModel, onVersion }: { active
         <Brand size={28} />
         <span className="crumb" aria-hidden />
         <label className="model"><span className="sr">{t('Model', 'Model')}</span><select value={model.name} onChange={e => onModel(e.target.value)}>{names.map(n => <option key={n}>{n}</option>)}</select></label>
+        <button type="button" className="btn quiet import" aria-haspopup="dialog" title={t('Import a model', 'Importa un model')} onClick={onImport}><FolderInput size={16} aria-hidden /><span>{t('Import', 'Importa')}<span className="sr"> {t('a model', 'un model')}</span></span></button>
         <span className="crumb" aria-hidden />
         <span className="current"><span className="sr">{t('Open version', 'Versió oberta')}: </span>{version.name}{listed > 0 && <span className="draft">{t('draft', 'esborrany')}</span>}</span>
-        <a className="btn" href={`/api/models/${model.name}/versions/${sel}/export?lang=${lang}`} download><Download size={16} aria-hidden /><span>{t('Export', 'Exporta')}<span className="export-name"> {version.name}</span></span></a>
+        <a className="btn" href={`/api/models/${encodeURIComponent(model.name)}/versions/${sel}/export?lang=${lang}`} download><Download size={16} aria-hidden /><span>{t('Export', 'Exporta')}<span className="export-name"> {version.name}</span></span></a>
         <AppVersion />
         {picker}
       </header>
@@ -324,13 +380,17 @@ function Explorer({ active, model, names, picker, onModel, onVersion }: { active
           {TABS.map(id => <button key={id} id={`tab-${id}`} role="tab" aria-selected={tab === id} aria-controls="panel" tabIndex={tab === id ? 0 : -1} onClick={() => setTab(id)}>{id === 'structure' ? t('Structure', 'Estructura') : id === 'matrix' ? t('Matrix', 'Matriu') : t('Proposal', 'Proposta')}{id === 'patch' && listed > 0 && <span className="count">{listed}</span>}</button>)}
         </div>
         <div id="panel" className="panel" role="tabpanel" aria-labelledby={`tab-${tab}`}>
+          {tab === 'structure' && model.card && <div className="card-bar">
+            {assumed(model.card, model.notes) && <p className="note"><TriangleAlert size={16} aria-hidden /><span>{t('Some of what is shown of this network is assumed.', "Part del que es mostra d'aquesta xarxa és suposat.")}<button className="link" onClick={() => setCarding(true)}>{t('Review it', 'Revisa-ho')}</button></span></p>}
+            <button className="btn" aria-haspopup="dialog" onClick={() => setCarding(true)}><FileText size={16} aria-hidden />{t('Card', 'Fitxa')}</button>
+          </div>}
           {tab === 'structure' && <Structure model={model} version={sel} draft={draft} changed={changed} against={changed.count.size ? against!.name : null} onAdd={addByHand} layer={layerId} onSelect={l => setLayerId(l.id)} onOpen={openLayer} at={at} onAt={setAt} />}
-          {tab === 'matrix' && <Matrix model={model} version={sel} layer={layer} draft={draft} onAdd={addByHand} focusRow={row} onEdit={(c, v) => { setRow(null); setNotice(null); update(sel, d => editByHand(d, c, v)) }} />}
+          {tab === 'matrix' && layer && <Matrix model={model} version={sel} layer={layer} draft={draft} changed={changed} onAdd={addByHand} focusRow={row} onEdit={(c, v) => { setRow(null); setNotice(null); update(sel, d => editByHand(d, c, v)) }} />}
           <div hidden={tab !== 'patch'}>
-            <Patch model={model} base={sel} baseName={version.name} draft={draft} fresh={!!ev && !stale && on > 0} run={auto}
+            <Patch model={model} base={sel} baseName={version.name} draft={draft} fresh={!!ev && !stale && on > 0} run={auto} keep={() => keep(sel, draft)}
               onRun={r => void follow(r)} onError={setError}
               onRecover={r => void restore(r)}
-              onProposal={(b, p) => { update(b, d => mergeProposal(d, p)); setNotice({ text: t(`${plural(size(p), 'change proposed', 'changes proposed')}. Review them and evaluate the patch.`, `${plural(size(p), 'canvi proposat', 'canvis proposats')}. Revisa'ls i avalua la millora.`) }) }}
+              onProposal={propose}
               onToggle={(ks, v) => { setNotice(null); update(sel, d => ({ ...d, changes: d.changes.map(c => ks.includes(key(c)) ? { ...c, on: v } : c), ops: d.ops.map((o, i) => ks.includes(`op#${i}`) ? { ...o, on: v } : o) })) }}
               onRemove={k => { setNotice(null); update(sel, d => ({ ...d, changes: d.changes.filter(c => key(c) !== k), ops: d.ops.filter((_, i) => `op#${i}` !== k) })) }} />
             {model.origin && <OriginPanel name={model.name} o={model.origin} />}
@@ -347,12 +407,13 @@ function Explorer({ active, model, names, picker, onModel, onVersion }: { active
         <footer className="bar">
           {error ? <p className="error" role="alert">{error}</p>
             : <p className="status" role="status">{notice ? <>{notice.text}{notice.undo && <button className="link" onClick={notice.undo}>{t('Undo', 'Desfés')}</button>}</>
-              : listed ? t(`${on} of ${plural(listed, 'change ticked', 'changes ticked')}, on ${version.name}`, `${on} de ${plural(listed, 'canvi marcat', 'canvis marcats')}, sobre ${version.name}`) : t(`No changes on ${version.name}`, `Sense canvis sobre ${version.name}`)}</p>}
+              : listed ? t(`${on} of ${plural(listed, 'change ticked', 'changes ticked')}, on ${version.name}`, `${on} de ${plural(listed, 'canvi marcat', 'canvis marcats')}, sobre ${version.name}`) : t(`No changes on ${version.name}`, `Sense canvis sobre ${version.name}`)}
+              {!measure && listed > 0 && <span className="unmeasured">{t('Nothing has been measured.', "No s'ha mesurat res.")}</span>}</p>}
           {job?.base === sel
             ? <><progress value={job.progress} aria-label={t('Evaluation progress', "Progrés de l'avaluació")} /><button className="btn" onClick={() => job.id && void call(`/jobs/${job.id}/cancel`, undefined, 'POST').catch(e => setError(e.message))}><X size={16} aria-hidden />{t('Cancel', 'Cancel·la')}</button></>
             : listed > 0 ? <>
               <button className="btn quiet" onClick={discard}><Trash2 size={16} aria-hidden />{t('Discard', 'Descarta')}</button>
-              {ev && !stale && on > 0
+              {ready
                 ? <form className="save" onSubmit={e => { e.preventDefault(); void save() }}>
                     <input aria-label={t('Version name', 'Nom de la versió')} placeholder={t('Version name', 'Nom de la versió')} maxLength={80} value={name} onChange={e => setName(e.target.value)} />
                     <button className="btn primary" disabled={saving} aria-keyshortcuts="Control+S Meta+S"><Save size={16} aria-hidden />{saving ? t('Saving…', 'Desant…') : t('Save the version', 'Desa la versió')}<kbd aria-hidden>{MOD} S</kbd></button>
@@ -362,9 +423,10 @@ function Explorer({ active, model, names, picker, onModel, onVersion }: { active
         </footer>
       </main>
 
-      <Evaluation model={model} title={ev ? t('the patch', 'la millora') : version.name} now={ev ? { val: ev.val } : version.evaluation} parts={ev?.parts} ref_={ref}
+      <Evaluation model={model} title={ev || !measure && on > 0 ? t('the patch', 'la millora') : version.name} now={ev ? { val: ev.val! } : version.evaluation} parts={ev?.parts} ref_={ref}
         options={options} choice={choice} auto={model.versions.find(v => v.id === autoId)?.name ?? null}
-        onChoice={setChoice} stale={stale} pending={!ev && listed > 0} />
+        onChoice={setChoice} stale={stale} pending={measure && !ev && listed > 0} />
+      {carding && <CardDialog model={model} onClose={() => setCarding(false)} onSaved={m => { setAt(TOP); onCard(m) }} />}
     </div>
   )
 }
