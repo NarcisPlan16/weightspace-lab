@@ -236,8 +236,8 @@ def read_folder(folder: Path, file: str = FILE) -> dict[str, Any]:
 
 
 def _missing(path: Path) -> Problem:
-    return Problem(f"The data file was not found: {path}. Put it there or change “data”.",
-                   f"No s'ha trobat el fitxer de dades: {path}. Posa'l allà o canvia «data».", 422)
+    return Problem(f"The data file was not found: {path}. Choose the data again (“data”) or put the file there.",
+                   f"No s'ha trobat el fitxer de dades: {path}. Torna a triar les dades («data») o posa-hi el fitxer.", 422)
 
 
 def _not_saved() -> Problem:
@@ -455,8 +455,8 @@ class Evaluations:
         source = located(folder, spec["data"]) if spec["data"] and data else None
         if source and not source.is_file():
             raise _missing(source)
-        if source and is_absolute(spec["data"]):  # It goes in the package, under its own name.
-            spec = spec | {"data": source.name}
+        if is_absolute(spec["data"]):  # A path of this computer never leaves it: only the name of the file.
+            spec = spec | {"data": PureWindowsPath(spec["data"]).name}
             z.writestr(prefix + FILE, write(spec))
         else:
             z.write(folder / FILE, prefix + FILE)
@@ -511,7 +511,7 @@ class Evaluations:
                         equal = self._fingerprint(other["spec"], there) == self._fingerprint(spec, folder)
                     else:  # Without its data there is only the rest, and the names, to know it by.
                         equal = (self._recipe(other["spec"], there) == self._recipe(spec, folder) and other["name"] == spec["name"]
-                                 and other["data"] == spec["data"])
+                                 and PureWindowsPath(other["data"] or "").name == PureWindowsPath(spec["data"]).name)
                 except (Problem, OSError):
                     continue
                 if equal:

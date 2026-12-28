@@ -309,3 +309,20 @@ def test_change_copy_and_delete(api, lib, tmp_path):
     assert r.status_code == 409 and "net" in r.json()["error"]
     assert api.delete("/api/evaluations/fdd-2").status_code == 200 and lib.ids() == ["fdd"]
     assert api.delete("/api/evaluations/nope").status_code == 404
+
+
+def test_no_path_of_this_computer_leaves_it(lib, tmp_path):
+    far = put(tmp_path, "far.csv")
+    lib.create({"name": "far", "task": "regression", "data": str(far)}, [])
+    for data in (False, True):
+        lib.pack("far", tmp_path / "a.zip", data)
+        with zipfile.ZipFile(tmp_path / "a.zip") as z:
+            text = z.read("evaluation.toml").decode()
+        assert 'data = "far.csv"' in text and str(tmp_path) not in text
+    lib.pack("far", tmp_path / "a.zip", False)
+    for folder in ("here", "elsewhere"):
+        (tmp_path / folder).mkdir()
+        lib.unpack(tmp_path / "a.zip", tmp_path / folder)
+    assert lib.add(tmp_path / "here") == ("far", False)  # On the same computer it is the one there is.
+    other = Evaluations(tmp_path / "other")
+    assert "Torna a triar les dades" in other.show(other.add(tmp_path / "elsewhere")[0])["error"]
