@@ -160,7 +160,10 @@ class Generic:
         if (card.network, card.task) != (self.recognised.network, self.recognised.task):
             # What was guessed to recognise it says nothing of another card.
             found = list(self._file)
-            if card.network.kind != "layers":
+            if card.network.kind == "python":
+                found.append(_note("info", "The network is computed by its code, so its pieces are only listed.",
+                                   "La xarxa la calcula el seu codi, i les peces només es llisten."))
+            elif card.network.kind != "layers":
                 found.append(_note("warning", "The card does not say how the pieces of this network connect, so they are only listed.",
                                    "La fitxa no diu com es connecten les peces d'aquesta xarxa, i només es llisten."))
             if any(x.source == "assumed" for x in card.network.layers):
