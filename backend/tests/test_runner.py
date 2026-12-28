@@ -8,10 +8,13 @@ import threading
 import time
 from pathlib import Path
 
+import numpy as np
 import pytest
 import torch
 
 from weightspace import runner
+from weightspace.bench import Bench
+from weightspace.i18n import speak
 from weightspace.problem import Problem
 
 FAKE = '''
@@ -27,7 +30,7 @@ def pid_file(folder, pid):
 
 
 class Bench:
-    def __init__(self, network, state, buffers, folder, evaluation):
+    def __init__(self, network, state, buffers, folder, evaluation, aliases=None):
         self.network, self.state, self.folder = network, state, folder
         pid_file(folder, os.getpid())
         if network.get("broken"):
@@ -59,6 +62,10 @@ class Bench:
             pid_file(self.folder, subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"]).pid)
             threading.Thread(target=time.sleep, args=(60,)).start()
             sys.__stdout__.write("noise\\n" * 10000)
+        if how == "pool":
+            import multiprocessing
+            with multiprocessing.get_context("spawn").Pool(1) as pool:
+                assert pool.map(abs, [-1]) == [1]
         if how == "slow":
             time.sleep(1)
         for i in range(3):
@@ -248,6 +255,11 @@ def test_noise_closed_stdin_and_children(make):
     assert evaluate(r, "test")  # The fixture checks that the child of the child ends too.
 
 
+def test_processes_of_the_user_that_import_the_child_again(make):
+    """As those of a DataLoader on Windows."""
+    assert evaluate(make("pool", seconds=120))
+
+
 def test_idle_closing(make, tmp_path):
     r = make(idle=0.3)
     assert evaluate(r)
@@ -299,6 +311,18 @@ def test_interpreters_that_will_not_do(make, tmp_path):
         make(python=str(old)).info()
 
 
+@pytest.mark.skipif(os.name != "posix", reason="a shell script stands in for the interpreter")
+def test_yields_while_it_asks_a_slow_interpreter(make, tmp_path):
+    slow = tmp_path / "slow"
+    slow.write_text("#!/bin/sh\nexec sleep 30\n", encoding="utf-8")
+    slow.chmod(0o755)
+    steps = make(python=str(slow)).evaluate(STATE, "val")
+    began = time.monotonic()
+    assert [next(steps) for _ in range(5)] == [0.0] * 5
+    steps.close()
+    assert time.monotonic() - began < 2
+
+
 def test_interpreter_without_torch(make, tmp_path):
     subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(tmp_path / "venv")], check=True)
     python = tmp_path / "venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
@@ -326,3 +350,96 @@ def test_real_bench_in_the_process(make, tmp_path):
         assert r.exploration()[1] == ["e0", "e2", "e4"]
     finally:
         r.close()
+
+
+# With the real network, data and measurer.
+
+NETWORK_PY = """
+from torch import nn
+
+
+class AE(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.enc, self.dec = nn.Linear(4, 4, bias=False), nn.Linear(4, 4, bias=False)
+        self.dec.weight = self.enc.weight
+
+    def forward(self, x):
+        return self.dec(self.enc(x).tanh())
+
+
+def build():
+    return AE()
+"""
+EVALUATION_PY = """
+METRICS = [Metric("error", better="min")]
+
+
+def evaluate(net, data, ctx):
+    errors = (net(data.x / 2) - data.x / 2).square().mean(1)  # What the network is given is not the data as it is.
+    ctx.progress(0.5)
+    examples = [{"id": i, "error": e, "ok": (e > 0.1) == bool(y)} for i, e, y in zip(data.ids, errors.tolist(), data.y.tolist())]
+    return Result({"error": errors.mean().item()}, examples=examples)
+
+
+def loss(output, data):
+    return (output - data.x / 2).square().sum()
+"""
+
+
+def autoencoder(folder, code):
+    """Weights, buffers, aliases and the two dictionaries of a tiny autoencoder, with data in groups and a test."""
+    g = torch.Generator().manual_seed(1)
+    arrays = {}
+    for split, n in (("val", 12), ("test", 6)):
+        y = torch.arange(n) % 2
+        arrays |= {f"x_{split}": (torch.randn(n, 4, generator=g) + y[:, None]).numpy(), f"y_{split}": y.numpy(),
+                   f"group_{split}": (torch.arange(n) // 2).numpy()}
+    np.savez(folder / "data.npz", **arrays)
+    spec = {"data": "data.npz", "batch": 4}
+    w = lambda: torch.randn(4, 4, generator=g) / 2
+    if code:
+        (folder / "network.py").write_text(NETWORK_PY, encoding="utf-8")
+        (folder / "evaluation.py").write_text(EVALUATION_PY, encoding="utf-8")
+        network = {"kind": "python", "entry": "network.py:build", "layers": [], "shape": [4]}
+        state, aliases = {"enc.weight": w()}, {"dec.weight": "enc.weight"}
+    else:
+        spec |= {"task": "reconstruction", "options": {"threshold": 0.5, "labels": True}}
+        layers = [{"type": "linear", "params": "enc", "activation": "tanh"}, {"type": "linear", "params": "dec", "activation": ""}]
+        network = {"kind": "layers", "layers": layers, "entry": "", "shape": []}
+        state, aliases = {"enc.weight": w(), "enc.bias": torch.zeros(4), "dec.weight": w(), "dec.bias": torch.zeros(4)}, None
+    return network, state, aliases, {"spec": spec, "folder": str(folder)}
+
+
+@pytest.mark.parametrize("code", [False, True], ids=["card", "python"])
+def test_the_same_figures_here_and_in_the_process(tmp_path, code):
+    network, state, aliases, evaluation = autoencoder(tmp_path, code)
+    here = Bench(network, state, {}, tmp_path, evaluation, aliases)
+    there = runner.Runner(network, state, {}, tmp_path, evaluation, aliases=aliases)
+    changed = {**state, "enc.weight": state["enc.weight"] * 1.5}
+
+    def everything(b):
+        info = b.info()
+        layer = info["layers"][0]
+        results = [runner._drain(b.evaluate(s, split, part)) for s in (state, changed)
+                   for split, part in (("val", None), ("val", "explore"), ("val", "confirm"), ("test", None))]
+        x, told = b.exploration()
+        return (info, results, b.metrics, x.tolist(), told, b.activations(changed, layer, x).tolist(), b.influence(changed, layer).tolist(),
+                b.example(changed, layer, 3), b.change(changed))
+
+    try:
+        ours, theirs = everything(here), everything(there)
+        assert ours == theirs
+        info, results, metrics = ours[:3]
+        assert info["sizes"] == {"val": 12, "test": 6} and info["halves"] and info["loss"] and info["output"] == [4]
+        assert results[0] != results[4] and metrics[-1]["id"] == "broken"
+        assert info["layers"] == ["enc", "dec"]
+        # A process started again has not found out yet that there are hits, but the runner does not forget.
+        there._held.stop()
+        assert there.info()["metrics"] == metrics
+        with speak("ca"):
+            with pytest.raises(Problem) as no:
+                there.example(state, "enc", 99)
+        assert "validació" in no.value.ca and no.value.status == 404
+    finally:
+        there.close()

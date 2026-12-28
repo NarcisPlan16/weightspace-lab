@@ -20,11 +20,13 @@ import torch
 from torch import Tensor
 
 from . import processes
+from .i18n import lang
 from .problem import Problem
 
 CHILD = Path(__file__).with_name("runner_child.py")
 OLDEST = (3, 10)
 STARTING = 120  # Seconds to start Python and import torch, which are not the user's code.
+PROBING = 60  # Seconds to ask an interpreter which version it is.
 
 
 class _Process:
@@ -82,8 +84,10 @@ class Runner:
     paths = (str(Path(__file__).resolve().parent.parent),)
 
     def __init__(self, network: dict | None, state: dict[str, Tensor], buffers: dict[str, Tensor], folder: Path | None,
-                 evaluation: dict[str, Any] | None, python: str = "", seconds: float = 600, idle: float = 900):
-        self.network, self.state, self.buffers = network, dict(state), dict(buffers)
+                 evaluation: dict[str, Any] | None, python: str = "", seconds: float = 600, idle: float = 900,
+                 aliases: dict[str, str] | None = None):
+        self.network, self.state, self.buffers, self.aliases = network, dict(state), dict(buffers), aliases
+        self.metrics: list[dict[str, Any]] = []  # As `Bench.metrics`, from the last answer.
         # Absolute: the process works in a temporary folder.
         self.folder = None if folder is None else str(Path(folder).resolve())
         self.evaluation = None if evaluation is None else {**evaluation, "folder": str(Path(evaluation["folder"]).resolve())}
@@ -99,7 +103,8 @@ class Runner:
     # The methods of `Bench`.
 
     def info(self) -> dict[str, Any]:
-        return _drain(self._call("info"))
+        info = _drain(self._call("info"))
+        return {**info, "metrics": self.metrics} if self.metrics else info
 
     def evaluate(self, state, split: str, part: str | None = None) -> Generator[float, None, dict]:
         return self._call("evaluate", {"split": split, "part": part}, state)
@@ -162,7 +167,7 @@ class Runner:
             if process is None:
                 process = yield from self._start(folder, closings)
                 end = time.monotonic() + self.seconds  # For the user's code to load and to answer.
-                reply = yield from self._exchange(process, {"method": "build"}, end)
+                reply = yield from self._exchange(process, {"method": "build", "lang": lang()}, end)
                 if "failed" in reply:
                     raise self._failed(process, reply)
             else:
@@ -176,11 +181,12 @@ class Runner:
                 torch.save(tensors, given)
             out.unlink(missing_ok=True)
             process.printed.clear()
-            message = {"method": method, "args": args, "tensors": str(given) if tensors else None, "out": str(out)}
+            message = {"method": method, "lang": lang(), "args": args, "tensors": str(given) if tensors else None, "out": str(out)}
             reply = yield from self._exchange(process, message, end)
             keep = True
             if "failed" in reply:
                 raise self._failed(process, reply)
+            self._learn(reply.get("metrics"))
             if not reply.get("tensor"):
                 return reply["done"]
             try:
@@ -193,12 +199,20 @@ class Runner:
             if not keep:
                 self._held.stop()
 
+    def _learn(self, metrics: list[dict[str, Any]] | None) -> None:
+        """Those of the process, and those that one before it had found out and this one has not yet."""
+        if metrics is not None:
+            new = {m["id"] for m in metrics}
+            self.metrics = [*metrics, *(m for m in self.metrics if m["id"] not in new)]
+
     def _start(self, folder: Path, closings: int) -> Generator[float, None, _Process]:
         python = self.python or sys.executable
-        version = self._probe(python)
+        version = yield from self._probe(python)
         weights = folder / "original.pt"
         if not weights.exists():
-            torch.save({"state": _own(self.state), "buffers": _own(self.buffers)}, weights)
+            part = folder / "original.part"  # So that one half written is never taken for the whole.
+            torch.save({"state": _own(self.state), "buffers": _own(self.buffers)}, part)
+            part.replace(weights)
         args = [python, *(["-P"] if version >= (3, 11) else []), str(CHILD)]
         with self._guard:
             if closings != self._closings:
@@ -208,7 +222,7 @@ class Runner:
             except OSError:
                 raise _unfit(python) from None
         process.send({"bench": self.bench, "paths": list(self.paths), "network": self.network, "folder": self.folder,
-                      "evaluation": self.evaluation, "weights": str(weights)})
+                      "evaluation": self.evaluation, "aliases": self.aliases, "weights": str(weights)})
         reply = yield from self._exchange(process, None, time.monotonic() + STARTING, STARTING)
         if name := reply.get("unfit"):
             raise Problem(f"The Python interpreter “{python}” cannot import {name} ({reply.get('text')}). Install it there: "
@@ -217,19 +231,38 @@ class Runner:
                           "python -m pip install torch numpy.", 422)
         return process
 
-    def _probe(self, python: str) -> tuple[int, int]:
+    def _probe(self, python: str) -> Generator[float, None, tuple[int, int]]:
         """The version of the interpreter, asked only once of one that is not ours."""
         if python == sys.executable:
             return sys.version_info[:2]
         if self._version is None:
             try:
-                said = subprocess.run([python, "-c", "import sys; print(sys.version_info[0], sys.version_info[1])"], capture_output=True,
-                                      timeout=60, env=processes.environment(), stdin=subprocess.DEVNULL, creationflags=processes.NO_WINDOW)
-                version = tuple(int(n) for n in said.stdout.split()[-2:])
-                if said.returncode or len(version) != 2:
-                    raise ValueError
-            except (OSError, ValueError, subprocess.TimeoutExpired):
+                p = subprocess.Popen([python, "-c", "import sys; print(sys.version_info[0], sys.version_info[1])"], stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=processes.environment(),
+                                     creationflags=processes.NO_WINDOW)
+            except OSError:
                 raise _unfit(python) from None
+            end = time.monotonic() + PROBING
+            try:
+                while True:
+                    try:
+                        said = p.communicate(timeout=0.1)[0]
+                        break
+                    except subprocess.TimeoutExpired:
+                        if time.monotonic() > end:
+                            raise _unfit(python) from None
+                        yield 0.0
+            finally:
+                if p.poll() is None:
+                    p.kill()
+                    p.wait()
+                p.stdout.close()
+            try:
+                version = tuple(int(n) for n in said.split()[-2:])
+            except ValueError:
+                raise _unfit(python) from None
+            if p.returncode or len(version) != 2:
+                raise _unfit(python)
             if version < OLDEST:
                 have, need = ".".join(map(str, version)), ".".join(map(str, OLDEST))
                 raise Problem(f"“{python}” is Python {have}, and {need} or later is needed.",

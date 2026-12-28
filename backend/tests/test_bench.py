@@ -45,7 +45,7 @@ def load(path, targets=()):
 class Net:
     """y = x·w, with one layer."""
 
-    def __init__(self, network, state, buffers, folder):
+    def __init__(self, network, state, buffers, folder, aliases=None):
         self.ids, self.batches = ["l"], []
 
     def shape(self):
@@ -67,7 +67,9 @@ class Net:
 
 class Measurer:
     def __init__(self, spec, folder, dataset):
-        self.spec, self.dataset, self.metrics = spec, dataset, [{"id": "m"}]
+        assert dataset is None  # It loads the data itself.
+        self.spec, self.metrics = spec, [{"id": "m"}]
+        self.dataset = Dataset(load(folder / spec["data"])) if spec.get("data") else None
 
     def evaluate(self, forward, module, split, part, progress):
         for i in range(self.spec.get("steps", 3)):

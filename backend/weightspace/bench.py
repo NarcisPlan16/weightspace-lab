@@ -25,34 +25,40 @@ class _Stopped(BaseException):
 
 class Bench:
     def __init__(self, network: dict | None, state: dict[str, Tensor], buffers: dict[str, Tensor], folder: Path | None,
-                 evaluation: dict[str, Any] | None):
-        from .datasets import Dataset, load
+                 evaluation: dict[str, Any] | None, aliases: dict[str, str] | None = None):
         from .measuring import Measurer
         from .network import Net
 
         self.state = state
-        self.net = None if network is None else Net(network, state, buffers, folder)
+        self.net = None if network is None else Net(network, state, buffers, folder, aliases)
+        self._ran = False  # `net.ids` is only right once the network has run.
         self.measurer = self.dataset = None
         self.batch = 1024
         if evaluation:
-            spec, home = evaluation["spec"], Path(evaluation["folder"])
-            dataset = Dataset(load(home / spec["data"], spec.get("targets") or [])) if spec.get("data") else None
-            self.measurer = Measurer(spec, home, dataset)
-            self.dataset = self.measurer.dataset  # evaluation.py may have loaded it itself.
+            spec = evaluation["spec"]
+            self.measurer = Measurer(spec, Path(evaluation["folder"]), None)
+            self.dataset = self.measurer.dataset
             self.batch = spec.get("batch") or self.batch
+
+    @property
+    def metrics(self) -> list[dict[str, Any]]:
+        """They may grow with the first measurement: an evaluation.py only then shows whether it tells hits."""
+        return self.measurer.metrics if self.measurer else []
 
     def info(self) -> dict[str, Any]:
         sizes = dict(self.dataset.sizes) if self.dataset else {"val": 0, "test": 0}
         shape = self.net.shape() if self.net else None
-        x = self.dataset.one("val", 0).x if sizes.get("val") else None if shape is None else torch.zeros(1, *shape)
-        output = list(self.net.check(x).shape[1:]) if self.net and x is not None else None
+        out = self._try()
+        output = None if out is None else list(out.shape[1:])
         return {"layers": list(self.net.ids) if self.net else [], "shape": shape, "output": output, "sizes": sizes,
-                "halves": bool(self.dataset and self.dataset.halves), "metrics": self.measurer.metrics if self.measurer else [],
+                "halves": bool(self.dataset and self.dataset.halves), "metrics": self.metrics,
                 "loss": bool(self.measurer and self.measurer.loss()), "notes": self.dataset.notes if self.dataset else []}
 
     def evaluate(self, state, split: str, part: str | None = None) -> Generator[float, None, dict]:
         """The measurer reports by calling, so it runs in a thread for this to be a generator."""
         measurer, forward = self._measurer(), self._forward(state)
+        if not self._ran:
+            self._try()  # So that a network that does not fit the data is explained as such.
         module = getattr(self.net, "module", None)
         done: dict[str, Any] = {}
         progress = [0.0]
@@ -134,6 +140,7 @@ class Bench:
                           "No se sap quina forma té una entrada: escriu «shape» a [network] de la fitxa.", 422)
         x = torch.randn(INPUTS, *shape, generator=torch.Generator().manual_seed(0))
         self.net.check(x[:2])
+        self._ran = True
         with torch.no_grad():
             a, b = (self.net.forward(s, x).double() for s in (self.state, state))
         apart = (a - b).abs()
@@ -146,6 +153,26 @@ class Bench:
     def close(self) -> None:
         pass  # There is nothing to let go of, unlike in `Runner`.
 
+    def _try(self) -> Tensor | None:
+        """Runs the network on an example of validation, or on zeros. With an evaluation.py a failure says nothing, as its code
+        may prepare the data before giving it to the network."""
+        if self.net is None:
+            return None
+        if self.dataset and self.dataset.sizes.get("val"):
+            x = self.dataset.one("val", 0).x
+        elif (shape := self.net.shape()) is not None:
+            x = torch.zeros(1, *shape)
+        else:
+            return None
+        try:
+            out = self.net.check(x)
+        except Problem:
+            if getattr(self.measurer, "code", None):
+                return None
+            raise
+        self._ran = True
+        return out
+
     def _forward(self, state):
         if self.net is None:
             raise self._unrunnable()
@@ -154,6 +181,8 @@ class Bench:
     def _layer(self, layer: str):
         if self.net is None:
             raise self._unrunnable()
+        if not self._ran:
+            self._try()
         if layer not in self.net.ids:
             raise Problem(f"The output of the layer “{layer}” cannot be looked at.", f"No es pot mirar la sortida de la capa «{layer}».", 404)
         return self.net

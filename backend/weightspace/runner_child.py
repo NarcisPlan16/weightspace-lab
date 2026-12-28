@@ -12,12 +12,7 @@ import traceback
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:] = [p for p in sys.path if os.path.abspath(p or os.curdir) != HERE]
 
-# What the user's code prints or reads must not get mixed with the messages: they get descriptors of their own.
-channel = os.fdopen(os.dup(1), "w", encoding="utf-8")
-source = os.fdopen(os.dup(0), "r", encoding="utf-8")
-os.dup2(2, 1)
-os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
-sys.stdout = sys.stderr
+channel = source = None  # Those of the messages, see `main`.
 
 
 def say(message):
@@ -46,7 +41,9 @@ def prepare(job):
     try:
         for name in ("torch", "numpy"):
             try:
-                __import__(name)
+                module = __import__(name)
+                if name == "torch" and not hasattr(module, "func"):
+                    raise ImportError("torch %s is too old: 2.0 or later is needed" % module.__version__)
             except Exception as e:
                 say({"unfit": name, "text": "%s: %s" % (type(e).__name__, e)})
                 sys.exit(1)
@@ -69,7 +66,8 @@ def build(cls, job):
     from pathlib import Path
     weights = load(job["weights"])
     folder = None if job["folder"] is None else Path(job["folder"])
-    return cls(job["network"], weights["state"], weights["buffers"], folder, job["evaluation"]), weights["state"]
+    bench = cls(job["network"], weights["state"], weights["buffers"], folder, job["evaluation"], aliases=job["aliases"])
+    return bench, weights["state"]
 
 
 def answer(bench, original, call):
@@ -118,6 +116,13 @@ def failure(e, problem, folders):
 
 
 def main():
+    # What the user's code prints or reads must not get mixed with the messages: they get descriptors of their own.
+    global channel, source
+    channel = os.fdopen(os.dup(1), "w", encoding="utf-8")
+    source = os.fdopen(os.dup(0), "r", encoding="utf-8")
+    os.dup2(2, 1)
+    os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
+    sys.stdout = sys.stderr
     job = json.loads(source.readline())
     cls, problem = prepare(job)
     # Only now: on Windows, importing NumPy can hang while another thread is reading.
@@ -129,11 +134,14 @@ def main():
     while True:
         call = json.loads(asked.get())
         try:
-            if call["method"] == "build":
-                bench, original = build(cls, job)
-                reply = {"done": None}
-            else:
-                reply = answer(bench, original, call)
+            from weightspace.i18n import speak
+            with speak(call["lang"]):
+                if call["method"] == "build":
+                    bench, original = build(cls, job)
+                    reply = {"done": None}
+                else:
+                    reply = answer(bench, original, call)
+            reply["metrics"] = getattr(bench, "metrics", None)
             line = json.dumps(reply)
         except BaseException as e:
             line = json.dumps({"failed": failure(e, problem, folders)})
@@ -151,4 +159,6 @@ def main():
         channel.flush()
 
 
-main()
+# Not when a process that the user's code starts, such as those of a DataLoader on Windows, imports this file again.
+if __name__ == "__main__":
+    main()
