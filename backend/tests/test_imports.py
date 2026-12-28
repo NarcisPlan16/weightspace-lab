@@ -1,17 +1,21 @@
 """Importing a model: what is taken from the files that arrive, and what is never let in."""
+import errno
 import io
 import os
-import shutil
+import threading
 import time
 import zipfile
 from collections import namedtuple
+from dataclasses import dataclass
 
 import pytest
 import torch
 from safetensors.torch import save_file
 
 from test_app import fake, make  # noqa: F401
+from weightspace import card as cards
 from weightspace import imports
+from weightspace.problem import Problem
 
 STATE = {"0.weight": torch.ones(3, 2), "0.bias": torch.zeros(3)}
 CARD = 'name = "Digits"\ntask = "other"\n[network]\nkind = "layers"\n[[network.layers]]\ntype = "linear"\nparams = "0"\n'
@@ -106,11 +110,121 @@ def test_only_plain_file_names(api, tmp_path, name):
     assert not list((tmp_path / "imports" / iid).iterdir()) and not list(tmp_path.rglob("x.pt"))
 
 
-def test_code_and_evaluations_are_not_let_in_yet(api):
-    iid = start(api)
-    for name in ("network.py", "evaluation.toml"):
-        r = api.put(f"/api/imports/{iid}/files/{name}", content=b"x")
-        assert r.status_code == 422 and "encara no s'admeten" in r.json()["error"]
+SPEC = 'name = "FDD"\ntask = "regression"\ndata = "data.npz"\n'
+CODE = "def build():\n    raise SystemExit('no code may run')\n"
+
+
+@pytest.fixture
+def allowing(tmp_path):
+    """The application passes `allow_code` on by itself only once it takes it: here the library is called."""
+    lib = imports.Imports(tmp_path)  # Which clears the sessions there are: it comes before the first one.
+    return lambda iid, name="net", card=None, allow=True: lib.save(iid, name, card, threading.Lock(), allow)
+
+
+def test_loose_code_needs_to_be_allowed(api, tmp_path, allowing):
+    iid = start(api, net__pt=pt(), network__py=CODE)
+    seen = inspect(api, iid).json()
+    assert seen["code"] == {"network.py": CODE} and seen["evaluation"] is None
+    r = save(api, iid)
+    assert r.status_code == 409 and "codi" in r.json()["error"] and not (tmp_path / "models").exists()
+    assert allowing(iid) == "net"
+    assert sorted(p.name for p in (tmp_path / "models/net").iterdir()) == ["model.toml", "net.pt", "network.py"]
+
+
+@pytest.mark.parametrize("folder", ["", "my model/"])
+def test_a_package_with_code_and_evaluation(api, tmp_path, allowing, folder):
+    package = zipped({f"{folder}model.toml": CARD, f"{folder}weights.pt": pt(), f"{folder}network.py": CODE,
+                      f"{folder}evaluation/evaluation.toml": SPEC, f"{folder}evaluation/helper.py": "A = 1\n",
+                      f"{folder}evaluation/data.npz": b"data", f"{folder}__pycache__/a.pyc": b"x"})
+    iid = start(api, m__zip=package)
+    seen = inspect(api, iid).json()
+    assert seen["code"] == {"network.py": CODE, "evaluation/helper.py": "A = 1\n"} and seen["evaluation"] == {"name": "FDD", "data": True}
+    with pytest.raises(Problem):
+        allowing(iid, allow=False)
+    assert not (tmp_path / "evaluations").exists()
+    allowing(iid, "one", seen["card"])
+    assert sorted(p.name for p in (tmp_path / "models/one").iterdir()) == ["model.toml", "network.py", "weights.pt"]
+    assert 'evaluation = "fdd"' in (tmp_path / "models/one/model.toml").read_text()
+    assert sorted(p.name for p in (tmp_path / "evaluations/fdd").iterdir()) == ["data.npz", "evaluation.toml", "helper.py"]
+    # The same one again is reused, and one that measures otherwise is another.
+    allowing(start(api, m__zip=package), "two")
+    assert [p.name for p in (tmp_path / "evaluations").iterdir()] == ["fdd"]
+    other = zipped({"model.toml": CARD, "weights.pt": pt(), "evaluation/evaluation.toml": SPEC, "evaluation/data.npz": b"other"})
+    allowing(start(api, m__zip=other), "three")
+    assert 'evaluation = "fdd-2"' in (tmp_path / "models/three/model.toml").read_text()
+    assert 'name = "FDD 2"' in (tmp_path / "evaluations/fdd-2/evaluation.toml").read_text()
+
+
+def test_a_package_without_its_data(api, tmp_path, allowing):
+    packed = {"model.toml": CARD, "weights.pt": pt(), "evaluation/evaluation.toml": SPEC}
+    iid = start(api, m__zip=zipped(packed))
+    seen = inspect(api, iid).json()
+    assert seen["evaluation"] == {"name": "FDD", "data": False} and "no porta les dades" in seen["notes"][-1]["text"]
+    allowing(iid, "one")
+    allowing(start(api, m__zip=zipped(packed | {"evaluation/data.npz": b"data"})), "two")  # One with data is not the one without.
+    allowing(start(api, m__zip=zipped(packed)), "three")
+    assert sorted(p.name for p in (tmp_path / "evaluations").iterdir()) == ["fdd", "fdd-2"]
+    assert 'evaluation = "fdd"' in (tmp_path / "models/three/model.toml").read_text()
+
+
+def test_nothing_is_added_when_the_model_is_not_saved(api, tmp_path, allowing, monkeypatch):
+    iid = start(api, m__zip=zipped({"model.toml": CARD, "weights.pt": pt(), "evaluation/evaluation.toml": SPEC}))
+
+    def fail(*_):
+        raise OSError(errno.ENOSPC, "full")
+
+    monkeypatch.setattr(imports.os, "rename", lambda a, b: fail() if "models" in str(b) else os.replace(a, b))
+    with pytest.raises(Problem) as e:
+        allowing(iid)
+    assert e.value.status == 507 and not list((tmp_path / "evaluations").iterdir())
+    assert inspect(api, iid).status_code == 200
+
+
+def test_a_bad_evaluation_is_explained(api):
+    iid = start(api, m__zip=zipped({"model.toml": CARD, "weights.pt": pt(), "evaluation/evaluation.toml": 'name = "a"\ntsk = 1\n'}))
+    r = inspect(api, iid)
+    assert r.status_code == 422 and "evaluation/evaluation.toml, línia 2" in r.json()["error"]
+
+
+def test_the_interpreter_stays_behind(api, tmp_path, allowing, monkeypatch):
+    """With the key of the card that `card.py` gets apart from this."""
+    @dataclass(kw_only=True)
+    class Network(cards.Network):
+        python: str = ""
+
+    monkeypatch.setattr(cards, "Network", Network)
+    original = cards.read
+
+    def read(text):
+        out = original(text.replace('python = "C:/python.exe"\n', ""))
+        if "python.exe" in text:
+            out.network.python = "C:/python.exe"
+        return out
+
+    monkeypatch.setattr(cards, "read", read)
+    with_python = CARD.replace('kind = "layers"\n', 'kind = "layers"\npython = "C:/python.exe"\n')
+    iid = start(api, net__pt=pt(), model__toml=with_python)
+    seen = inspect(api, iid).json()
+    assert seen["card"]["network"]["python"] == "" and "intèrpret" in seen["notes"][-1]["text"]
+    allowing(iid)
+    assert "python.exe" not in (tmp_path / "models/net/model.toml").read_text()
+
+
+def test_names_that_differ_in_capitals(api):
+    iid = start(api, net__pt=pt(), a__py="x", A__py="x")
+    r = inspect(api, iid)
+    assert r.status_code == 422 and "majúscules" in r.json()["error"]
+
+
+def test_a_link_in_a_zip(api):
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as z:
+        z.writestr("model.toml", CARD)
+        z.writestr("weights.pt", pt())
+        link = zipfile.ZipInfo("network.py")
+        link.external_attr = 0o120777 << 16
+        z.writestr(link, "/etc/passwd")
+    assert inspect(api, start(api, m__zip=out.getvalue())).status_code == 422
 
 
 @pytest.mark.parametrize("folder", ["", "my model/"])
@@ -136,8 +250,12 @@ ZIPS = {
     "no card": {"weights.pt": pt()},
     "no weights": {"model.toml": CARD},
     "a huge card": {"model.toml": "#" * 2_000_000, "weights.pt": pt()},
-    "code": {"model.toml": CARD, "weights.pt": pt(), "network.py": "x"},
+    "code elsewhere": {"model.toml": CARD, "weights.pt": pt(), "src/network.py": "x"},
     "evaluations": {"model.toml": CARD, "weights.pt": pt(), "evaluations/a.toml": "x"},
+    "an evaluation without its description": {"model.toml": CARD, "weights.pt": pt(), "evaluation/a.py": "x"},
+    "deep in the evaluation": {"model.toml": CARD, "weights.pt": pt(), "evaluation/a/b.py": "x"},
+    "weights as evaluation": {"model.toml": CARD, "evaluation/data.pt": pt(), "evaluation/evaluation.toml": "x"},
+    "a huge script": {"model.toml": CARD, "weights.pt": pt(), "network.py": "#" * 2_000_000},
     "not a zip": b"PK\x03\x04 nothing",
 }
 
@@ -148,7 +266,6 @@ def test_packages_that_are_not_let_in(api, tmp_path, case):
     iid = start(api, m__zip=content if isinstance(content, bytes) else zipped(content))
     r = inspect(api, iid)
     assert r.status_code == 422, r.text
-    assert ("encara no s'admeten" in r.json()["error"]) == (case in ("code", "evaluations"))
     assert save(api, iid).status_code == 422 and not (tmp_path / "models").exists()
     assert [p.name for p in (tmp_path / "imports" / iid).iterdir()] == ["m.zip"] and not list(tmp_path.rglob("model.toml"))
 
