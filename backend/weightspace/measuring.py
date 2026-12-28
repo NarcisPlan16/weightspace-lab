@@ -24,6 +24,8 @@ from .results import BROKEN, MAX_EXAMPLES, check_metrics, check_result
 FILE = "evaluation.py"
 TASKS = ("classification", "regression", "reconstruction")
 BATCH, GRID, CURVE, BINS, MAX_RECALLS, MAX_CLASSES = 1024, 72, 500, 30, 10, 50
+MAX_TOLD = 20_000  # Characters of what `describe` says.
+SHORT = 8  # Values of an array that are written in the line of an example.
 Forward = Callable[[torch.Tensor], torch.Tensor]
 Loss = Callable[[torch.Tensor, Data], torch.Tensor]
 SPLIT = {"val": ("validation", "validació"), "test": ("test", "test")}
@@ -497,20 +499,29 @@ class Measurer:
         errors = sorted((x for x in examples if "error" in x), key=lambda x: -x["error"])
         return sorted(x["id"] for x in errors[:math.ceil(len(errors) / 4)])
 
+    def narrate(self, data: Data | None, result: dict[str, Any], part: str | None) -> str:
+        """What the `describe(data, result, ctx)` of the evaluation.py says to an LLM."""
+        text = self.code.call(self.code.get("describe"), data, result, Context(self.folder, self.options, "val", part))
+        if not isinstance(text, str):
+            raise Problem(f"{FILE}: “describe” must return a text, not {type(text).__name__}.",
+                          f"{FILE}: «describe» ha de tornar un text, no {type(text).__name__}.", 422)
+        text = text.encode("utf-8", "replace").decode()
+        return text if len(text) <= MAX_TOLD else text[:MAX_TOLD - 10] + "\n… (cut)"
+
     def describe(self, data: Data, i: int) -> str:
-        """The `i`th example of `data`, in a line."""
-        text = f"x={_short(data.x[i])}"
+        """The `i`th example of `data`, in a line. Inputs of many values are left out: a few of them tell nothing."""
+        out = [f"x={_short(data.x[i])}"] if data.x[i].numel() <= SHORT else []
         if data.y is not None:
             if self.task == "classification" and not self.code:
-                text += f", class={self._class_name(int(data.y[i].item()))}"
+                out.append(f"class={self._class_name(int(data.y[i].item()))}")
             elif self.options.get("labels"):
-                text += f", label={_short(data.y[i])}"
+                out.append(f"label={_short(data.y[i])}")
             else:
-                text += f", target={_short(data.y[i])}"
-        return text
+                out.append(f"target={_short(data.y[i])}")
+        return ", ".join(out)
 
 
-def _short(t: torch.Tensor, most: int = 8) -> str:
+def _short(t: torch.Tensor, most: int = SHORT) -> str:
     values = [f"{v:.3f}" if isinstance(v, float) else str(v) for v in t.reshape(-1)[:most].tolist()]
     if t.ndim == 0:
         return values[0]

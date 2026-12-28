@@ -30,14 +30,13 @@ from .llm import is_local
 from .network import can_run
 from .problem import Problem
 from .remote import Remote
-from .results import BROKEN, check_metrics, compare, fingerprint, told
+from .results import BROKEN, check_metrics, fingerprint, told
+from .telling import Telling
 
 if TYPE_CHECKING:  # At run time it would be a cycle: the library of evaluations imports, far down, what imports this.
     from .evaluations import Evaluations
 
 MAX_CARD = 1_000_000  # Bytes.
-NAMED = 100  # Inputs and internal memories that the LLM is told by name.
-SHOWN = 20  # Examples that the LLM is told one by one.
 TOLD = ("These weights could not be measured: the network or its evaluation failed, or gave values that are not finite. "
         "The detail is only for the user.")
 
@@ -109,7 +108,7 @@ def _note(level: str, en: str, ca: str) -> recognise.Note:
     return {"level": level, "en": en, "ca": ca}
 
 
-class Generic:
+class Generic(Telling):
     family = "weights"
     origin = None
 
@@ -126,6 +125,7 @@ class Generic:
         self._built: Any = None
         self._cache: dict[str, Any] | None = None
         self._halved = False
+        self._undescribed: Problem | None = None  # Why the `describe` of the evaluation failed, the last time.
         self._load_card()
 
     def _load_card(self) -> None:
@@ -176,6 +176,9 @@ class Generic:
             found = [*({**n, "level": "info"} for n in self._file if n["level"] == "assumed"),
                      *(n for n in found if n["level"] != "assumed")]
         data = [{k: n[k] for k in ("level", "en", "ca")} for n in (self._known_info() or {}).get("notes", [])]
+        if e := self._undescribed:  # For the user only: it may quote the data.
+            data.append({"level": "warning", "private": True, "en": f"The LLM got the standard examples, as “describe” failed. {e.en}",
+                         "ca": f"L'LLM ha rebut els exemples de sempre, perquè «describe» ha fallat. {e.ca}"})
         return [*([self.damaged] if self.damaged else []), *found, *data]
 
     def described(self) -> tuple[dict[str, Any], list[recognise.Note]]:
@@ -444,14 +447,17 @@ class Generic:
     def info(self) -> dict[str, Any]:
         """Asks what computes about the network and the evaluation, and keeps the answer."""
         evaluation = self._measuring()
-        if self._endpoint(evaluation):
-            remote = self._remote(evaluation)
-            try:
-                info = remote.info()
-            finally:
-                remote.close()
-        else:
-            info = self._built_bench(evaluation).info()
+        try:
+            if self._endpoint(evaluation):
+                remote = self._remote(evaluation)
+                try:
+                    info = remote.info()
+                finally:
+                    remote.close()
+            else:
+                info = self._built_bench(evaluation).info()
+        except Problem as e:
+            raise self._unread(e)
         self._keep_info(evaluation, info)
         return info
 
@@ -466,19 +472,28 @@ class Generic:
             e.told = TOLD
         return e
 
+    @staticmethod
+    def _unread(e: Problem) -> Problem:
+        """What fails while the data and the code are loaded may quote them, also in a built-in evaluation."""
+        e.told = TOLD
+        return e
+
     def evaluate(self, state: weights.State, split: str, part: str | None = None) -> Generator[float, None, dict[str, Any]]:
         yield 0.0
         evaluation = self._measuring()
         remote = self._remote(evaluation) if self._endpoint(evaluation) else None
         try:
-            bench = remote or self._built_bench(evaluation)
-            if remote or self._known_info() is None:  # A server is asked each time: its version is part of what measures.
-                # Loading the code of the user may take as long as measuring, and has to be cancelled alike.
-                self._keep_info(evaluation, remote.info() if remote else (yield from bench.informing()))
+            try:
+                bench = remote or self._built_bench(evaluation)
+                if remote or self._known_info() is None:  # A server is asked each time: its version is part of what measures.
+                    # Loading the code of the user may take as long as measuring, and has to be cancelled alike.
+                    self._keep_info(evaluation, remote.info() if remote else (yield from bench.informing()))
+            except Problem as e:
+                raise self._unread(e)
             measured_with = self.measured_with  # Before measuring: a file edited meanwhile is another one.
             raw = yield from bench.evaluate(state, split, part)
         except Problem as e:
-            raise self._private(e, evaluation)
+            raise e if e.told else self._private(e, evaluation)
         finally:
             if remote:
                 remote.close()
@@ -536,6 +551,23 @@ class Generic:
     def example(self, state: weights.State, layer: str, id: int) -> dict[str, Any]:
         return self._inside().example(state, layer, id)
 
+    @property
+    def has_loss(self) -> bool:
+        return bool((self._known_info() or {}).get("loss"))
+
+    def _narrated(self, detail: dict[str, Any]) -> tuple[str | None, bool]:
+        """What the `describe` of an evaluation.py says of the exploration examples, if it has one, and whether it failed."""
+        found = self._usable()
+        if not detail or not found or found["kind"] != "python":
+            return None, False
+        try:
+            text = self._inside().narrate({k: detail[k] for k in ("metrics", "examples") if k in detail})
+        except Problem as e:
+            self._undescribed = e
+            return None, True
+        self._undescribed = None
+        return text, False
+
     def change(self, state: weights.State) -> dict[str, Any]:
         """How much the output moves from that of the original weights, for a network that runs and is not measured."""
         self._sync()
@@ -559,121 +591,6 @@ class Generic:
         except OSError:
             return {}
         return out
-
-    def llm_task(self) -> str:
-        card = self.card
-        out = [f"Network: {card.name}.", f"Task: {'not known' if card.task == 'other' else card.task}."]
-        if card.description:
-            out.append(f"Description: {card.description}")
-        if card.inputs:
-            out.append(f"Inputs: {', '.join(card.inputs[:NAMED])}{', …' if len(card.inputs) > NAMED else ''}")
-        out.append("Layers, one after another from input to output:" if card.network.kind == "layers" else
-                   "Layers, in the order of the file. It is not known how they connect: do not take it that one feeds the next.")
-        for x in self.layers():
-            line = f"- {x['id']}: {x['type']}"
-            if x["inputs"] is not None:
-                line += f" {x['inputs']} -> {x['outputs']}"
-            if x["activation"]:
-                line += f", activation {x['activation']}"
-            if x["source"] == "assumed":
-                line += " (assumed)"
-            out.append(line + "; " + ", ".join(f"{p['role']} {p['shape']}" for p in x["params"]))
-        notes = [n for n in self.notes if n is not self.damaged]
-        if notes:
-            out += ["What is assumed and what to keep in mind:", *(f"- {n['en']}" for n in notes)]
-        if self.locked:
-            names = [n for n in self.state if n in self.locked]
-            out.append(f"Internal memories, which cannot be changed: {', '.join(names[:NAMED])}{', …' if len(names) > NAMED else ''}.")
-        out.append("In a linear layer weight[i, j] connects input j to output i. In a convolution weight[i, j, ...] is output i and "
-                   "input j, at a position of the kernel. In an embedding weight[i] is entry i.")
-        out += self._llm_measure()
-        return "\n".join(out)
-
-    def _llm_measure(self) -> list[str]:
-        if not self.can.measure:
-            return ["Nothing is measured: the application cannot run this network. There are no metrics, examples or results for any "
-                    "weights, and nothing will measure your proposal, whatever else is said about results or an evaluation. Do not "
-                    "claim that it improves anything."]
-        found = self._usable()
-        how = ("a server of the user" if self._endpoint(found) else "code of the user (evaluation.py)" if found["kind"] == "python" else
-               f"the built-in {found['spec']['task']} evaluation")
-        with speak("en"):
-            metrics = [f"- {m['id']}: {m['label']}{' (' + m['unit'] + ')' if m['unit'] else ''}, "
-                       f"{'higher' if m['better'] == 'max' else 'lower'} is better" for m in self.metrics()]
-        computed = ("The server computes the network in its own way, which may not be the one described here." if self._endpoint(found)
-                    else "The network is computed as described here; what is marked as assumed may be wrong.")
-        return [f"Measured by {how}, on validation data. {computed}", *(["Metrics:", *metrics] if metrics else [])]
-
-    def _figures(self, result: dict[str, Any], base: dict[str, Any] | None = None) -> str:
-        def one(name: str, value: float) -> str:
-            before = (base or {}).get("metrics", {}).get(name)
-            return f"{name} {value:.6g}" if before is None else f"{name} {before:.6g} -> {value:.6g}"
-
-        return ", ".join(one(k, v) for k, v in result["metrics"].items())
-
-    @staticmethod
-    def _changed(base: dict[str, Any], result: dict[str, Any]) -> tuple[list[int], list[int]] | None:
-        """The examples fixed and broken, or None if the results cannot tell."""
-        a, b = base.get("examples") or [], result.get("examples") or []
-        if not a or base.get("part") != result.get("part") or {x["id"] for x in a} != {x["id"] for x in b}:
-            return None
-        if not all("ok" in x for x in (*a, *b)):
-            return None
-        fixed, broken, _ = compare(base, result)
-        return fixed, broken
-
-    def _labels(self, result: dict[str, Any]) -> tuple[list[str], dict[int, int]]:
-        """Short lines of the exploration examples, and which one each example of a result is, if that can be told. They are
-        never of the confirmation half: `exploration` does not give it."""
-        if not self.can.inspect:
-            return [], {}
-        try:
-            labels = self.exploration()[1]
-        except Problem:
-            return [], {}
-        ids = sorted(x["id"] for x in result.get("examples") or [])
-        matched = (result.get("part") == "explore" or not self.can.halves) and len(ids) == len(labels)
-        return labels, {i: n for n, i in enumerate(ids)} if matched else {}
-
-    @staticmethod
-    def _line(x: dict[str, Any] | None, point: int, label: str) -> str:
-        said = [f"{k} {x[k]:.4g}" if isinstance(x[k], float) else f"{k} {x[k]}" for k in ("output", "error") if x and k in x]
-        return f"- point {point} {label}" + (f" -> {', '.join(said)}" if said else "") + (" (wrong)" if x and x.get("ok") is False else "")
-
-    def llm_examples(self, result: dict[str, Any]) -> str:
-        if not result or result.get("split") != "val":
-            return ""
-        out = [f"Validation{' (exploration half)' if result.get('part') == 'explore' else ''}: {self._figures(result)}."]
-        examples = result.get("examples") or []
-        if marks := [x["ok"] for x in examples if "ok" in x]:
-            out.append(f"{sum(marks)} correct out of {len(marks)} examples.")
-        labels, points = self._labels(result)
-        if points:  # The wrong ones first, and then those furthest off.
-            worst = sorted((x for x in examples if x["id"] in points),
-                           key=lambda x: (x.get("ok") is not False, -(x.get("error") or 0)))[:SHOWN]
-            out += ["Some exploration examples:", *(self._line(x, points[x["id"]], labels[points[x["id"]]]) for x in worst)]
-        elif labels:
-            out += ["Some exploration examples:", *(self._line(None, n, x) for n, x in enumerate(labels[:SHOWN]))]
-        return "\n".join(out)
-
-    def llm_line(self, base: dict[str, Any], result: dict[str, Any]) -> str:
-        if not result:
-            return "not measured"
-        line = self._figures(result, base)
-        changed = self._changed(base, result)
-        return line + (f"; {len(changed[0])} examples fixed and {len(changed[1])} broken" if changed else "")
-
-    def llm_effect(self, base: dict[str, Any], result: dict[str, Any]) -> str:
-        if not result or result.get("split") != "val":
-            return "Nothing was measured: the effect of this patch is not known."
-        out = [f"Result, with the starting weights -> with the patch: {self.llm_line(base, result)}."]
-        if changed := self._changed(base, result):
-            labels, points = self._labels(result)
-            examples = {x["id"]: x for x in result["examples"]}
-            for title, ids in zip(("Fixed", "Broken"), changed):
-                if shown := [self._line(examples[i], points[i], labels[points[i]]) for i in ids if i in points][:SHOWN // 2]:
-                    out += [f"{title}:", *shown]
-        return "\n".join(out)
 
     def pack(self, state: weights.State, path: Path, data: bool = False) -> None:
         self._sync()

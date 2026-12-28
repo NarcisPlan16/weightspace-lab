@@ -115,6 +115,12 @@ class Runner:
     def exploration(self) -> tuple[Tensor, list[str]]:
         return _drain(self._call("exploration"))
 
+    def shown(self, ids: list[int] | None = None) -> list[dict[str, Any]]:
+        return _drain(self._call("shown", {"ids": ids}))
+
+    def narrate(self, result: dict[str, Any]) -> str | None:
+        return _drain(self._call("narrate", {"result": result}))
+
     def activations(self, state, layer: str, x: Tensor) -> Tensor:
         return _drain(self._call("activations", {"layer": layer}, state, x))
 

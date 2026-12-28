@@ -102,7 +102,7 @@ def test_broken_is_a_metric_once_the_examples_say_how_they_do(tmp_path, trained,
     line = a.llm_line(base, result)
     assert "mse " in line and " -> " in line and "broken" in line
     told = a.llm_effect(base, result) + a.llm_examples(base)
-    assert "Broken:" in told and "- point " in told and told.count("- point ") <= 30
+    assert "Broken:" in told and "- example " in told and told.count("- example ") <= 30
     assert a.llm_examples(measured(a, "test")) == "" and measured(a, "test")["metrics"]["mse"] > 0
     with speak("ca"):
         assert a.metrics()[-1]["label"] == "Exemples espatllats"
