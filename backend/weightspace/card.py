@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import re
 import tomllib
-from dataclasses import dataclass, field
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from .activations import resolve
@@ -11,8 +12,8 @@ from .problem import Problem, near
 
 FILE = "model.toml"
 TASKS = ("classification", "regression", "reconstruction", "other")
-KINDS = ("layers", "python")
-TYPES = ("linear", "activation", "normalization", "dropout")
+KINDS = ("layers", "python", "unknown")  # With "unknown", the layers are known but not how they connect.
+TYPES = ("linear", "convolution", "embedding", "normalization", "activation", "dropout", "other")
 SOURCES = ("recognised", "assumed", "user")
 
 
@@ -139,14 +140,10 @@ _SHAPES = {
 
 
 class _Reader:
-    def __init__(self, toml: str):
-        self.at = _lines(toml)
+    """Checks what a card says. `wrong` says where a mistake is, which depends on where the card comes from."""
 
-    def wrong(self, path: Path, en: str, ca: str) -> Problem:
-        """At the line of `path`, or of the nearest table that holds it."""
-        while path and path not in self.at:
-            path = path[:-1]
-        return _wrong(self.at.get(path, 1), en, ca)
+    def __init__(self, wrong: Callable[[Path, str, str], Problem]):
+        self.wrong = wrong
 
     def table(self, data: dict[str, Any], path: Path, keys: dict[str, str], required: tuple[str, ...]) -> None:
         for k, v in data.items():
@@ -195,6 +192,12 @@ class _Reader:
         layers = [self.layer(x, (*path, "layers", n)) for n, x in enumerate(data.get("layers", []))]
         return Network(kind=data["kind"], layers=layers, entry=data.get("entry", ""))
 
+    def card(self, data: dict[str, Any]) -> Card:
+        self.table(data, (), {"name": "text", "task": "text", "description": "text", "inputs": "texts", "evaluation": "text",
+                              "network": "table"}, ("name", "task", "network"))
+        self.choice(data, (), "task", TASKS)
+        return Card(**{**data, "network": self.network(data["network"])})
+
 
 def read(text: str) -> Card:
     toml = text.removeprefix("\ufeff").replace("\r\n", "\n")
@@ -205,11 +208,41 @@ def read(text: str) -> Card:
         detail = str(e)[:where.start()] if where else str(e)
         line = int(where[1]) if where and where[1] else toml.rstrip().count("\n") + 1
         raise _wrong(line, f"this is not valid TOML ({detail}).", f"això no és TOML vàlid ({detail}).") from None
-    r = _Reader(toml)
-    r.table(data, (), {"name": "text", "task": "text", "description": "text", "inputs": "texts", "evaluation": "text",
-                       "network": "table"}, ("name", "task", "network"))
-    r.choice(data, (), "task", TASKS)
-    return Card(**{**data, "network": r.network(data["network"])})
+    at = _lines(toml)
+
+    def wrong(path: Path, en: str, ca: str) -> Problem:
+        """At the line of `path`, or of the nearest table that holds it."""
+        while path and path not in at:
+            path = path[:-1]
+        return _wrong(at.get(path, 1), en, ca)
+
+    return _Reader(wrong).card(data)
+
+
+def _filled(value: Any) -> Any:
+    """Without the empty values, which are the defaults."""
+    if isinstance(value, dict):
+        return {k: _filled(v) for k, v in value.items() if v not in (None, "", [])}
+    return [_filled(x) if isinstance(x, dict) else x for x in value] if isinstance(value, list) else value
+
+
+def from_dict(data: Any) -> Card:
+    """A card that arrives as JSON, checked like one of a file. Errors name the layer and the key."""
+    def wrong(path: Path, en: str, ca: str) -> Problem:
+        if path[:2] != ("network", "layers") or len(path) < 3:
+            return Problem(f"Card: {en}", f"Fitxa: {ca}", 422)
+        layer = data["network"]["layers"][path[2]]
+        name = f" ({layer['params']})" if isinstance(layer.get("params"), str) and layer["params"] else ""
+        return Problem(f"Layer {path[2] + 1}{name}: {en}", f"Capa {path[2] + 1}{name}: {ca}", 422)
+
+    if not isinstance(data, dict):
+        raise wrong((), "it must be a table.", "ha de ser una taula.")
+    return _Reader(wrong).card(_filled(data))
+
+
+def to_dict(card: Card) -> dict[str, Any]:
+    """With every key, to be sent as JSON."""
+    return asdict(card)
 
 
 _ESCAPES = {'"': '\\"', "\\": "\\\\", "\b": "\\b", "\t": "\\t", "\n": "\\n", "\f": "\\f", "\r": "\\r"}

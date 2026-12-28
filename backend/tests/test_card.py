@@ -1,9 +1,10 @@
+import json
 import random
 import tomllib
 
 import pytest
 
-from weightspace.card import Card, LayerCard, Network, read, write
+from weightspace.card import Card, LayerCard, Network, from_dict, read, to_dict, write
 from weightspace.problem import Problem
 
 HEAD = 'name = "AE"\ntask = "reconstruction"\n'
@@ -70,7 +71,7 @@ def test_only_name_task_and_network_are_required():
     (HEAD + "\n[network]\n", 4, "“kind” is missing.", ""),
     (HEAD + LAYER + "[[network.layers]]\nparams = \"a\"\n", 8, "“type” is missing.", ""),
     ('name = "a"\ntask = "regresion"\n' + LAYER, 2, "“task” cannot be “regresion”. Did you mean “regression”?", "Volies dir «regression»?"),
-    (HEAD + '[network]\nkind = "onnx"\n', 4, "The valid ones are: layers, python.", ""),
+    (HEAD + '[network]\nkind = "onnx"\n', 4, "The valid ones are: layers, python, unknown.", ""),
     (HEAD + LAYER.replace('"linear"', '"liner"'), 6, "Did you mean “linear”?", ""),
     (HEAD + LAYER + 'source = "guessed"\n', 8, "“source” cannot be “guessed”", ""),
     (HEAD + LAYER + 'activation = "tanx("\n', 8, "The activation “tanx(” cannot be used.", "No es pot fer servir l'activació"),
@@ -138,3 +139,42 @@ def test_random_texts_are_written_and_read_back():
         card = Card(name=text, task="other", description=text[::-1], network=Network(kind="layers"))
         assert read(write(card)) == card
         assert tomllib.loads(write(card))["name"] == text
+
+
+def test_an_unknown_network_and_every_type_of_layer():
+    types = ("linear", "convolution", "embedding", "normalization", "other")
+    card = Card(name="x", task="other", network=Network(
+        kind="unknown", layers=[LayerCard(type=t, params=t, source="recognised") for t in types]))
+    assert read(write(card)) == card and from_dict(to_dict(card)) == card
+
+
+@pytest.mark.parametrize("odd", ODD)
+def test_a_card_as_json_is_the_same(odd):
+    card = Card(name=odd, task="other", description=odd, inputs=[odd, ""], evaluation=odd, network=Network(
+        kind="python", entry=odd, layers=[LayerCard(type="linear", params=odd, source="user"), LayerCard(type="dropout")]))
+    assert from_dict(json.loads(json.dumps(to_dict(card)))) == card
+
+
+@pytest.mark.parametrize("change,en,ca", [
+    (lambda d: d.update(task="x"), "Card: “task” cannot be “x”", "Fitxa: «task»"),
+    (lambda d: d.update(nmae=1), "Card: there is no key “nmae”. Did you mean “name”?", "Fitxa: "),
+    (lambda d: d.update(name=""), "Card: “name” is missing.", "falta «name»"),
+    (lambda d: d.update(network=1), "“network” must be a table", "una taula"),
+    (lambda d: d["network"].update(layers=[1]), "a list of tables", ""),
+    (lambda d: d["network"]["layers"][1].update(type="conv"), "Layer 2 (b): “type” cannot be “conv”", "Capa 2 (b): «type»"),
+    (lambda d: d["network"]["layers"][1].update(activation="tanx("), "Layer 2 (b): The activation", "Capa 2 (b): "),
+    (lambda d: d["network"]["layers"][0].pop("params"), "Layer 1: “params” is missing.", "Capa 1: falta «params»"),
+    (lambda d: d["network"]["layers"][0].update(params=3), "Layer 1: “params” must be a text.", ""),
+])
+def test_errors_of_a_card_as_json_name_the_layer_and_key(change, en, ca):
+    data = to_dict(Card(name="x", task="other", network=Network(
+        kind="layers", layers=[LayerCard(type="linear", params="a"), LayerCard(type="linear", params="b")])))
+    change(data)
+    with pytest.raises(Problem) as e:
+        from_dict(data)
+    assert en in e.value.en and ca in e.value.ca and e.value.status == 422, (e.value.en, e.value.ca)
+
+
+def test_a_card_that_is_no_table():
+    with pytest.raises(Problem):
+        from_dict([])
