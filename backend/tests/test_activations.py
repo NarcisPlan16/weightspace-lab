@@ -43,3 +43,14 @@ def test_a_huge_power_does_not_hang():
 def test_the_canonical_form_reads_back():
     long = "x" + "+x" * 99
     assert canonical(canonical(long)) == long and torch.allclose(resolve(canonical(long))(X), 100 * X)
+
+
+@pytest.mark.parametrize("bad", ["x # hola", "(x # c\n + 1)", "x + \\\n 1"])
+def test_formulas_with_comments(bad):
+    with pytest.raises(Problem):
+        canonical(bad)
+
+
+def test_a_formula_on_two_lines_reads_the_same():
+    s = canonical("(x\n + 1)")
+    assert s == "(x + 1)" and torch.equal(resolve(s)(torch.ones(1)), torch.full((1,), 2.0))

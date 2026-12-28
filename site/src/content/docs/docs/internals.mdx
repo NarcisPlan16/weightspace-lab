@@ -6,7 +6,7 @@ import Mermaid from '../../../components/Mermaid.astro';
 
 Frontend in React and TypeScript (Vite). Backend in Python with FastAPI and PyTorch. The computation happens in the backend.
 
-<Mermaid label="Component diagram" code={"flowchart LR\n  UI[React interface] -->|/api| APP[app.py]\n  APP --> STORE[store.py: patches and versions]\n  APP --> ROUNDS[rounds.py / arch_rounds.py]\n  APP --> LIB[library.py]\n  LIB --> PROTO[protocol.py / template.py / worker.py]\n  ROUNDS --> PROTO\n  STORE --> ADAPT[adapters.py]\n  ROUNDS --> ADAPT\n  ROUNDS --> LLM[llm.py]\n  ADAPT --> TRAIN[training.py / activations.py]\n  STORE --> DATA[(data/)]\n  LLM --> EXT[Claude, Ollama or OpenAI-compatible]"} />
+<Mermaid label="Component diagram" code={"flowchart LR\n  UI[React interface] -->|/api| APP[app.py]\n  APP --> STORE[store.py: patches and versions]\n  APP --> ROUNDS[rounds.py]\n  APP --> LIB[library.py]\n  LIB --> PROTO[protocol.py / template.py / worker.py]\n  ROUNDS --> PROTO\n  STORE --> ADAPT[adapters.py]\n  ROUNDS --> ADAPT\n  ROUNDS --> LLM[llm.py]\n  ADAPT --> ACT[activations.py]\n  STORE --> DATA[(data/)]\n  LLM --> EXT[Claude, Ollama or OpenAI-compatible]"} />
 
 ## Backend modules (`backend/weightspace`)
 
@@ -16,7 +16,7 @@ Frontend in React and TypeScript (Vite). Backend in Python with FastAPI and PyTo
 | `store.py` | Shared core: validate patches, versions, save and export models. |
 | `adapters.py` | What is specific to each family of models, and the registry of families. For now, `MLP2D`. |
 | `blocks.py` | The model as nested blocks: groups the layers and folds the repeated ones. |
-| `llm.py` | Connection to the LLMs, and the instructions and reply format of architectures. |
+| `llm.py` | Connection to the LLMs. |
 | `protocol.py` | What a protocol is, the conversation of a round, and the validation of a proposal. |
 | `context.py` | What a protocol can know of a round, and the template fields. |
 | `template.py` | Protocols written as `protocol.md`. |
@@ -26,14 +26,11 @@ Frontend in React and TypeScript (Vite). Backend in Python with FastAPI and PyTo
 | `storage.py` | The log of proposals: what there is, what is locked and what is deleted. |
 | `settings.py` | What the user chooses for the whole app. |
 | `rounds.py` | Weight rounds and automatic iteration, and the check for repeated proposals. |
-| `arch_rounds.py` | The same for architectures. |
 | `tools.py` | The queries and trials: read, stats, top neurons, activations and try. |
-| `architecture.py` | Validation and size of the layers. |
 | `maps.py` | Summary of a large matrix by zones, and the zones where two matrices differ. |
 | `edits.py` | The statements that change blocks of weights: parsing, checking and applying them. |
 | `compact.py` | Weights as integers with a scale, and the token estimate. |
 | `activations.py` | Activations by name or by formula. |
-| `training.py` | Training, stopping and verdict. |
 | `jobs.py` | Long jobs with progress and cancellation. |
 | `problem.py` | Errors that are explained to the user, in both languages. |
 | `i18n.py` | Language of each request, from `Accept-Language`. |
@@ -50,7 +47,7 @@ A version stores its changes and those of the versions it comes from. The weight
 
 A whole matrix is an operation with `"op": "matrix"`: it has no `value`, and `ref` is the SHA-256 digest of the matrix, which names its file in `data/versions/<model>/matrices`. Keep that folder next to the versions. Until it is saved it is in `data/drafts/matrices`, and `data/drafts/held.json` notes what each page, browser and iteration uses, so that it is not deleted: matrices, base versions (`base:`) and entries of the log (`log:`). A version with such an operation has `"format": 3`. An older app does not check the format of what it opens, so do not open these versions with it. From 0.3.0 the app refuses formats newer than the ones it knows. A version that comes from another has `"format": 4` and a `trace`: every step since the original, with its `id`, `name`, `created` and changes. It can be rebuilt without the others, and `parent` only says where it comes from. Versions from before the trace are left as they are until one they come from is deleted: then the trace is added, after checking that it gives exactly the same weights. `last.json` keeps the last number used. Each version records the model's SHA-256: if the file changes, it is not loaded. It also records the app that saved it, in `app_version`; older files do not have it.
 
-Each family decides what an exported file carries. The 2D MLP exports in format 2, with its data. Every export adds `exported`: the model, SHA-256, version and date it comes from, and `app_version`. An export without data can only be reopened if the family's loader accepts it. The origin of an architecture (`origin`) is only kept when exporting the original, because its results do not hold for other weights.
+Each family decides what an exported file carries. The 2D MLP exports in format 2, with its data. Every export adds `exported`: the model, SHA-256, version and date it comes from, and `app_version`. An export without data can only be reopened if the family's loader accepts it. The `origin` of a model created from an architecture proposal (version 0.3.0 or earlier) is only kept when exporting the original, because its results do not hold for other weights.
 
 ## Proposals
 
@@ -59,11 +56,11 @@ Every LLM reply, valid or not, is a JSON file in `data/proposals`:
 | Field | Contents |
 |---|---|
 | `sent`, `reply` | The request and the literal reply. |
-| `mode`, `base`, `model_sha256` | Weights or architecture, and what it starts from. |
+| `mode`, `base`, `model_sha256` | `weights` (`architecture` in old proposals), and what it starts from. |
 | `app_version` | Version of the app that asked. |
 | `error` | Why it is invalid, or `null`. |
-| `results` | Every measurement on validation: the changes or layers evaluated and the result. |
-| `protocol`, `system` | Weights only: a copy of the protocol (`id`, `name`, `sha256` and `files`) and the system text sent. |
+| `results` | Every measurement on validation: what was evaluated and the result. |
+| `protocol`, `system` | A copy of the protocol (`id`, `name`, `sha256` and `files`) and the system text sent. |
 | `tools`, `steps` | Only in rounds with queries and trials: the budget, and each step with what was asked, the answer and the literal reply. |
 
 Nothing from the test set is ever stored there. Old proposals, without these fields, can still be read. The API does not return `reply` during rounds: it only appears in saved versions and models.
@@ -79,13 +76,11 @@ The core (`app.py`, `store.py`, `rounds.py`) only knows the interfaces in `adapt
 | `view()` | Fixed data for the evaluation panel. The 2D MLP gives `points` and `bounds`. |
 | `evaluate(state, split)` | Yields progress and returns the result for `val` or `test`. |
 | `metrics()`, `score(...)` | What can be a criterion of the automatic iteration, and its value. |
-| `brief(result)` | The figures kept in the proposal log and in the origin. The 2D MLP keeps `total`, `correct` and `loss`. |
+| `brief(result)` | The figures kept in the proposal log. The 2D MLP keeps `total`, `correct` and `loss`. |
 | `llm_task`, `llm_examples`, `llm_effect`, `llm_line` | What the LLM reads, in English. The core adds the weights. |
 | `export(state, note, origin)` | The exported file. The family decides whether the data goes in. |
 
 A family whose LLM can query and try implements `Inspectable`: `part_ids` (the two halves of validation), `exploration`, `activations`, `influence` and `evaluate(state, split, part)`. What the LLM reads must only come from the exploration half.
-
-A family that also takes architecture proposals implements `Trainable`: `layers`, `with_network`, `train`, `arch_metrics`, `arch_context`, `arch_line`, `arch_effect`, `test_of`, `verdict` and `tied`. Without it, the model is described with `trainable: false`, the interface does not offer architectures and those requests get a 422.
 
 To add a family:
 
@@ -105,7 +100,7 @@ To add a family:
 | `POST /api/storage/{kind}/delete` | Deletes what `ids` lists. With `dry`, it only says what it would free. |
 | `POST /api/drafts/free` | Deletes the unsaved matrices that nobody uses. |
 | `GET /api/models` | List of models. |
-| `POST /api/models/example` | Trains the example MLP. |
+| `POST /api/models/example` | Copies the example MLP, already trained, if it is not there. |
 | `GET /api/models/{name}` | Family, structure, data, metrics and versions. |
 | `GET /api/models/{name}/versions/{vid}/params/{param}` | Piece of a matrix. |
 | `GET /api/models/{name}/versions/{vid}/params/{param}/map` | Mean and largest absolute value of a matrix by zones. `rows` and `cols`, from 1 to 64, set how many. |
@@ -113,8 +108,6 @@ To add a family:
 | `POST /api/models/{name}/evaluate` | Evaluates a patch. |
 | `POST /api/models/{name}/diff` | Which weights a patch or a version changes, by parameter and zone. |
 | `POST /api/models/{name}/versions` | Saves a version. |
-| `POST /api/models/{name}/train` | Trains an architecture. |
-| `POST /api/models/{name}/architectures` | Saves an architecture as a model. |
 | `GET /api/models/{name}/matrices/{ref}` | Piece of a proposed matrix. |
 | `GET /api/models/{name}/matrices/{ref}/map` | The same matrix by zones. |
 | `GET /api/protocols` | List of protocols. |
@@ -125,7 +118,7 @@ To add a family:
 | `POST /api/models/{name}/protocols/{pid}/preview` | The exact request, without sending it. |
 | `POST /api/models/{name}/protocols/{pid}/read` | Reading test of a reply. |
 | `GET /api/llm` | Available providers and models. |
-| `POST /api/models/{name}/preview` | Prepares the request to the LLM without sending it. |
+| `POST /api/models/{name}/preview` | Prepares the request to the LLM without sending it. `mode` can only be `weights`, the default. |
 | `POST /api/previews/{pid}/send` | Sends a request. |
 | `POST /api/previews/{pid}/start` | Starts the automatic iteration. |
 | `GET /api/models/{name}/run` | Latest iteration of the model. |

@@ -5,18 +5,16 @@ from collections.abc import Generator
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
-import numpy as np
 import torch
 from torch import nn
 
 from .activations import resolve
-from .architecture import CEILING, Layers, describe, params
 from .blocks import outline
-from .i18n import speak, tr
+from .i18n import tr
 from .problem import Problem
-from .training import BROKEN, Recipe, fit, initial, tied, verdict
 
 State = dict[str, torch.Tensor]
+Layers = list[dict[str, Any]]  # The hidden ones: `units` and `activation`.
 Steps = Generator[float, None, dict[str, Any]]
 
 
@@ -49,26 +47,6 @@ class Adapter(Protocol):
         """The same in one line."""
     def export(self, state: State, note: str, origin: dict[str, Any] | None) -> dict[str, Any]:
         """The file of this model with other weights. The family decides whether it carries the data."""
-
-
-@runtime_checkable
-class Trainable(Adapter, Protocol):
-    """A family that also takes architecture proposals."""
-
-    layers: Layers
-
-    def with_network(self, layers: Layers, state: State, note: str, origin: dict[str, Any] | None) -> dict[str, Any]:
-        """The file of a new model with another network and the same data."""
-    def train(self, layers: Layers, recipe: Recipe) -> Steps: ...
-    def arch_metrics(self) -> list[dict[str, Any]]: ...
-    def arch_context(self) -> str: ...
-    def arch_line(self, t: dict[str, Any], known: bool = True) -> str: ...
-    def arch_effect(self, t: dict[str, Any], ref: dict[str, Any] | None = None, known: bool = True) -> str: ...
-    def test_of(self, t: dict[str, Any]) -> dict[str, Any]: ...
-    def verdict(self, new: dict[str, Any], ref: dict[str, Any]) -> dict[str, Any]:
-        """Whether a trained network is better, worse or tied with another."""
-    def tied(self, a: dict[str, Any], b: dict[str, Any], metric: str) -> bool:
-        """Whether two trained networks differ on the main metric by no more than chance."""
 
 
 @runtime_checkable
@@ -106,7 +84,8 @@ class MLP2D:
         self.origin: dict[str, Any] | None = blob.get("origin")
         self.state: State = blob["state"]
         self.data: dict[str, tuple[torch.Tensor, torch.Tensor]] = blob["data"]
-        self.note: str = blob.get("note", "")
+        note = blob.get("note", "")
+        self.note: dict[str, str] = note if isinstance(note, dict) else {"en": note, "ca": note}  # The example has both.
         x = torch.cat([self.data["val"][0], self.data["test"][0]])
         lo, hi = x.min(0).values - 0.3, x.max(0).values + 0.3
         self.bounds = [round(v, 3) for v in (*lo.tolist(), *hi.tolist())]
@@ -192,47 +171,6 @@ class MLP2D:
             raise Problem(*NOT_FINITE, 422)
         return values
 
-    def train(self, layers: Layers, recipe: Recipe) -> Steps:
-        """Trains an architecture from scratch, once per seed. Validation only measures."""
-        if "train" not in self.data:
-            raise Problem("This model has no training points, so no architecture can be trained on it.",
-                          "Aquest model no porta punts d'entrenament, i no s'hi pot entrenar cap arquitectura.", 422)
-        layers = [{"units": x["units"], "activation": x["activation"]} for x in layers]
-        net = MLP2D(self.with_network(layers, {}, "", None))
-        (x, y), (vx, vy) = self.data["train"], self.data["val"]
-        loss = nn.functional.binary_cross_entropy_with_logits
-        runs, states = [], []
-        for seed in range(recipe.seeds):
-            steps = fit(net._logits, initial(net.sizes, seed), x, y, recipe)
-            while True:
-                try:
-                    done = next(steps)
-                except StopIteration as end:
-                    state, step = end.value
-                    break
-                yield 0.97 * (seed + done) / recipe.seeds
-            with torch.no_grad():
-                out = net._logits(state, vx)
-                run = {"seed": seed, "step": step, "correct": int(((out >= 0) == (vy > 0)).sum()),
-                       "loss": round(float(loss(out.double(), vy.double())), 6),
-                       "train_loss": round(float(loss(net._logits(state, x).double(), y.double())), 6)}
-            if not np.isfinite([run["loss"], run["train_loss"]]).all():
-                raise Problem(*BROKEN, 422)
-            runs.append(run)
-            states.append(state)
-        # The network shown is the median one, not the best, so as not to reward luck.
-        median = sorted(range(len(runs)), key=lambda i: runs[i]["loss"])[(len(runs) - 1) // 2]
-        steps = net.evaluate(states[median], "val")
-        while True:
-            try:
-                yield 0.97 + 0.03 * next(steps)
-            except StopIteration as end:
-                val = end.value
-                break
-        hits = [r["correct"] for r in runs]
-        return {"layers": layers, "params": params(layers, net.sizes[0], net.sizes[-1]), "runs": runs, "low": min(hits),
-                "high": max(hits), "median": median, "state": states[median], "val": val}
-
     def structure(self) -> dict[str, Any]:
         n = len(self.sizes) - 1
         layers = []
@@ -256,7 +194,7 @@ class MLP2D:
             "tree": outline(layers, "series"),
             "flow": "series",
             "params": sum(x["params"] for x in layers),
-            "note": self.note,
+            "note": tr(self.note["en"], self.note["ca"]),
         }
 
     def view(self) -> dict[str, Any]:
@@ -269,12 +207,6 @@ class MLP2D:
 
     def brief(self, result: dict[str, Any]) -> dict[str, Any]:
         return {k: result[k] for k in ("correct", "total", "loss")}
-
-    def verdict(self, new: dict[str, Any], ref: dict[str, Any]) -> dict[str, Any]:
-        return verdict(new, ref, self.data["val"][1].tolist())
-
-    def tied(self, a: dict[str, Any], b: dict[str, Any], metric: str) -> bool:
-        return tied(a, b, metric, self.data["val"][1].tolist())
 
     @torch.no_grad()
     def evaluate(self, state: State, split: str, part: str | None = None) -> Steps:
@@ -318,18 +250,6 @@ class MLP2D:
              "max": len(self.data["val"][1]), "integer": True, "example": 3},
         ]
 
-    def arch_metrics(self) -> list[dict[str, Any]]:
-        """The validation ones and, as the architecture changes, size and what is gained or lost against the reference."""
-        cut = {"unit": "%", "better": "max", "min": 0, "max": 100, "integer": False, "example": 50}
-        return [*self.metrics(),
-                {"id": "params", "label": tr("Parameters", "Paràmetres"), "unit": "", "better": "min", "min": 1, "max": CEILING,
-                 "integer": True, "example": 40},
-                {"id": "params_cut", "label": tr("Parameter reduction", "Reducció de paràmetres"), **cut},
-                {"id": "ops_cut", "label": tr("Reduction in operations per prediction", "Reducció d'operacions per predicció"), **cut},
-                {"id": "drop", "label": tr("Accuracy lost against the reference", "Precisió perduda respecte de la referència"),
-                 "unit": "p. p.", "better": "min",
-                 "min": 0, "max": 100, "integer": False, "example": 1}]
-
     def score(self, metric: str, base: dict[str, Any], result: dict[str, Any]) -> float:
         if metric == "loss":
             return result["loss"]
@@ -368,41 +288,6 @@ class MLP2D:
                           f"Broken ({len(broken)}): {self._points(broken, 60)}",
                           f"Still wrong ({len(still)}): {self._points(still, 60)}"])
 
-    def arch_context(self) -> str:
-        n = {k: len(v[1]) for k, v in self.data.items()}
-        return ("Task: classify points (x, y) into classes 0 and 1 with an MLP with 2 inputs and 1 sigmoid output.\n"
-                f"Data: {n.get('train', 0)} points to train and {n['val']} for validation. "
-                "All results are on validation.")
-
-    def arch_line(self, t: dict[str, Any], known: bool = True) -> str:
-        """The result of training an architecture, in one line. With `known` false it does not say which one it is."""
-        r = t["runs"][t["median"]]
-        hits = f"{t['low']}" if t["low"] == t["high"] else f"between {t['low']} and {t['high']}"
-        with speak("en"):
-            name = f"{describe(t['layers'])}, {t['params']} parameters: " if known else ""
-        return (f"{name}{hits} correct out of {t['val']['total']} depending on the seed; loss {r['train_loss']:.4g} on training "
-                f"and {r['loss']:.4g} on validation")
-
-    def arch_effect(self, t: dict[str, Any], ref: dict[str, Any] | None = None, known: bool = True) -> str:
-        y = self.data["val"][1].tolist()
-        lines = [self.arch_line(t, known) + ".", "Validation points as (x, y, true class):"]
-        if ref:
-            fixed, broken, _ = self._diff(ref["val"], t["val"])
-            lines += [f"Fixed compared with the reference ({len(fixed)}): {self._points(fixed, 40)}",
-                      f"Broken compared with the reference ({len(broken)}): {self._points(broken, 40)}"]
-        wrong = [i for i, p in enumerate(t["val"]["pred"]) if p != y[i]]
-        return "\n".join([*lines, f"Misclassified ({len(wrong)}): {self._points(wrong, 60)}"])
-
-    def test_of(self, t: dict[str, Any]) -> dict[str, Any]:
-        """The test result of a trained architecture. Only measured on saving."""
-        net = MLP2D(self.with_network(t["layers"], t["state"], "", None))
-        steps = net.evaluate(t["state"], "test")
-        while True:
-            try:
-                next(steps)
-            except StopIteration as end:
-                return end.value
-
     def _activations(self) -> str:
         acts = [x["activation"] for x in self.layers]
         if len(set(acts)) == 1:
@@ -432,46 +317,12 @@ class MLP2D:
 FAMILIES: dict[str, type] = {FORMAT: MLP2D, FORMAT_2: MLP2D}  # The `format` of a file says which class opens it.
 
 
+EXAMPLE = Path(__file__).parent / "examples" / "mlp-2d.pt"  # Trained beforehand, with room for improvement on purpose.
+
+
 def load_model(path: Path) -> Adapter:
     blob = torch.load(path, map_location="cpu", weights_only=True)
     kind = blob.get("format") if isinstance(blob, dict) else None
     if not isinstance(kind, str) or kind not in FAMILIES:
         raise ValueError("The file is not a model of a known family.")
     return FAMILIES[kind](blob)
-
-
-def moons(n: int, noise: float, rng: np.random.Generator) -> tuple[torch.Tensor, torch.Tensor]:
-    t = rng.uniform(0, np.pi, n)
-    y = np.arange(n) % 2
-    x = np.where(y == 0, np.cos(t), 1 - np.cos(t))
-    z = np.where(y == 0, np.sin(t), 0.5 - np.sin(t))
-    pts = np.stack([x, z], 1) + rng.normal(0, noise, (n, 2))
-    return torch.tensor(pts, dtype=torch.float32), torch.tensor(y, dtype=torch.int64)
-
-
-def train_example(path: Path, seed: int = 7, steps: int = 150) -> None:
-    """Trains the example MLP. It stops early on purpose, to leave room for improvement."""
-    rng = np.random.default_rng(seed)
-    data = {"train": moons(400, 0.2, rng), "val": moons(200, 0.2, rng), "test": moons(200, 0.2, rng)}
-    sizes = [2, 8, 8, 1]
-    gen = torch.Generator().manual_seed(seed)
-    state: State = {}
-    for i in range(1, len(sizes)):
-        a, b = sizes[i - 1], sizes[i]
-        state[f"capa{i}.weight"] = torch.randn(b, a, generator=gen) / a**0.5
-        state[f"capa{i}.bias"] = torch.zeros(b)
-    blob = {"format": FORMAT, "sizes": sizes, "activation": "tanh", "state": state, "data": data,
-            "note": tr(f"Example MLP trained for {steps} steps on synthetic data (two moons, seed {seed}).",
-                       f"MLP d'exemple entrenat {steps} passos amb dades sintètiques (dues llunes, llavor {seed}).")}
-    model = MLP2D(blob)
-    for p in state.values():
-        p.requires_grad_(True)
-    opt = torch.optim.SGD(list(state.values()), lr=0.1)
-    x, y = data["train"]
-    for _ in range(steps):
-        opt.zero_grad()
-        nn.functional.binary_cross_entropy(model._forward(state, x), y.float()).backward()
-        opt.step()
-    blob["state"] = {k: v.detach().clone() for k, v in state.items()}
-    path.parent.mkdir(parents=True, exist_ok=True)
-    torch.save(blob, path)

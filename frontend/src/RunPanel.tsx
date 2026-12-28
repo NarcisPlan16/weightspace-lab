@@ -10,11 +10,10 @@ export default function RunPanel({ run, here }: { run: Run; here: boolean }) {
   const [error, setError] = useState('')
   const live = run.status === 'running', { limits, tokens } = run
   const invalid = run.rounds.filter(r => r.error)
-  const design = run.mode === 'architecture'
   const of = (now: string, max: string | null) => max ? `${now} ${t('of', 'de')} ${max}` : now
   const met = (ok: boolean) => ok ? t('met', 'es compleix') : t('not met', 'no es compleix')
   return (
-    <section className="run" aria-label={design ? t('Automatic architecture iteration', "Iteració automàtica d'arquitectures") : t('Automatic weight iteration', 'Iteració automàtica de pesos')}>
+    <section className="run" aria-label={t('Automatic weight iteration', 'Iteració automàtica de pesos')}>
       <div className="run-head">
         <h3>{live ? `${t('Iterating, round', 'Iterant, ronda')} ${Math.min(run.total + 1, limits.rounds ?? Infinity)}` : t('Iteration finished', 'Iteració acabada')}</h3>
         {live && <button className="btn" onClick={() => void call(`/runs/${run.id}/stop`, undefined, 'POST').catch(e => setError(e.message))}><Square size={14} aria-hidden />{t('Stop', 'Atura')}</button>}
@@ -36,9 +35,8 @@ export default function RunPanel({ run, here }: { run: Run; here: boolean }) {
         <p className="muted small">{marginNote()}</p>
       </>}
       {run.warning && <p className="warn" role="status"><TriangleAlert size={16} aria-hidden />{run.warning}</p>}
-      {!live && <p>{run.best === null ? design
-        ? t('No round improved on the reference, and the proposal has not changed.', 'Cap ronda no ha millorat la referència, i la proposta no ha canviat.')
-        : t('No round improved on the starting point, and the patch has not changed.', 'Cap ronda no ha millorat el punt de partida, i la millora no ha canviat.')
+      {!live && <p>{run.best === null
+        ? t('No round improved on the starting point, and the patch has not changed.', 'Cap ronda no ha millorat el punt de partida, i la millora no ha canviat.')
         : t(`The best is round ${run.best} of this iteration.`, `La millor és la ronda ${run.best} d'aquesta iteració.`)}
         {run.best !== null && run.tools && t(' The criteria are measured on the confirmation half, which the LLM has not seen. The result that counts is the test one, computed on saving.',
           " Els criteris es mesuren amb la meitat de confirmació, que l'LLM no ha vist. El resultat que compta és el de la prova, que es calcula en desar.")}

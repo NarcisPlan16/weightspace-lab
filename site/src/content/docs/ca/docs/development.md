@@ -34,7 +34,7 @@ Vite redirigeix `/api` al backend.
 
 ## Prova amb un LLM real
 
-`backend/scripts/llm_trial.py` entrena un MLP 2-256-256-256-1, n'espatlla tres còpies de manera coneguda i demana a Claude que les repari, un cop amb tots els pesos a la petició i un altre amb consultes i proves. Gasta crèdit de l'API, i per això demana un límit:
+`backend/scripts/llm_trial.py` entrena un MLP 2-256-256-256-1, n'espatlla tres còpies de manera coneguda i demana a Claude que les repari, un cop amb tots els pesos a la petició i un altre amb consultes i proves. Entrena amb `backend/scripts/recipe.py`, que l'aplicació no fa servir. Gasta crèdit de l'API, i per això demana un límit:
 
 ```powershell
 .venv\Scripts\python backend\scripts\llm_trial.py --estimate     # mida de les peticions; no s'envia res

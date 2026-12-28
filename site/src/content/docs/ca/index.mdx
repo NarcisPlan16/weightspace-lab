@@ -27,7 +27,7 @@ import Releases from '../../../components/Releases.astro';
 
 <Releases latest />
 
-Cada edició és una versió reversible i l'original no es toca mai. També pots demanar a l'LLM una altra arquitectura, entrenar-la aquí i comparar-la amb l'actual.
+Cada edició és una versió reversible i l'original no es toca mai.
 
 Aquesta primera versió treballa amb un MLP de classificació 2D.
 
@@ -62,7 +62,7 @@ cd ..\backend
 python -m uvicorn --factory weightspace.app:create_app --port 8000
 ```
 
-Obre http://localhost:8000. La primera vegada, l'aplicació t'ofereix entrenar l'MLP d'exemple.
+Obre http://localhost:8000. La primera vegada, l'aplicació t'ofereix obrir l'MLP d'exemple, que ja ve entrenat.
 
 Per connectar Claude, Ollama o un servidor compatible amb l'API d'OpenAI, consulta [Instal·lació](/weightspace-lab/ca/docs/installation/#connectar-un-llm).
 
@@ -72,7 +72,6 @@ Per connectar Claude, Ollama o un servidor compatible amb l'API d'OpenAI, consul
 - [Explorador de pesos](/weightspace-lab/ca/docs/weight-explorer/): inspeccionar, editar, avaluar i desar.
 - [Iterar amb un LLM](/weightspace-lab/ca/docs/iterate-with-llm/): ronda a ronda o en automàtic.
 - [Protocols d'intercanvi amb l'LLM](/weightspace-lab/ca/docs/protocols/): què rep l'LLM i com es llegeix la resposta.
-- [Arquitectures](/weightspace-lab/ca/docs/architectures/): demanar, entrenar i comparar una altra xarxa.
 - [Versions](/weightspace-lab/ca/docs/releases/): versions publicades i descàrregues.
 - [Disseny intern](/weightspace-lab/ca/docs/internals/) i [Desenvolupament](/weightspace-lab/ca/docs/development/): per al codi.
 

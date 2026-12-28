@@ -6,7 +6,7 @@ import Mermaid from '../../../../components/Mermaid.astro';
 
 Frontend en React i TypeScript (Vite). Backend en Python amb FastAPI i PyTorch. El càlcul es fa al backend.
 
-<Mermaid label="Diagrama dels components" code={"flowchart LR\n  UI[Interfície React] -->|/api| APP[app.py]\n  APP --> STORE[store.py: millores i versions]\n  APP --> ROUNDS[rounds.py / arch_rounds.py]\n  APP --> LIB[library.py]\n  LIB --> PROTO[protocol.py / template.py / worker.py]\n  ROUNDS --> PROTO\n  STORE --> ADAPT[adapters.py]\n  ROUNDS --> ADAPT\n  ROUNDS --> LLM[llm.py]\n  ADAPT --> TRAIN[training.py / activations.py]\n  STORE --> DATA[(data/)]\n  LLM --> EXT[Claude, Ollama o compatible amb OpenAI]"} />
+<Mermaid label="Diagrama dels components" code={"flowchart LR\n  UI[Interfície React] -->|/api| APP[app.py]\n  APP --> STORE[store.py: millores i versions]\n  APP --> ROUNDS[rounds.py]\n  APP --> LIB[library.py]\n  LIB --> PROTO[protocol.py / template.py / worker.py]\n  ROUNDS --> PROTO\n  STORE --> ADAPT[adapters.py]\n  ROUNDS --> ADAPT\n  ROUNDS --> LLM[llm.py]\n  ADAPT --> ACT[activations.py]\n  STORE --> DATA[(data/)]\n  LLM --> EXT[Claude, Ollama o compatible amb OpenAI]"} />
 
 ## Mòduls del backend (`backend/weightspace`)
 
@@ -16,7 +16,7 @@ Frontend en React i TypeScript (Vite). Backend en Python amb FastAPI i PyTorch. 
 | `store.py` | Nucli comú: validar millores, versions, desar i exportar models. |
 | `adapters.py` | El que és propi de cada família de models, i el registre de famílies. Ara, `MLP2D`. |
 | `blocks.py` | El model en blocs dins de blocs: agrupa les capes i plega les repetides. |
-| `llm.py` | Connexió amb els LLM, i instruccions i format de resposta de les arquitectures. |
+| `llm.py` | Connexió amb els LLM. |
 | `protocol.py` | Què és un protocol, la conversa d'una ronda i la validació d'una proposta. |
 | `context.py` | El que un protocol pot saber d'una ronda, i els camps de les plantilles. |
 | `template.py` | Els protocols escrits com a `protocol.md`. |
@@ -26,14 +26,11 @@ Frontend en React i TypeScript (Vite). Backend en Python amb FastAPI i PyTorch. 
 | `storage.py` | El registre de propostes: què hi ha, què està bloquejat i què s'esborra. |
 | `settings.py` | El que l'usuari tria per a tota l'app. |
 | `rounds.py` | Rondes i iteració automàtica de pesos, i control de propostes repetides. |
-| `arch_rounds.py` | El mateix per a arquitectures. |
 | `tools.py` | Les consultes i les proves: llegir, xifres, neurones influents, activacions i provar. |
-| `architecture.py` | Validació i mida de les capes. |
 | `maps.py` | Resum d'una matriu gran per zones, i zones on dues matrius difereixen. |
 | `edits.py` | Les sentències que canvien blocs de pesos: llegir-les, comprovar-les i aplicar-les. |
 | `compact.py` | Pesos com a enters amb escala, i estimació de tokens. |
 | `activations.py` | Activacions per nom o per fórmula. |
-| `training.py` | Entrenament, parada i veredicte. |
 | `jobs.py` | Feines llargues amb progrés i cancel·lació. |
 | `problem.py` | Errors que s'expliquen a l'usuari, en els dos idiomes. |
 | `i18n.py` | Idioma de cada petició, a partir de `Accept-Language`. |
@@ -50,7 +47,7 @@ Una versió guarda els seus canvis i els de les versions d'on ve. Els pesos es r
 
 Una matriu sencera és una operació amb `"op": "matrix"`: no té `value`, i `ref` és el resum SHA-256 de la matriu, que dona nom al seu fitxer a `data/versions/<model>/matrices`. Conserva aquesta carpeta al costat de les versions. Fins que no es desa és a `data/drafts/matrices`, i `data/drafts/held.json` anota què fa servir cada pàgina, navegador i iteració, perquè no s'esborri: matrius, versions de partida (`base:`) i entrades del registre (`log:`). Una versió amb una operació així té `"format": 3`. Una aplicació anterior no comprova el format del que obre; per tant, no hi obris aquestes versions. A partir de la 0.3.0, l'aplicació rebutja els formats més nous que els que coneix. Una versió que ve d'una altra té `"format": 4` i una `trace`: tots els passos des de l'original, amb `id`, `name`, `created` i els canvis. Es pot reconstruir sense les altres, i `parent` només diu d'on ve. Les versions anteriors a la traça es deixen com són fins que se n'esborra una d'on venen: llavors s'hi afegeix la traça, després de comprovar que dona exactament els mateixos pesos. `last.json` conserva l'últim número fet servir. Cada versió anota el SHA-256 del model: si el fitxer canvia, no es carrega. També anota l'aplicació que l'ha desat, a `app_version`; els fitxers antics no el tenen.
 
-Cada família decideix què porta un fitxer exportat. L'MLP 2D exporta en el format 2, amb les dades. Tota exportació hi afegeix `exported`: model, SHA-256, versió i data d'on surt, i `app_version`. Una exportació sense dades només es pot tornar a obrir si el carregador de la família l'accepta. L'origen d'una arquitectura (`origin`) només es conserva en exportar l'original, perquè els seus resultats no valen per a uns altres pesos.
+Cada família decideix què porta un fitxer exportat. L'MLP 2D exporta en el format 2, amb les dades. Tota exportació hi afegeix `exported`: model, SHA-256, versió i data d'on surt, i `app_version`. Una exportació sense dades només es pot tornar a obrir si el carregador de la família l'accepta. L'`origin` d'un model creat a partir d'una proposta d'arquitectura (versió 0.3.0 o anterior) només es conserva en exportar l'original, perquè els seus resultats no valen per a uns altres pesos.
 
 ## Propostes
 
@@ -59,11 +56,11 @@ Cada resposta de l'LLM, vàlida o no, és un JSON a `data/proposals`:
 | Camp | Contingut |
 |---|---|
 | `sent`, `reply` | La petició i la resposta literal. |
-| `mode`, `base`, `model_sha256` | Pesos o arquitectura, i d'on parteix. |
+| `mode`, `base`, `model_sha256` | `weights` (`architecture` a les propostes antigues), i d'on parteix. |
 | `app_version` | Versió de l'aplicació que l'ha demanada. |
 | `error` | Per què no és vàlida, o `null`. |
-| `results` | Cada mesura a validació: els canvis o les capes que s'han avaluat i el resultat. |
-| `protocol`, `system` | Només pesos: una còpia del protocol (`id`, `name`, `sha256` i `files`) i el text de sistema enviat. |
+| `results` | Cada mesura a validació: què s'ha avaluat i el resultat. |
+| `protocol`, `system` | Una còpia del protocol (`id`, `name`, `sha256` i `files`) i el text de sistema enviat. |
 | `tools`, `steps` | Només a les rondes amb consultes i proves: el pressupost, i cada pas amb el que s'ha demanat, la resposta i el text literal de l'LLM. |
 
 No s'hi guarda mai res de la prova. Les propostes antigues, sense aquests camps, es continuen llegint. L'API no retorna `reply` durant les rondes: només surt a les versions i als models desats.
@@ -79,13 +76,11 @@ El nucli (`app.py`, `store.py`, `rounds.py`) només coneix les interfícies d'`a
 | `view()` | Dades fixes del panell d'avaluació. L'MLP 2D dona `points` i `bounds`. |
 | `evaluate(state, split)` | Va informant del progrés i torna el resultat de `val` o `test`. |
 | `metrics()`, `score(...)` | Què pot ser un criteri de la iteració automàtica, i quant val. |
-| `brief(result)` | Les xifres que es desen al registre de propostes i a l'origen. L'MLP 2D desa `total`, `correct` i `loss`. |
+| `brief(result)` | Les xifres que es desen al registre de propostes. L'MLP 2D desa `total`, `correct` i `loss`. |
 | `llm_task`, `llm_examples`, `llm_effect`, `llm_line` | El que llegeix l'LLM, en anglès. Els pesos els afegeix el nucli. |
 | `export(state, note, origin)` | El fitxer exportat. La família decideix si hi van les dades. |
 
 Una família amb què l'LLM pugui consultar i provar implementa `Inspectable`: `part_ids` (les dues meitats de la validació), `exploration`, `activations`, `influence` i `evaluate(state, split, part)`. El que llegeix l'LLM només pot sortir de la meitat d'exploració.
-
-Una família que també admet propostes d'arquitectura implementa `Trainable`: `layers`, `with_network`, `train`, `arch_metrics`, `arch_context`, `arch_line`, `arch_effect`, `test_of`, `verdict` i `tied`. Sense això, el model es descriu amb `trainable: false`, la interfície no ofereix arquitectures i aquestes peticions reben un 422.
 
 Per afegir una família:
 
@@ -105,7 +100,7 @@ Per afegir una família:
 | `POST /api/storage/{kind}/delete` | Esborra el que digui `ids`. Amb `dry`, només diu què alliberaria. |
 | `POST /api/drafts/free` | Esborra les matrius sense desar que ningú no fa servir. |
 | `GET /api/models` | Llista de models. |
-| `POST /api/models/example` | Entrena l'MLP d'exemple. |
+| `POST /api/models/example` | Copia l'MLP d'exemple, ja entrenat, si no hi és. |
 | `GET /api/models/{name}` | Família, estructura, dades, mètriques i versions. |
 | `GET /api/models/{name}/versions/{vid}/params/{param}` | Fragment d'una matriu. |
 | `GET /api/models/{name}/versions/{vid}/params/{param}/map` | Mitjana i màxim absolut d'una matriu per zones. `rows` i `cols`, d'1 a 64, diuen quantes. |
@@ -113,8 +108,6 @@ Per afegir una família:
 | `POST /api/models/{name}/evaluate` | Avalua una millora. |
 | `POST /api/models/{name}/diff` | Quins pesos canvia una millora o una versió, per paràmetre i zona. |
 | `POST /api/models/{name}/versions` | Desa una versió. |
-| `POST /api/models/{name}/train` | Entrena una arquitectura. |
-| `POST /api/models/{name}/architectures` | Desa una arquitectura com a model. |
 | `GET /api/models/{name}/matrices/{ref}` | Fragment d'una matriu proposada. |
 | `GET /api/models/{name}/matrices/{ref}/map` | La mateixa matriu per zones. |
 | `GET /api/protocols` | Llista de protocols. |
@@ -125,7 +118,7 @@ Per afegir una família:
 | `POST /api/models/{name}/protocols/{pid}/preview` | La petició exacta, sense enviar-la. |
 | `POST /api/models/{name}/protocols/{pid}/read` | Prova de lectura d'una resposta. |
 | `GET /api/llm` | Proveïdors i models disponibles. |
-| `POST /api/models/{name}/preview` | Prepara la petició a l'LLM sense enviar-la. |
+| `POST /api/models/{name}/preview` | Prepara la petició a l'LLM sense enviar-la. `mode` només pot ser `weights`, el valor per defecte. |
 | `POST /api/previews/{pid}/send` | Envia una petició. |
 | `POST /api/previews/{pid}/start` | Comença la iteració automàtica. |
 | `GET /api/models/{name}/run` | Última iteració del model. |

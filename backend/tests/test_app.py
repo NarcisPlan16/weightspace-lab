@@ -7,6 +7,7 @@ import torch
 from fastapi.testclient import TestClient
 
 from waiting import settle
+from weightspace.adapters import EXAMPLE
 from weightspace.app import create_app
 from weightspace.llm import DEFAULTS, LLM, is_local
 
@@ -113,7 +114,7 @@ def test_an_exported_model_opens_again(api, tmp_path):
     assert v["id"] == "v2"
     (tmp_path / "models/copia.pt").write_bytes(api.get("/api/models/mlp-2d/versions/v2/export").content)
     old, new = api.get("/api/models/mlp-2d").json(), api.get("/api/models/copia").json()
-    assert new["layers"] == old["layers"] and new["points"] == old["points"]
+    assert new["structure"]["layers"] == old["structure"]["layers"] and new["points"] == old["points"]
     assert new["versions"][0]["evaluation"] == v["evaluation"]
     assert new["structure"]["note"] == "Exportat de «mlp-2d», Versió 2."
     x = torch.load(tmp_path / "models/copia.pt", weights_only=True)["exported"]
@@ -233,3 +234,14 @@ def test_keys_from_secrets(tmp_path, fake, monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "de-l-entorn")
     c.get("/api/llm")
     assert auth() == "Bearer de-l-entorn"
+
+
+def test_the_example_is_copied_and_never_replaced(tmp_path):
+    c, path = TestClient(create_app(tmp_path)), tmp_path / "models/mlp-2d.pt"
+    assert c.post("/api/models/example").json() == {"name": "mlp-2d"}
+    assert path.read_bytes() == EXAMPLE.read_bytes() and [p.name for p in path.parent.iterdir()] == ["mlp-2d.pt"]
+    notes = [c.get("/api/models/mlp-2d", headers={"Accept-Language": x}).json()["structure"]["note"] for x in ("en", "ca")]
+    assert notes[0].startswith("Example MLP") and notes[1].startswith("MLP d'exemple")
+    path.write_bytes(b"mine")
+    c.post("/api/models/example")
+    assert path.read_bytes() == b"mine"

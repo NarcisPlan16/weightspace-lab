@@ -94,8 +94,8 @@ def log(tmp_path):
 
 def test_it_opens_evaluates_saves_and_opens_again(api, make):
     m = api.get(M).json()
-    assert m["family"] == "tiny-ae" and m["trainable"] is False
-    assert m["layers"] == [] and m["arch_metrics"] == [] and "points" not in m and m["metrics"][0]["id"] == "error"
+    assert m["family"] == "tiny-ae" and not {"trainable", "layers", "arch_metrics"} & set(m)
+    assert m["origin"] is None and "points" not in m and m["metrics"][0]["id"] == "error"
     r = evaluate(api)
     assert set(r["val"]) == {"split", "error"}
     v = api.post(f"{M}/versions", json={"evaluation": r["evaluation"]}).json()
@@ -107,9 +107,9 @@ def test_it_opens_evaluates_saves_and_opens_again(api, make):
 def test_the_2d_mlp_says_what_it_is(api, tmp_path):
     api.post("/api/models/example")
     m = api.get("/api/models/mlp-2d").json()
-    assert m["family"] == "mlp-2d" and m["trainable"] is True
-    assert m["layers"] and m["arch_metrics"] and m["points"]["val"]["y"] and len(m["bounds"]) == 4
-    assert isinstance(adapters.load_model(tmp_path / "models/mlp-2d.pt"), adapters.Trainable)
+    assert m["family"] == "mlp-2d" and m["origin"] is None and not {"trainable", "layers", "arch_metrics"} & set(m)
+    assert m["points"]["val"]["y"] and len(m["bounds"]) == 4
+    assert isinstance(adapters.load_model(tmp_path / "models/mlp-2d.pt"), adapters.Inspectable)
 
 
 def test_a_proposal_logs_the_summary_of_the_family(api, fake, tmp_path):
@@ -148,14 +148,13 @@ def test_the_export_carries_no_data(api, tmp_path):
     assert "data" not in x and x["format"] == FORMAT and x["exported"]["version"] == "original"
 
 
-def test_no_architecture_proposals(api):
-    net = {"trained": "a", "reference": "b", "version": "original", "name": "n"}
-    for path, body in (("train", {"layers": []}), ("architectures", net),
-                       ("preview", {"mode": "architecture", "provider": "claude", "model": "m", "base": "original"})):
-        r = api.post(f"{M}/{path}", json=body)
-        assert r.status_code == 422 and r.json()["error"] == "Aquesta família de models no admet propostes d'arquitectura.", path
-    r = api.post(f"{M}/train", json={"layers": []}, headers={"Accept-Language": "en"})
-    assert r.json()["error"] == "This family of models does not support architecture proposals."
+@pytest.mark.parametrize("name", ["tiny", "mlp-2d"])
+def test_no_architecture_proposals(api, name):
+    api.post("/api/models/example")
+    for path in ("train", "architectures"):
+        assert api.post(f"/api/models/{name}/{path}", json={}).status_code in (404, 405), path  # 405 with the frontend built.
+    r = api.post(f"/api/models/{name}/preview", json={"mode": "architecture", "provider": "claude", "model": "m", "base": "original"})
+    assert r.status_code == 422
 
 
 @pytest.mark.parametrize("content", ["unknown", "list", "corrupt"])
@@ -183,12 +182,3 @@ def test_saved_figures_keep_their_order(api, fake, tmp_path):
     change = {"param": "capa1.bias", "index": [0], "after": 0.3, "author": "llm"}
     wait(api, api.post(f"{mlp}/evaluate", json={"base": "original", "changes": [change], "proposal": pid}))
     assert list(log(tmp_path)[0]["results"][0]) == ["changes", "correct", "total", "loss"]
-    recipe = {"seeds": 1, "steps": 10, "patience": None}
-    layers = [{"units": 2, "activation": "tanh"}]
-    ref = wait(api, api.post(f"{mlp}/train", json={"layers": layers, "recipe": recipe, "proposal": pid}))["result"]["id"]
-    assert list(log(tmp_path)[0]["results"][1])[-4:] == ["correct", "total", "loss", "recipe"]
-    r = api.post(f"{mlp}/architectures", json={"trained": ref, "reference": ref, "version": "original", "name": "small"})
-    assert r.status_code == 200, r.text
-    origin = api.get("/api/models/small").json()["origin"]
-    for x in (origin, origin["reference"]):
-        assert list(x["val"]) == list(x["test"]) == ["total", "correct", "loss"]

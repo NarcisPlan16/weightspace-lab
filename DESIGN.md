@@ -59,7 +59,7 @@ Flat. Surfaces are separated by tone and one-pixel lines.
 - A single visible primary button, with the next action of the flow. If there are changes, "Review the request" becomes secondary.
 - Shortcuts: Ctrl/⌘ + Enter evaluates and Ctrl/⌘ + S saves; the button shows them.
 - Form: what has to be decided every time is visible; the rest is folded with a summary of the value.
-- Proposal: the changes or the result go before the form.
+- Proposal: the changes go before the form.
 - Structure: the layers are the column headings of the diagram, aligned with the neurons.
 - Large models: blocks as bordered cards, one level at a time, with the path above; a repeated group has a second edge and «×N». A matrix map marks negative zones with a minus sign and changed ones with their count on the accent.
 - Evaluation: a table of correct predictions that also picks the set; then the effect, the chart and the legend (points and boundaries).
@@ -68,7 +68,6 @@ Flat. Surfaces are separated by tone and one-pixel lines.
 - Settings: a dialog from the gear in the header, so that nothing behind it is lost. Each group has its own title. Deleting asks again in place, with the focus on Cancel. What is stored is a list with one checkbox per row, its size on the right and, if it is locked, a padlock with the reason.
 - Matrix change: one row for a whole parameter, with the weights it changes, its biggest change and the author. It unfolds two maps, before and after, on the same colour scale, with a minus sign in the negative zones.
 - Automatic iteration: a single panel with the state, each criterion with its value, target and whether it is met, and each consumption next to its limit.
-- Architecture: before and after in a table, with every change written out, and the verdict in one sentence before the figures.
 - Chart: current boundary in ink and the comparison one thinner; triangle up for fixed and down for broken.
 
 ## Languages

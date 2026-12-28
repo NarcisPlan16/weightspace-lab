@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import tempfile
 import threading
 import time
@@ -22,28 +23,24 @@ from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
 from . import __version__, matrices
-from .adapters import Inspectable, Trainable, train_example
-from .arch_rounds import ArchRun, accept, arch_brief, arch_measured
-from .architecture import CEILING, Size, check, params, signature
+from .adapters import EXAMPLE, Inspectable
 from .compact import compact, estimate_tokens
 from .context import Context
 from .i18n import Localize, speak, tr
 from .i18n import lang as current
 from .jobs import Job, Jobs
 from .library import DEFAULT, Library, stamp
-from .llm import CONTEXT, LLM, MAX_CHANGES, MAX_PARAMS, architecture_task, check_fits, clean, is_local, load_providers
+from .llm import CONTEXT, LLM, MAX_CHANGES, MAX_PARAMS, check_fits, clean, is_local, load_providers
 from .maps import differences, summarise
 from .protocol import Answer, Ask, converse, read_proposal
 from .rounds import Run, admit, figures, key_of, manual, measured
 from .settings import Settings, Store
 from .storage import DRAFT, RUNNING, Log, seal
-from .store import ORIGINAL, Problem, Workspace, check_changes, check_ops, drain, resolve, save_model
-from .training import Recipe
+from .store import ORIGINAL, Problem, Workspace, check_changes, check_ops, drain, resolve
 
 ROOT = Path(__file__).resolve().parents[2]
 WINDOW = 32
 MAX_OPS = 10_000  # Operations that a request can carry.
-FREE = Size(layers=None, units=None, params=CEILING)
 MAX_REPLY = 200_000  # Characters of the literal reply that are kept.
 
 
@@ -117,44 +114,6 @@ class AutoIn(BaseModel):
     chain: list[str] = Field(default_factory=list, max_length=200)
 
 
-RawLayers = list[dict[str, Any]]
-
-
-class TrainIn(BaseModel):
-    layers: RawLayers = Field(max_length=1000)
-    size: Size = Field(default_factory=Size)
-    recipe: Recipe = Field(default_factory=Recipe)
-    reference: str | None = None
-    proposal: str | None = None
-
-
-class BaseArch(BaseModel):
-    label: str = Field(max_length=80)
-    layers: RawLayers = Field(max_length=1000)
-
-
-class ArchIn(BaseModel):
-    objective: Literal["improve", "new"]
-    base: BaseArch | None = None
-    size: Size = Field(default_factory=Size)
-    recipe: Recipe = Field(default_factory=Recipe)
-    max_edits: int | None = Field(2, ge=1, le=1000)
-    reference: str
-    start: str | None = None
-    history: list[str] = Field(default_factory=list, max_length=50)
-    tried: list[RawLayers] = Field(default_factory=list, max_length=500)
-
-
-class ArchSaveIn(BaseModel):
-    trained: str
-    reference: str
-    version: str
-    name: str = Field(max_length=200)
-    objective: Literal["improve", "new"] = "improve"
-    base: BaseArch | None = None
-    proposals: list[str] = Field(default_factory=list, max_length=200)
-
-
 class ToolsIn(BaseModel):
     """The budget of a round in which the LLM can query and try. Above `threshold` tokens the weights are not all sent."""
     queries: int = Field(20, ge=0, le=100)
@@ -163,8 +122,7 @@ class ToolsIn(BaseModel):
 
 
 class PreviewIn(BaseModel):
-    mode: Literal["weights", "architecture"] = "weights"
-    arch: ArchIn | None = None
+    mode: Literal["weights"] = "weights"
     provider: str
     model: str = Field(min_length=1, max_length=200)
     effort: Literal["low", "medium", "high", "xhigh", "max"] | None = None
@@ -251,9 +209,7 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
     jobs, spaces = Jobs(), {}
     runs: dict[str, Run] = {}
     starting, saving, recording = threading.Lock(), threading.Lock(), threading.Lock()
-    evaluations, previews, nets = Recent(), Recent(), Recent()
-    LOST = ("This training is no longer in the backend's memory. Train the architecture again.",
-            "Aquest entrenament ja no és a la memòria del backend. Torna a entrenar l'arquitectura.")
+    evaluations, previews = Recent(), Recent()
     proposals = data / "proposals"
     library = Library(data / "protocols")
 
@@ -312,12 +268,6 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
                 raise Problem(f"“{path.name}” could not be read. It must be a model saved by WeightSpace Lab.",
                               f"No s'ha pogut llegir «{path.name}». Ha de ser un model desat per WeightSpace Lab.", 422)
         return spaces[name]
-
-    def trainable(w: Workspace) -> Trainable:
-        if not isinstance(w.adapter, Trainable):
-            raise Problem("This family of models does not support architecture proposals.",
-                          "Aquesta família de models no admet propostes d'arquitectura.", 422)
-        return w.adapter
 
     @app.get("/api/version")
     def version():
@@ -438,19 +388,21 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
 
     @app.post("/api/models/example")
     def make_example():
-        path = models / "mlp-2d.pt"
-        if not path.exists():
-            train_example(path)
+        """Copies the example. One that is already there is never touched: its versions are tied to its content."""
+        path = models / EXAMPLE.name
+        with saving:
+            if not path.exists():
+                models.mkdir(parents=True, exist_ok=True)
+                tmp = path.with_suffix(".tmp")
+                shutil.copyfile(EXAMPLE, tmp)
+                os.replace(tmp, path)
         return {"name": path.stem}
 
     @app.get("/api/models/{name}")
     def model(name: str):
         w = space(name)
         a = w.adapter
-        arch = a if isinstance(a, Trainable) else None
-        return {"name": name, "sha256": w.sha, "family": a.family, "trainable": arch is not None, "structure": a.structure(),
-                "layers": arch.layers if arch else [], "origin": a.origin,
-                "arch_metrics": arch.arch_metrics() if arch else [], **a.view(),
+        return {"name": name, "sha256": w.sha, "family": a.family, "structure": a.structure(), "origin": a.origin, **a.view(),
                 "weight_tokens": estimate_tokens("\n".join(compact(k, t) for k, t in a.state.items())),
                 "metrics": a.metrics(), "versions": [shown(v) for v in w.versions.values()]}
 
@@ -573,78 +525,6 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
         used = [json.loads(f.read_text("utf-8")) for p in ids if (f := proposal_file(p))]
         return [p for p in used if p["model_name"] == name]
 
-    # Trained architectures: they live in memory until they are saved as a model.
-
-    def net(tid: str, name: str, recipe: Recipe | None = None) -> dict[str, Any]:
-        t = nets.get(tid)
-        if not t or t["model"] != name:
-            raise Problem(*LOST, 409)
-        if recipe and t["recipe"] != recipe.model_dump():
-            raise Problem("The reference was trained with another configuration. Train it again.",
-                          "La referència es va entrenar amb una altra configuració. Torna-la a entrenar.", 409)
-        nets.move_to_end(tid)
-        return t
-
-    def show_net(tid: str, ref: dict[str, Any] | None = None) -> dict[str, Any]:
-        t = nets[tid]
-        out = {k: t[k] for k in ("layers", "params", "runs", "low", "high", "median", "val", "recipe")}
-        adapter = trainable(space(t["model"]))
-        return {"id": tid, **out, "loss": t["val"]["loss"], "verdict": adapter.verdict(t, ref) if ref else None}
-
-    @app.post("/api/models/{name}/train")
-    def train(name: str, body: TrainIn):
-        w = space(name)
-        adapter = trainable(w)
-        layers = check(body.layers, body.size)
-        if body.reference:
-            net(body.reference, name, body.recipe)
-        recipe, sig = body.recipe.model_dump(), signature(layers)
-
-        def work(job: Job):
-            tid = next((k for k, t in list(nets.items()) if t["model"] == name and t["recipe"] == recipe
-                        and signature(t["layers"]) == sig), None)
-            if not tid:
-                steps = adapter.train(layers, body.recipe)
-                while True:
-                    try:
-                        job.tick(next(steps))
-                    except StopIteration as end:
-                        result = end.value
-                        break
-                tid = nets.put({"model": name, "recipe": recipe, **result, "layers": layers})
-            add_result(body.proposal, name, arch_measured(nets[tid], adapter.brief(nets[tid]["val"]), recipe))
-            return show_net(tid, net(body.reference, name) if body.reference else None)
-
-        return jobs.start(work).view()
-
-    @app.post("/api/models/{name}/architectures")
-    def save_architecture(name: str, body: ArchSaveIn):
-        w = space(name)
-        adapter = trainable(w)
-        t, ref = net(body.trained, name), net(body.reference, name)
-        if t["recipe"] != ref["recipe"]:
-            raise Problem("The proposal and the reference were trained with different configurations.",
-                          "La proposta i la referència s'han entrenat amb configuracions diferents.", 409)
-        def figures(result: dict[str, Any]) -> dict[str, Any]:
-            kept = adapter.brief(result)  # A model's origin keeps them in the order of the result.
-            return {**{k: kept[k] for k in result if k in kept}, **kept}
-
-        side = lambda x: {**{k: x[k] for k in ("layers", "params", "runs", "low", "high", "median")},
-                          "val": figures(x["val"]), "test": figures(adapter.test_of(x))}
-        origin = {"model": name, "model_sha256": w.sha, "version": body.version, "version_name": w.version(body.version)["name"],
-                  "objective": body.objective, "base": body.base.model_dump() if body.base else None, "recipe": t["recipe"],
-                  **side(t), "reference": side(ref), "verdict": adapter.verdict(t, ref),
-                  "proposals": cited(name, body.proposals), "app_version": __version__, "created": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
-        note = tr(f"Architecture trained from scratch starting from “{name}”. The median seed of {len(t['runs'])} is shown.",
-                  f"Arquitectura entrenada des de zero a partir de «{name}». Es mostra la llavor mediana de {len(t['runs'])}.")
-        blob = adapter.with_network(t["layers"], t["state"], note, origin)
-        with saving:
-            made = save_model(models, data / "versions", body.name, blob)
-            # A deleted model with the same name may still be in memory.
-            spaces.pop(made, None)
-            runs.pop(made, None)
-            return {"name": made}
-
     def counts(protocol: Any) -> bool:
         return protocol.reads == "statements" and not (protocol.code and "reply" in protocol.hooks)
 
@@ -709,8 +589,6 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
     @app.post("/api/models/{name}/preview")
     def preview(name: str, body: PreviewIn):
         w, p = space(name), llm.get(body.provider)
-        if body.mode == "architecture":
-            return preview_architecture(w, p, name, body)
         goal = body.goal.strip()
         if not goal and not body.auto:
             raise Problem("Write what you want the LLM to try.", "Escriu què vols que intenti l'LLM.", 422)
@@ -756,49 +634,6 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
         base = w.state(body.base)
         pre = {**common, "body": request, "task": task, "text": text, "system": asked.system, "ctx": ctx, "asked": asked, "start": start, "excluded": excluded,
                "tried": [key_of(base, e) for e in ([start] if start else []) + history]}
-        return {**view, "id": previews.put(pre), "request": request}
-
-    def preview_architecture(w: Workspace, p: dict[str, Any], name: str, body: PreviewIn):
-        trainable(w)
-        a = body.arch
-        if not a:
-            raise Problem("The architecture data is missing.", "Falten les dades de l'arquitectura.", 422)
-        w.version(body.base)
-        if body.auto:
-            idle(name)
-        ref = net(a.reference, name, a.recipe)
-        if a.base and signature(check(a.base.layers, a.size)) != signature(ref["layers"]):
-            raise Problem("The trained reference is not the chosen base. Train it again.",
-                          "La referència entrenada no és la base triada. Torna-la a entrenar.", 409)
-        start = net(a.start, name, a.recipe) if a.start else None
-        known = a.objective == "improve" or a.base is not None
-        limit = a.max_edits if a.objective == "improve" else None
-        task = architecture_task(a.size, limit)
-        goal = body.goal.strip()
-        past = [nets[h] for h in a.history if h in nets and nets[h]["model"] == name and nets[h]["recipe"] == ref["recipe"]]
-        earlier = [check(x, FREE) for x in a.tried]
-        view = {"local": is_local(p["base_url"]), "url": p["base_url"]}
-        if body.auto:
-            def keep(t: dict[str, Any], best: str | None) -> dict[str, Any]:
-                for k in (a.reference, best):
-                    if k in nets:
-                        nets.move_to_end(k)
-                return show_net(nets.put({**t, "model": name, "recipe": ref["recipe"]}), ref)
-
-            spec = {"mode": body.mode, "name": name, "base": body.base, "provider": p, "model": body.model, "effort": body.effort, "goal": goal,
-                    "max_tokens": body.max_tokens, **body.auto.model_dump(), "objective": a.objective, "known": known,
-                    "reference": ref, "start": start, "history": past, "tried": earlier, "size": a.size, "recipe": a.recipe,
-                    "max_edits": a.max_edits, "shown": {"reference": show_net(a.reference), "objective": a.objective,
-                                                        "base_arch": a.base.model_dump() if a.base else None}}
-            run = ArchRun(w, llm, spec, keep, record)
-            return {**view, "id": previews.put({"run": run}), "request": run.first[1]}
-        text = arch_brief(w, a.objective, ref, goal, base_known=known, best=start, history=past)
-        request = llm.body(p, body.model, text, body.max_tokens, body.effort, task=task)
-        origin = (start or ref)["layers"]
-        tried = [*([start["layers"]] if start else []), *([ref["layers"]] if known else []), *earlier]
-        pre = {"mode": body.mode, "name": name, "base": body.base, "provider": p, "model": body.model, "effort": body.effort, "goal": goal,
-               "objective": a.objective, "body": request, "text": text,
-               "accept": lambda layers: accept(layers, a.size, origin, limit, tried)}
         return {**view, "id": previews.put(pre), "request": request}
 
     def idle(name: str) -> None:
@@ -855,8 +690,6 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
     @app.post("/api/previews/{pid}/send")
     def send(pid: str):
         pre = take(pid, auto=False)
-        if "accept" in pre:
-            return start_on(pre["name"], pre["base"], lambda job: propose_architecture(job, pre)).view()
         state = space(pre["name"]).state(pre["base"])
 
         def work(job: Job):
@@ -908,22 +741,6 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
             job.tick(0.9 * step["n"] / (ctx.most + 1))
 
         return converse(pre["protocol"], ctx, pre["asked"], ask, on_step)
-
-    def propose_architecture(job: Job, pre: dict[str, Any]) -> dict[str, Any]:
-        reply = llm.ask(pre["provider"], pre["body"], check=lambda: job.tick(job.progress))
-        job.tick(0.9)
-        summary = ""
-        try:
-            out = reply.architecture()
-            summary = out["summary"]
-            try:
-                layers, n = pre["accept"](out["layers"])
-            except Problem as e:
-                raise Problem(f"Invalid proposal. {e.en}", f"Proposta no vàlida. {e.ca}") from None
-        except Problem as e:
-            record(pre, pre["text"], reply.text, summary, e.message)
-            raise
-        return {**record(pre, pre["text"], reply.text, summary), "layers": layers, "params": params(layers), "edits": n}
 
     @app.post("/api/previews/{pid}/start")
     def start_run(pid: str):

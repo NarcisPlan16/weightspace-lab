@@ -1,4 +1,4 @@
-from weightspace.adapters import MLP2D, train_example
+from weightspace.adapters import EXAMPLE, MLP2D
 from weightspace.blocks import outline
 
 
@@ -52,8 +52,7 @@ def test_a_block_of_numbered_layers_is_kept():
     assert leaves(tree) == ["encoder.0", "encoder.2", "decoder.0", "decoder.2"]
 
 
-def test_the_example_is_a_flat_series(tmp_path):
-    train_example(tmp_path / "m.pt")
-    s = MLP2D.load(tmp_path / "m.pt").structure()
+def test_the_example_is_a_flat_series():
+    s = MLP2D.load(EXAMPLE).structure()
     assert s["flow"] == "series"
     assert [n["layer"] for n in s["tree"]] == [x["id"] for x in s["layers"]] and all(n["kind"] == "layer" for n in s["tree"])

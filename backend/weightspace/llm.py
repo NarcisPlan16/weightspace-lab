@@ -15,10 +15,8 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from .activations import FUNCTIONS, MAX_CHARS, NAMED
-from .architecture import CEILING, Layers, Size, num
 from .compact import estimate_tokens
-from .i18n import LANGUAGES, both, lang, speak, tr
+from .i18n import both, num, tr
 from .problem import Problem
 
 ANTHROPIC_VERSION = "2026-10-21"
@@ -51,50 +49,12 @@ DEFAULTS = [
     {"id": "ollama", "label": "Ollama", "kind": "openai", "base_url": "http://localhost:11434/v1"},
 ]
 
-ARCH_SCHEMA = {
-    "type": "object", "additionalProperties": False, "required": ["summary", "layers"],
-    "properties": {
-        "summary": {"type": "string"},
-        "layers": {"type": "array", "items": {
-            "type": "object", "additionalProperties": False, "required": ["units", "activation", "reason"],
-            "properties": {"units": {"type": "integer"}, "activation": {"type": "string"}, "reason": {"type": "string"}}}}},
-}
-
-ARCH_SYSTEM = """You are the architecture designer of WeightSpace Lab. You propose the hidden layers of an MLP for a task.
-Reply only with a JSON: {"summary": text, "layers": [{"units": integer, "activation": text, "reason": text}]}.
-- layers are the hidden layers, from input to output. An empty list is a network without hidden layers.
-- The task fixes the input and the output. Do not include them.
-- Maximum size: LIMITS, counting weights and biases.
-- activation is a name from this list: NAMES.
-  It can also be a formula with x, numbers, + - * / **, parentheses and FUNCTIONS (min and max take two arguments).
-  For example: x * sigmoid(1.5 * x). At most CHARS characters. It is computed value by value and must be differentiable.
-- reason explains in one short sentence why the layer is like that or why it changed.
-- summary sums up the idea in one or two sentences.
-- summary and reason are read by the user: write them in LANGUAGE.
-- The network is trained from scratch with a fixed recipe, the same as the one it is compared with. You cannot change it.
-- If you get results of other architectures, learn from them. Do not propose an architecture that was already tried.
-- Do not claim that the proposal is better: the evaluation will measure that."""
-
-
 @dataclass(frozen=True)
 class Task:
     """What the LLM is asked: the instructions and the shape of the reply."""
     system: str
     schema: dict[str, Any] | None  # None: the shape of the reply is not enforced.
     name: str
-
-
-def architecture_task(size: Size, max_edits: int | None) -> Task:
-    language = LANGUAGES[lang()]
-    with speak("en"):
-        limits = [f"{num(n)} {text}" for n, text in ((size.layers, "hidden layers"), (size.units, "units per layer"),
-                                                     (min(size.params or CEILING, CEILING), "parameters")) if n is not None]
-    system = (ARCH_SYSTEM.replace("LIMITS", ", ".join(limits)).replace("NAMES", ", ".join(NAMED))
-              .replace("FUNCTIONS", ", ".join(FUNCTIONS)).replace("CHARS", str(MAX_CHARS)).replace("LANGUAGE", language))
-    if max_edits is not None:
-        system += (f"\n- Make at most {max_edits} edits to the starting architecture. Adding or removing a layer, changing its width "
-                   "or changing its activation each count as one edit.")
-    return Task(system, ARCH_SCHEMA, "architecture")
 
 
 class Failure(Problem):
@@ -323,20 +283,14 @@ def cut(p: dict[str, Any]) -> Failure:
 
 
 class Unfinished(Problem):
-    """Claude stopped before finishing. The advice depends on whether weights or an architecture were asked for."""
+    """Claude stopped before finishing."""
 
-    def __init__(self, reason: str | None, architecture: bool = False):
+    def __init__(self, reason: str | None):
         full = reason == "max_tokens"
-        if architecture:
-            hint = (" Try a lower effort or more max tokens.", " Prova un effort més baix o més tokens màxims.")
-            nothing = ("", "")
-        else:
-            hint = (" Try a lower effort, more max tokens or fewer changes per proposal.",
-                    " Prova un effort més baix, més tokens màxims o menys canvis per proposta.")
-            nothing = ("Nothing was added to the patch. ", "No s'ha afegit res a la millora. ")
-        super().__init__(f"Claude did not finish the proposal (reason: {reason}). {nothing[0]}".strip() + (hint[0] if full else ""),
-                         f"Claude no ha acabat la proposta (motiu: {reason}). {nothing[1]}".strip() + (hint[1] if full else ""), 502)
-        self.reason = reason
+        hint = (" Try a lower effort, more max tokens or fewer changes per proposal.",
+                " Prova un effort més baix, més tokens màxims o menys canvis per proposta.")
+        super().__init__(f"Claude did not finish the proposal (reason: {reason}). Nothing was added to the patch." + (hint[0] if full else ""),
+                         f"Claude no ha acabat la proposta (motiu: {reason}). No s'ha afegit res a la millora." + (hint[1] if full else ""), 502)
 
 
 @dataclass
@@ -350,11 +304,6 @@ class Reply:
         if self.error:
             raise self.error
         return self.out
-
-    def architecture(self) -> dict[str, Any]:
-        if self.error:
-            raise Unfinished(self.error.reason, architecture=True) if isinstance(self.error, Unfinished) else self.error
-        return parse_architecture(self.text)
 
 
 def check_fits(task: Task, text: str, context: int) -> None:
@@ -397,18 +346,3 @@ def parse(text: str, max_changes: int | None = MAX_CHANGES) -> dict[str, Any]:
                   f"té {len(edits)} sentències i el màxim és {max_changes}")
     return {"summary": clean(data.get("summary", ""), 600),
             "edits": [{"statement": name(e.get("statement")), "reason": clean(e.get("reason", ""), 300)} for e in edits]}
-
-
-def parse_architecture(text: str) -> dict[str, Any]:
-    """Only checks the shape. `architecture.check` decides whether the architecture is valid."""
-    try:
-        data = json.loads(text)
-        layers: Layers = data["layers"]
-        if not isinstance(layers, list) or not all(isinstance(x, dict) for x in layers):
-            raise ValueError
-    except (ValueError, KeyError, TypeError):
-        raise Problem("Invalid proposal: the LLM did not reply in the requested format.",
-                      "Proposta no vàlida: l'LLM no ha respost amb el format demanat.", 502) from None
-    return {"summary": clean(data.get("summary", ""), 600),
-            "layers": [{"units": x.get("units"), "activation": name(x.get("activation")), "reason": clean(x.get("reason", ""), 300)}
-                       for x in layers]}
