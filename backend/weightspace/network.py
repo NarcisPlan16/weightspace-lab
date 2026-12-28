@@ -380,9 +380,10 @@ class Net:
     # Running.
 
     def _ready(self, state: State, x: Tensor) -> tuple[State, Tensor]:
-        """Copies, so that code that writes in place changes nothing, with half precision computed in single."""
+        """Copies for the code of the user, which may write in place, with half precision computed in single."""
         tensors = {**self.buffers, **state}
-        out = {n: t.float() if t.dtype in (torch.float16, torch.bfloat16) else t.clone() for n, t in tensors.items()}
+        out = {n: t.float() if t.dtype in (torch.float16, torch.bfloat16) else t if self.kind == "layers" else t.clone()
+               for n, t in tensors.items()}
         for alias, kept in self.aliases.items():
             if kept in out:
                 out.setdefault(alias, out[kept])
