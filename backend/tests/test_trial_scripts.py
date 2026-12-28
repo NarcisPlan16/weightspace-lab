@@ -46,7 +46,7 @@ def test_each_fault_costs_points_and_the_file_does_not_say_which(made):
     notes = set()
     for name, m in found["models"].items():
         net = load_model(made / "models" / f"{name}.pt")
-        notes.add(net.note)
+        notes.add((net.note["en"], net.note["ca"]))
         assert net.sizes == SIZES and net.origin is None
         for split in ("val", "test"):
             assert found["healthy"][split] - correct(net, net.state, split) >= 20
