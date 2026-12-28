@@ -11,7 +11,8 @@ export interface Draft {
   rounds: Round[]
   evaluation?: Evaluated
 }
-export interface Evaluated { id: string; sig: string; val: Result; parts?: Parts }
+/** `val` is null for a model that is not measured. */
+export interface Evaluated { id: string; sig: string; val: Result | null; parts?: Parts }
 /** How a round did against its starting version: what its result allows. */
 export interface Figures { metrics?: Summary['metrics']; examples?: Summary['examples']; fixed?: number; broken?: number; parts?: Parts }
 /** An evaluated patch with at least one LLM proposal behind it. */
@@ -261,7 +262,7 @@ export function addRound(d: Draft, r: Round): Draft {
   const i = d.rounds.findIndex(x => x.sig === r.sig)
   return { ...d, rounds: i < 0 ? [...d.rounds, r] : d.rounds.map((x, j) => j === i ? { ...x, evaluation: r.evaluation } : x) }
 }
-export function makeRound(changes: DraftChange[], ops: DraftOp[], chain: string[], id: string, val: Result, figures: Figures, auto: boolean): Round {
+export function makeRound(changes: DraftChange[], ops: DraftOp[], chain: string[], id: string, val: Result | null, figures: Figures, auto: boolean): Round {
   const sig = signature({ changes, ops })
   return { sig, chain, changes, ops, auto, ...figures, evaluation: { id, sig, val, parts: figures.parts } }
 }

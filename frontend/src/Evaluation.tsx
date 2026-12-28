@@ -20,10 +20,15 @@ export default function Evaluation({ model, title, now, ref_, options, choice, a
             {options.map(v => <option key={v.id} value={v.id}>{v.name}</option>)}
           </select></label>}
       </div>
+      {!model.can.measure && <>
+        <p><strong>{t('Not measured', 'Sense mesurar')}</strong></p>
+        <p className="note">{t('WeightSpace Lab does not run this network yet: it reads and changes its weights, but cannot tell what they give. Versions are saved and compared by their weights.',
+          "WeightSpace Lab encara no executa aquesta xarxa: en llegeix i en canvia els pesos, però no pot saber què donen. Les versions es desen i es comparen pels pesos.")}</p>
+      </>}
       {stale && <p className="warn" role="status"><TriangleAlert size={16} aria-hidden />{t('Outdated result: the patch has changed since this evaluation.', "Resultat desfasat: la millora ha canviat des d'aquesta avaluació.")}</p>}
       {pending && <p className="note">{t(`The patch has not been evaluated yet. This result is for ${title}.`, `La millora encara no s'ha avaluat. Aquest resultat és ${de(title)}.`)}</p>}
       {parts && <div className="parts"><p>{partsText(parts, model)}</p><p className="muted small">{marginNote(model)}</p></div>}
-      <Panel model={model} now={now} ref_={ref_} />
+      {model.can.measure && <Panel model={model} now={now} ref_={ref_} />}
     </aside>
   )
 }
