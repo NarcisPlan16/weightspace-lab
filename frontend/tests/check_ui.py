@@ -164,7 +164,7 @@ def checks(base):
             flow(page, expect, width)
             assert not errors, errors
             page.close()
-            for review in (welcome, origin, focus_while_loading, ranges, contrast, unknown_flow, sidebar_reveals, edit_evaluate_save, blocks_by_hand, query_and_try, protocols, whole_matrices, settings, manage):
+            for review in (welcome, without_examples, old_drafts, origin, focus_while_loading, ranges, contrast, unknown_flow, sidebar_reveals, edit_evaluate_save, blocks_by_hand, query_and_try, protocols, whole_matrices, settings, manage):
                 page = browser.new_page(viewport={"width": width, "height": height}, locale="en-US")
                 errors = []
                 page.on("pageerror", lambda e: errors.append(str(e)))
@@ -407,6 +407,149 @@ def welcome(page, expect):
     page.get_by_role("button", name="Open the example MLP").click()
     expect(page.locator("svg.net")).to_be_visible()
     assert asked == ["POST"], asked
+
+
+def made_up_llm(page, expect, change):
+    """An LLM whose every reply proposes `change`. Returns how to ask it for one."""
+    proposal = {"provider": "Claude", "model": "m", "url": "https://api.anthropic.com/v1/messages", "goal": "Try", "summary": "s",
+                "sent": "data", "created": "2026-12-26T00:00:00", "mode": "weights", "base": "original"}
+    provider = {"id": "claude", "label": "Claude", "local": False, "host": "api.anthropic.com", "error": None,
+                "models": [{"id": "m", "name": "M", "price": None, "max_tokens": None, "context": None, "efforts": []}]}
+    asked = []
+
+    def send(route):
+        asked.append(1)
+        route.fulfill(json={"id": "j", "status": "done", "progress": 1, "error": None,
+                            "result": {**proposal, "id": f"{len(asked):032x}", "changes": [change], "ops": []}})
+
+    page.route("**/api/llm", lambda r: r.fulfill(json=[provider]))
+    page.route("**/preview", lambda r: r.fulfill(json={"id": "p", "local": False, "url": proposal["url"], "request": {"messages": []}}))
+    page.route("**/api/previews/p/send", send)
+
+
+def without_examples(page, expect):
+    """A model whose results are only metrics, such as an autoencoder, served to the browser from the answers of the example."""
+    width = page.viewport_size["width"]
+    real = json.load(urlopen(BASE + "/api/models/mlp-2d"))
+    error = {"id": "error", "label": "Reconstruction error", "unit": "", "better": "min", "min": 0, "max": 100, "integer": False, "example": 0.01}
+    kept = {"id": "kept", "label": "Variance kept", "unit": "%", "better": "max", "min": 0, "max": 100, "integer": False, "example": 90}
+    result = lambda split, e, k: {"split": split, "metrics": {"error": e, "kept": k}, "views": [{"kind": "of the future"}]}
+    original = {**real["versions"][0], "evaluation": {"val": result("val", 0.0421, 71.2), "test": result("test", 0.0457, 69.8)}}
+    info = {**real, "name": "autoencoder", "sha256": "a" * 64, "view": {}, "metrics": [error, kept], "versions": [original],
+            "can": {**real["can"], "inspect": False, "examples": False, "halves": False}}
+    change = {"param": "capa3.bias", "index": [0], "before": 0, "after": 1, "author": "llm", "proposed": 1, "reason": "r"}
+    made_up_llm(page, expect, change)
+    page.route(lambda u: u.endswith("/api/models"), lambda r: r.fulfill(json=["mlp-2d", "autoencoder"]))
+
+    def handle(route):
+        path = urlparse(route.request.url).path.split("/api/models/autoencoder")[1]
+        if not path:
+            return route.fulfill(json=info)
+        if path == "/run":
+            return route.fulfill(json=None)
+        if path == "/preview":
+            return route.fallback()
+        if path == "/evaluate":
+            return route.fulfill(json={"id": "e", "status": "done", "progress": 1, "error": None,
+                                       "result": {"evaluation": "e" * 32, "val": result("val", 0.0398, 70.5)}})
+        if path == "/versions":
+            v = {**original, "id": f"v{len(info['versions'])}", "name": route.request.post_data_json["name"], "parent": "original",
+                 "changes": [change], "evaluation": {"val": result("val", 0.0398, 70.5), "test": result("test", 0.0466, 69.8)}}
+            info["versions"] = [*info["versions"], v]
+            return route.fulfill(json=v)
+        route.continue_(url=route.request.url.replace("/autoencoder/", "/mlp-2d/"))
+
+    page.route("**/api/models/autoencoder**", handle)
+    page.goto(BASE)
+    expect(page.locator("svg.net")).to_be_visible()
+    page.locator(".model select").select_option("autoencoder")
+    expect(page.locator(".model select")).to_have_value("autoencoder")  # Loaded.
+    bar, panel = page.locator("footer.bar"), page.locator(".evaluation")
+
+    def side():
+        if page.locator(".side-toggle").is_visible():
+            page.locator(".side-toggle").click()
+
+    def fits(name):
+        page.wait_for_timeout(350)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), f"{name}: the page scrolls sideways"
+        page.screenshot(path=str(SHOTS / f"{name}-{width}.png"), full_page=True)
+
+    for language in ("en", "ca"):
+        page.locator(".top .language").select_option(language)
+        say = lambda en, ca: en if language == "en" else ca
+        number = lambda x: x if language == "en" else x.replace(".", ",")
+        rows = panel.locator(".summary.metrics tbody tr")
+        side()
+        page.locator(".versions button").last.click()  # The original.
+        expect(page.locator(".versions button").last.locator(".vscore")).to_have_text(number("0.0421"))
+        expect(page.locator(".versions + p")).to_have_text("Reconstruction error")
+        side()
+        expect(panel.locator("thead th")).to_have_text([say("Metric", "Mètrica"), say("Now", "Ara")])
+        expect(rows).to_have_text([say("Validation", "Validació"), re.compile(f"Reconstruction error.*{number('0.0421')}"), re.compile(number("71.2")),
+                                   say("Test", "Prova"), re.compile(number("0.0457")), re.compile(number("69.8"))])
+        expect(panel.locator(".effects, .plot")).to_have_count(0)
+
+        page.get_by_role("tab", name=say("Proposal", "Proposta")).click()
+        page.locator("#goal").fill("Try")
+        page.get_by_role("button", name=say("Review the request", "Revisa la petició")).click()
+        expect(page.locator(".preview > p").first).to_have_text(say(
+            "The version's weights, the validation figures listed and your goal. The test set is not included.",
+            "Els pesos de la versió, les xifres de validació de la llista i el teu objectiu. La prova no hi és."))
+        page.get_by_role("button", name=say("Send to api.anthropic.com", "Envia a api.anthropic.com")).click()
+        bar.get_by_role("button", name=re.compile(say("^Evaluate 1 change", "^Avalua 1 canvi"))).click()
+        expect(bar).to_contain_text(say("Patch evaluated. Reconstruction error: 0.0398.", "Millora avaluada. Reconstruction error: 0,0398."))
+        expect(panel.locator("thead th")).to_have_text([say("Metric", "Mètrica"), "Original", say("Now", "Ara"), "Dif."])
+        expect(rows.nth(1).locator("td")).to_have_text([number("0.0421"), number("0.0398"), re.compile(number("−0.0023") + say("better", "millor"))])
+        expect(rows.nth(1).locator("td").last).to_have_class("num good")
+        expect(rows.nth(2).locator("td").last).to_have_class("num bad")
+        expect(rows.nth(2).locator("td").last).to_contain_text(say("worse", "pitjor"))
+        expect(rows.nth(4).locator("td")).to_have_text([number("0.0457"), say("on saving", "en desar")])
+        rounds = page.locator(".changes.rounds")
+        expect(rounds.locator("thead th")).to_have_text([say("Round", "Ronda"), "Reconstruction error", say("Changes", "Canvis"), say("Actions", "Accions")])
+        expect(rounds.locator("tbody td").first).to_have_text(number("0.0398"))
+        fits(f"metrics-round-{language}")
+
+        name = say("Smaller", "Menor")
+        bar.get_by_label(say("Version name", "Nom de la versió")).fill(name)
+        bar.get_by_role("button", name=re.compile(say("^Save the version", "^Desa la versió"))).click()
+        expect(bar).to_contain_text(say(f"{name} saved. Reconstruction error: 0.0398 on validation and 0.0466 on test.",
+                                        f"{name} desada. Reconstruction error: 0,0398 a validació i 0,0466 a la prova."))
+        expect(page.locator(".versions [aria-current] .vscore")).to_have_text(number("0.0398 (−0.0023)"))
+        expect(rows.nth(4).locator("td")).to_have_text([number("0.0457"), number("0.0466"), re.compile(say("worse", "pitjor"))])
+        fits(f"metrics-saved-{language}")
+
+
+def old_drafts(page, expect):
+    """Rounds stored by 0.3.0, which counted hits as `correct` out of `total`, show as before."""
+    width = page.viewport_size["width"]
+    sha = json.load(urlopen(BASE + "/api/models/mlp-2d"))["sha256"]
+    change = {"param": "capa3.bias", "index": [0], "before": 0, "after": 1, "author": "llm", "proposed": 1, "reason": "r", "on": True}
+    pid = "c" * 32
+    log = {"id": pid, "provider": "Claude", "model": "m", "url": "https://api.anthropic.com/v1/messages", "goal": "Try", "summary": "s",
+           "sent": "data", "created": "2026-12-26T00:00:00"}
+    round_ = lambda after, more: {"sig": f"capa3.bias[0]={after}", "chain": [pid], "changes": [{**change, "after": after}], "ops": [], "auto": False, **more}
+    halves = {"explore": {"correct": 91, "total": 100}, "confirm": {"correct": 87, "total": 100}}
+    rounds = [round_(1, {"correct": 178, "total": 200, "fixed": 3, "broken": 1, "parts": halves}),
+              round_(2, {"correct": 175, "total": 200, "fixed": 0, "broken": 0})]
+    drafts = {"original": {"changes": [], "ops": [], "chain": [], "library": {pid: log}, "rounds": rounds}}
+    page.goto(BASE)
+    page.evaluate("([k, v]) => localStorage.setItem(k, v)", [f"weightspace-drafts-{sha}", json.dumps(drafts)])
+    # The second time, what is read is what the first one has written again.
+    for _ in range(2):
+        page.goto(BASE)
+        expect(page.locator("svg.net")).to_be_visible()
+        page.locator(".model select").select_option("mlp-2d")
+        expect(page.locator(".model select")).to_have_value("mlp-2d")  # Loaded.
+        page.get_by_role("tab", name="Proposal").click()
+        table = page.locator(".changes.rounds")
+        expect(table.locator("thead th")).to_have_text(["Round", "Correct", "Fixed", "Broken", "Changes", "Actions"])
+        cells = lambda i: table.locator("tbody tr").nth(i).locator("td")
+        expect(cells(0)).to_have_text(["178/200Most correctExploration 91/100 · Confirmation 87/100", "+3", "−1", "1", "Restore"])
+        expect(cells(1)).to_have_text(["175/200", "0", "0", "1", "Restore"])
+        expect(page.get_by_text("With 100 points in each half")).to_be_visible()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "old drafts: the page scrolls sideways"
+    page.screenshot(path=str(SHOTS / f"old-drafts-{width}.png"), full_page=True)
 
 
 def origin(page, expect):
@@ -710,7 +853,7 @@ def query_and_try(page, expect):
               "left": {"queries": 19, "trials": 5}},
              {"n": 2, "tool": "try", "args": '{"statements": ["capa3.bias[0] = 1"]}', "result": "Weights changed: 1", "reply": "{}",
               "left": {"queries": 19, "trials": 4}}]
-    halves = {"explore": {"correct": 91, "total": 100}, "confirm": {"correct": 87, "total": 100}}
+    halves = {p: {"metrics": {}, "examples": {"ok": n, "total": 100}} for p, n in (("explore", 91), ("confirm", 87))}
     proposal = {"id": "a" * 32, "provider": "Claude", "model": "m", "url": "https://api.anthropic.com/v1/messages", "goal": "Try",
                 "summary": "s", "sent": "data", "created": "2026-12-26T00:00:00", "mode": "weights", "base": "original",
                 "tools": budget, "steps": steps}

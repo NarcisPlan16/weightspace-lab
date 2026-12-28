@@ -146,6 +146,8 @@ fieldset { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; min-
 .summary tbody button { width: 100%; padding: 4px 0; border: 0; background: none; text-align: left; font-weight: 550; } .summary [data-on=true] button { color: var(--accent); }
 .summary .now { font-size: 20px; font-weight: 650; letter-spacing: -.02em; } .summary .now small { font-size: 12px; font-weight: 400; color: var(--ink-2); letter-spacing: 0; }
 .summary .was { color: var(--ink-2); } .summary .good, .summary .bad { font-weight: 650; }
+.summary.metrics { overflow-wrap: anywhere; } .summary.metrics tbody tr { cursor: auto; } .summary.metrics th small { color: var(--ink-2); } .summary.metrics td small { display: block; font-size: 12px; }
+.summary.metrics tbody th { text-align: left; } .summary.metrics th[scope=rowgroup] { padding-top: 12px; font-weight: 650; }
 
 .welcome { min-height: 100dvh; display: grid; align-content: center; justify-items: start; gap: 14px; max-width: 520px; margin: auto; padding: 24px; }
 .welcome .brand { gap: 12px; margin-bottom: 24px; font-size: 26px; } .welcome h2 { font-size: 20px; letter-spacing: -.01em; }

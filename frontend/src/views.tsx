@@ -1,0 +1,232 @@
+import { ArrowDown, ArrowUp } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState, type ComponentType } from 'react'
+import type { Metric, Model, Result, Split, Version, View } from './api'
+import { t } from './i18n'
+import { compare, de, digits, plural, reading, signed, tally } from './model'
+
+/** What is shown of the results of any model. All of it follows from what a result and the model say they have. */
+
+/** What an example is called: a point when the model draws them on a plane. */
+export const noun = (model: Model) => model.view.boundary ? { one: 'point', many: 'points', un: 'punt', molts: 'punts' }
+  : { one: 'example', many: 'examples', un: 'exemple', molts: 'exemples' }
+
+/** The result of a version in a few characters. Without marked examples, its first metric. Empty if there is neither. */
+export function score({ metrics: [m] }: Model, val: Result) {
+  const hits = tally(val)
+  return hits ? `${hits.ok}/${hits.total}` : m && m.id in val.metrics ? reading(m, val.metrics[m.id]) : ''
+}
+/** What those characters are. */
+export function caption(model: Model) {
+  const val = model.versions[0].evaluation.val
+  return tally(val) ? t('Correct on validation', 'Encerts de validació') : score(model, val) ? model.metrics[0].label : ''
+}
+/** The difference against another version, next to the score. */
+export function delta({ metrics: [m] }: Model, val: Result, before: Result) {
+  const hits = tally(val), old = tally(before)
+  if (hits) return old ? ` (${signed(hits.ok - old.ok)})` : ''
+  if (!m || !(m.id in val.metrics) || !(m.id in before.metrics)) return ''
+  const d = val.metrics[m.id] - before.metrics[m.id]
+  return ` (${d > 0 ? '+' : ''}${digits(m, d, val.metrics[m.id])})`
+}
+export function evaluated(model: Model, val: Result) {
+  const hits = tally(val), figure = score(model, val)
+  if (hits) return t(`Patch evaluated: ${hits.ok} correct out of ${hits.total}.`, `Millora avaluada: ${hits.ok} encerts de ${hits.total}.`)
+  const what = figure ? ` ${model.metrics[0].label}: ${figure}.` : ''
+  return t(`Patch evaluated.${what}`, `Millora avaluada.${what}`)
+}
+export function saved(model: Model, v: Version) {
+  const { val, test } = v.evaluation, a = tally(val), b = tally(test)
+  if (a && b) return t(`${v.name} saved. Correct: ${a.ok} of ${a.total} on validation and ${b.ok} of ${b.total} on test.`,
+    `${v.name} desada. Encerts: ${a.ok} de ${a.total} a validació i ${b.ok} de ${b.total} a la prova.`)
+  const x = score(model, val), y = score(model, test), label = model.metrics[0]?.label
+  return x && y ? t(`${v.name} saved. ${label}: ${x} on validation and ${y} on test.`, `${v.name} desada. ${label}: ${x} a validació i ${y} a la prova.`)
+    : t(`${v.name} saved.`, `${v.name} desada.`)
+}
+
+/** What a request for weights takes off the computer. `fresh`: the current patch is evaluated and goes too.
+    `tools`: the LLM can query and try during the round. */
+export function sent(model: Model, fresh: boolean, tools: boolean) {
+  const n = noun(model), { examples, halves } = model.can
+  const effect = fresh ? t(', the effect of the current patch', ", l'efecte de la millora actual") : ''
+  const test = examples ? t(`the test ${n.many} are not included.`, `els ${n.molts} de prova no hi són.`) : t('the test set is not included.', 'la prova no hi és.')
+  if (!tools) return (examples ? t(`The version's weights, the validation ${n.many} listed`, `Els pesos de la versió, els ${n.molts} de validació de la llista`)
+    : t("The version's weights, the validation figures listed", 'Els pesos de la versió, les xifres de validació de la llista'))
+    + effect + ' ' + t('and your goal.', 'i el teu objectiu.') + ' ' + test[0].toUpperCase() + test.slice(1)
+  const data = halves ? t(`${examples ? n.many : 'figures'} of the exploration half of validation and what the LLM asks for, computed on that half`,
+    `${examples ? n.molts : 'xifres'} de la meitat d'exploració de la validació i el que l'LLM demani, calculat amb aquesta meitat`)
+    : t(`${examples ? `validation ${n.many}` : 'figures on validation'} and what the LLM asks for, computed on validation`,
+      `${examples ? `${n.molts} de validació` : 'xifres de validació'} i el que l'LLM demani, calculat amb la validació`)
+  const out = !halves ? test[0].toUpperCase() + test.slice(1)
+    : examples ? t(`The confirmation half and the test ${n.many} are not included.`, `La meitat de confirmació i els ${n.molts} de prova no hi són.`)
+    : t('The confirmation half and the test set are not included.', 'La meitat de confirmació i la prova no hi són.')
+  return t("The version's weights (or, if the network is large, figures that summarise them), ", 'Els pesos de la versió (o, si la xarxa és gran, xifres que els resumeixen), ')
+    + data + effect + t(', plus your goal.', ', més el teu objectiu.') + ' ' + out
+}
+/** What an automatic iteration adds to the later requests. */
+export function later(model: Model, tools: boolean) {
+  const n = noun(model), { examples, halves } = model.can
+  if (!tools) return examples ? t(`the patches tried and the validation ${n.many} they fixed or broke`, `les millores provades i els ${n.molts} de validació que han arreglat o espatllat`)
+    : t('the patches tried and what each one gave on validation', 'les millores provades i què ha donat cadascuna a la validació')
+  const gave = examples ? t('what they fixed or broke', 'què han arreglat o espatllat') : t('what they gave', 'què han donat')
+  const where = halves ? t('on the exploration half', "a la meitat d'exploració") : t('on validation', 'a la validació')
+  return t(`the patches tried, ${gave} ${where}, and the queries and trials of each round`, `les millores provades, ${gave} ${where} i les consultes i proves de cada ronda`)
+}
+
+export interface PanelProps {
+  model: Model; now: Partial<Record<Split, Result>>; ref_: { name: string; evaluation: Partial<Record<Split, Result>> } | null
+}
+interface ViewProps {
+  model: Model; view: View; split: Split; now: Result; ref_: { name: string; result: Result } | null
+  /** The ids of the examples against `ref_`. */
+  fixed: number[]; broken: number[]
+}
+/** The views the interface knows, by their `kind`. The others are ignored. */
+const VIEWS: Partial<Record<string, ComponentType<ViewProps>>> = { boundary: Boundary }
+
+const SPLITS: Split[] = ['val', 'test']
+const splitName = (s: Split) => s === 'val' ? t('Validation', 'Validació') : t('Test', 'Prova')
+
+/** The body of the evaluation panel: the hits or else the metrics, and the views that the result brings. */
+export function Panel({ model, now, ref_ }: PanelProps) {
+  const [want, setSplit] = useState<Split>('val')
+  const split: Split = now[want] ? want : 'val'
+  const r = now[split]!
+  const refR = ref_?.evaluation[split]
+  const d = useMemo(() => refR && tally(refR) && tally(r) ? compare(r, refR) : null, [r, refR])
+  const n = noun(model)
+  return (
+    <>
+      {tally(r) ? <>
+        <table className="summary">
+          <thead><tr><th scope="col">{t('Correct', 'Encerts')}</th>{ref_ ? <><th scope="col" className="num">{ref_.name}</th><th scope="col" className="num">{t('Now', 'Ara')}</th><th scope="col" className="num">Dif.</th></> : <th scope="col" className="num"><span className="sr">{t('Now', 'Ara')}</span></th>}</tr></thead>
+          <tbody>
+            {SPLITS.map(s => {
+              const x = now[s], y = ref_?.evaluation[s], a = x && tally(x), b = y && tally(y), diff = a && b ? a.ok - b.ok : null
+              return <tr key={s} data-on={split === s} onClick={() => x && setSplit(s)}>
+                <th scope="row"><button aria-pressed={split === s} disabled={!x} onClick={() => setSplit(s)}>{splitName(s)}</button></th>
+                {ref_ && <td className="num was">{b ? b.ok : '…'}</td>}
+                {a ? <td className="num now">{a.ok}<small>/{a.total}</small></td> : <td className="num was" colSpan={2}>{t('on saving', 'en desar')}</td>}
+                {ref_ && a && <td className={`num${diff ? diff > 0 ? ' good' : ' bad' : ''}`}>{diff === null ? '…' : signed(diff)}</td>}</tr>
+            })}
+          </tbody>
+        </table>
+        {d && (
+          <ul className="effects">
+            <li className="good"><ArrowUp size={14} aria-hidden />{t(plural(d.fixed.length, `${n.one} fixed`, `${n.many} fixed`), plural(d.fixed.length, `${n.un} arreglat`, `${n.molts} arreglats`))}</li>
+            <li className="bad"><ArrowDown size={14} aria-hidden />{t(plural(d.broken.length, `${n.one} broken`, `${n.many} broken`), plural(d.broken.length, `${n.un} espatllat`, `${n.molts} espatllats`))}</li>
+          </ul>
+        )}
+        {d && !d.fixed.length && <p className="note">{t(`No ${n.one} was fixed`, `No hi ha cap ${n.un} arreglat`)}{d.broken.length ? t(', only regressions', ', només regressions')
+          : model.view.boundary ? t('. The classification is the same', '. La classificació és la mateixa') : t('. The examples come out the same', '. Els exemples surten igual')}.</p>}
+      </> : <Metrics model={model} now={now} ref_={ref_} />}
+      {r.views?.map(view => {
+        const Known = VIEWS[view.kind]
+        return Known && <Known key={view.kind} model={model} view={view} split={split} now={r} ref_={refR ? { name: ref_!.name, result: refR } : null} fixed={d?.fixed ?? []} broken={d?.broken ?? []} />
+      })}
+      <p className="muted small">{t('The LLM can see validation, but never the test set.', "L'LLM pot veure la validació, però mai la prova.")}</p>
+    </>
+  )
+}
+
+/** Each metric on validation and on test: before, now and the difference. */
+function Metrics({ model, now, ref_ }: PanelProps) {
+  const all = SPLITS.flatMap(s => [now[s], ref_?.evaluation[s]])
+  const listed = model.metrics.filter(m => all.some(r => r && m.id in r.metrics))
+  if (!listed.length) return <p className="note">{t('There are no figures for this result.', 'Aquest resultat no té xifres.')}</p>
+  const figure = (m: Metric, r?: Result) => r && m.id in r.metrics ? digits(m, r.metrics[m.id]) : '…'
+  return (
+    <table className="summary metrics">
+      <thead><tr><th scope="col">{t('Metric', 'Mètrica')}</th>{ref_ ? <><th scope="col" className="num">{ref_.name}</th><th scope="col" className="num">{t('Now', 'Ara')}</th><th scope="col" className="num">Dif.</th></> : <th scope="col" className="num">{t('Now', 'Ara')}</th>}</tr></thead>
+      {SPLITS.map(s => (
+        <tbody key={s}>
+          <tr><th scope="rowgroup" colSpan={ref_ ? 4 : 2}>{splitName(s)}</th></tr>
+          {listed.map(m => {
+            const a = now[s], b = ref_?.evaluation[s]
+            const diff = a && b && m.id in a.metrics && m.id in b.metrics ? a.metrics[m.id] - b.metrics[m.id] : null
+            const better = diff ? (diff > 0) === (m.better === 'max') : null
+            return <tr key={m.id}>
+              <th scope="row">{m.label}{m.unit && <small> ({m.unit})</small>}</th>
+              {ref_ && <td className="num was">{figure(m, b)}</td>}
+              {a ? <td className="num">{figure(m, a)}</td> : <td className="num was" colSpan={ref_ ? 2 : 1}>{t('on saving', 'en desar')}</td>}
+              {ref_ && a && <td className={`num${better === null ? '' : better ? ' good' : ' bad'}`}>{diff === null ? '…' : `${diff > 0 ? '+' : ''}${digits(m, diff, a.metrics[m.id])}`}
+                {better !== null && <small>{better ? t('better', 'millor') : t('worse', 'pitjor')}</small>}</td>}
+            </tr>
+          })}
+        </tbody>
+      ))}
+    </table>
+  )
+}
+
+const W = 340
+
+/** The decision boundary of a network with two inputs, over the points of a split. */
+function Boundary({ model, view, split, now, ref_, fixed, broken }: ViewProps) {
+  const canvas = useRef<HTMLCanvasElement>(null)
+  const { points, bounds: [x0, y0, x1, y1] } = model.view.boundary!
+  const H = Math.round(W * (y1 - y0) / (x1 - x0))
+  const { grid } = view, n = grid.length
+  const before = ref_?.result.views?.find(v => v.kind === 'boundary')?.grid
+  const line = useMemo(() => contour(grid, W, H), [grid, H])
+  const old = useMemo(() => before && contour(before, W, H), [before, H])
+  useEffect(() => {
+    const c = canvas.current!, ctx = c.getContext('2d')!, css = getComputedStyle(document.documentElement)
+    c.width = c.height = n
+    for (const [i, row] of grid.entries()) for (const [j, p] of row.entries()) {
+      ctx.globalAlpha = 0.04 + 0.42 * Math.abs(p - 0.5)
+      ctx.fillStyle = css.getPropertyValue(p >= 0.5 ? '--c1' : '--c0')
+      ctx.fillRect(j, n - 1 - i, 1, 1)
+    }
+    return () => ctx.clearRect(0, 0, n, n)
+  }, [grid, n])
+  const { x, y } = points[split]
+  const ok = new Map(now.examples?.map(e => [e.id, e.ok])), hits = tally(now)
+  const X = (v: number) => (v - x0) / (x1 - x0) * W, Y = (v: number) => H - (v - y0) / (y1 - y0) * H
+  return (
+    <>
+      <div className="plot" style={{ aspectRatio: `${W} / ${H}` }}>
+        <canvas ref={canvas} aria-hidden />
+        <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={t(`Decision boundary. ${hits?.ok} correct out of ${hits?.total}${ref_ ? `, ${fixed.length} points fixed and ${broken.length} broken` : ''}.`,
+          `Frontera de decisió. ${hits?.ok} encerts de ${hits?.total}${ref_ ? `, ${fixed.length} punts arreglats i ${broken.length} espatllats` : ''}.`)}>
+          {x.map(([a, b], i) => {
+            const cls = `p${y[i]}${ok.get(i) === false ? ' wrong' : ''}`
+            return y[i] ? <circle key={i} cx={X(a)} cy={Y(b)} r="2.6" className={cls} /> : <rect key={i} x={X(a) - 2.4} y={Y(b) - 2.4} width="4.8" height="4.8" className={cls} />
+          })}
+          {old && <path d={old} className="line old" />}
+          <path d={line} className="line" />
+          {fixed.map(i => <path key={i} d={`M${X(x[i][0])} ${Y(x[i][1]) - 8}l7 13h-14z`} className="mark fixed" />)}
+          {broken.map(i => <path key={i} d={`M${X(x[i][0])} ${Y(x[i][1]) + 8}l7 -13h-14z`} className="mark broken" />)}
+        </svg>
+      </div>
+      <div className="plot-legends">
+        <ul className="legend plot-legend" aria-label={t('Points', 'Punts')}>
+          <li><svg width="12" height="12" aria-hidden><circle cx="6" cy="6" r="4" className="p1" /></svg>{t('Class 1', 'Classe 1')}</li>
+          <li><svg width="12" height="12" aria-hidden><rect x="2" y="2" width="8" height="8" className="p0" /></svg>{t('Class 0', 'Classe 0')}</li>
+          <li><svg width="14" height="14" aria-hidden><circle cx="7" cy="7" r="4" className="miss" /></svg>{t('Misclassified', 'Mal classificat')}</li>
+          {ref_ && <li><svg width="14" height="14" aria-hidden><path d="M7 2l5.5 10h-11z" className="mark fixed" /></svg>{t('Fixed', 'Arreglat')}</li>}
+          {ref_ && <li><svg width="14" height="14" aria-hidden><path d="M7 12l5.5-10h-11z" className="mark broken" /></svg>{t('Broken', 'Espatllat')}</li>}
+        </ul>
+        <ul className="legend plot-legend" aria-label={t('Boundaries', 'Fronteres')}>
+          <li><svg width="22" height="8" aria-hidden><path d="M0 4H22" className="line" /></svg>{t('Boundary', 'Frontera')}</li>
+          {ref_ && <li><svg width="22" height="8" aria-hidden><path d="M0 4H22" className="line old" /></svg>{t(`Boundary of ${ref_.name}`, `Frontera ${de(ref_.name)}`)}</li>}
+        </ul>
+      </div>
+    </>
+  )
+}
+
+/** The P = 0.5 curve with marching squares. */
+function contour(g: number[][], w: number, h: number) {
+  const n = g.length, out: string[] = []
+  const px = (j: number) => j / (n - 1) * w, py = (i: number) => h - i / (n - 1) * h
+  for (let i = 0; i < n - 1; i++) for (let j = 0; j < n - 1; j++) {
+    const a = g[i][j] - 0.5, b = g[i][j + 1] - 0.5, c = g[i + 1][j + 1] - 0.5, d = g[i + 1][j] - 0.5
+    const p: string[] = []
+    if (a >= 0 !== b >= 0) p.push(`${px(j + a / (a - b)).toFixed(1)} ${py(i).toFixed(1)}`)
+    if (b >= 0 !== c >= 0) p.push(`${px(j + 1).toFixed(1)} ${py(i + b / (b - c)).toFixed(1)}`)
+    if (c >= 0 !== d >= 0) p.push(`${px(j + d / (d - c)).toFixed(1)} ${py(i + 1).toFixed(1)}`)
+    if (d >= 0 !== a >= 0) p.push(`${px(j).toFixed(1)} ${py(i + a / (a - d)).toFixed(1)}`)
+    for (let k = 0; k + 1 < p.length; k += 2) out.push(`M${p[k]}L${p[k + 1]}`)
+  }
+  return out.join('')
+}
