@@ -8,11 +8,13 @@ from collections.abc import Callable
 from functools import cached_property
 from typing import Any
 
-from .adapters import Inspectable, State
-from .compact import compact, estimate_tokens
+from .adapters import State
+from .compact import compact, estimate_tokens, weight_tokens
 from .edits import LIMITS, Limits, covers, split, statement
 from .i18n import LANGUAGES, lang, speak
+from .llm import too_large
 from .problem import Problem
+from .results import score
 from .store import Workspace, drain, resolve
 from .tools import Tools
 
@@ -41,10 +43,17 @@ def listed(changes: Changes, ops: Changes = (), state: State | None = None) -> s
     return ", ".join(items[:LISTED]) + (f" and {more} more" if more > 0 else "")
 
 
+def as_told(layer: dict[str, Any]) -> dict[str, Any]:
+    """A layer as protocols in Python have always read it: the number of weights, and its weight and bias by name."""
+    return {**{k: v for k, v in layer.items() if k != "size"}, "params": layer["size"], **{p["role"]: p["name"] for p in layer["params"]}}
+
+
 def measure_part(w: Workspace, state: State, part: str) -> dict[str, Any]:
-    """The result on one half of validation. A family that does not split it is measured on all of it."""
-    split = "part" in inspect.signature(w.adapter.evaluate).parameters
-    return drain(w.adapter.evaluate(state, "val", **({"part": part} if split else {})))
+    """The result on one half of validation. A model that does not split it is measured on all of it, and one that cannot
+    be measured gives an empty one."""
+    if not w.adapter.can.measure:
+        return {}
+    return drain(w.adapter.evaluate(state, "val", **({"part": part} if w.adapter.can.halves else {})))
 
 
 def with_hand(state: State, ops: Changes, fixed_ops: Changes, fixed: Changes, excluded: Changes) -> State:
@@ -65,16 +74,18 @@ def tools_for(w: Workspace, base: str, start: dict[str, Any] | None, excluded: C
 class Context:
     """One round. `best` and `last` are evaluations: {"changes", "val"} and, if any, "ops". `judge` states the criteria.
     With `budget` (queries, trials and threshold) the LLM only gets exploration results, and the weights only if they are at
-    most `threshold` tokens. The fields are texts in English, each with its own heading."""
+    most `threshold` tokens. `room` is the context of the model, if the weights have to fit in it. The fields are texts in
+    English, each with its own heading. A model that cannot be measured has no results to tell."""
 
     def __init__(self, w: Workspace, base: str, goal: str, *, best: dict[str, Any] | None = None, last: dict[str, Any] | None = None,
                  excluded: Changes = (), history: list[dict[str, Any]] = (), error: Problem | None = None,
                  judge: Callable[[dict[str, Any]], str] | None = None, criteria: str = "", budget: dict[str, int] | None = None,
-                 max_statements: int | None = None, limits: Limits = LIMITS, check: Callable[[], None] = lambda: None):
+                 max_statements: int | None = None, limits: Limits = LIMITS, check: Callable[[], None] = lambda: None,
+                 room: int | None = None):
         self.w, self.base, self.goal, self.budget, self.max_statements, self.limits = w, base, goal, budget, max_statements, limits
         self.excluded, self._error, self._judge, self._criteria, self.check = list(excluded), error, judge, criteria, check
         self._start, self._earlier = best, (best, last, list(history)[-HISTORY:])
-        self.language = LANGUAGES[lang()]
+        self.language, self.room, self.measured = LANGUAGES[lang()], room, w.adapter.can.measure
         self.weights: State = w.state(base)
         self.tools_on = budget is not None
         self.left = {"queries": budget["queries"], "trials": budget["trials"]} if budget else {"queries": 0, "trials": 0}
@@ -88,7 +99,9 @@ class Context:
 
     @cached_property
     def _ref(self) -> dict[str, Any]:
-        return measure_part(self.w, self.weights, "explore") if self.budget else self.w.version(self.base)["evaluation"]["val"]
+        if self.budget or not self.measured:
+            return measure_part(self.w, self.weights, "explore")
+        return self.w.evaluation(self.base)["val"]
 
     @cached_property
     def _seen(self) -> tuple[dict[str, Any] | None, dict[str, Any] | None, list[dict[str, Any]]]:
@@ -149,6 +162,14 @@ class Context:
         return self.w.adapter.llm_task()
 
     def _weights(self, digits: int = 3, only: str = "") -> str:
+        # A value takes more than a token, so too many are known without writing them, which can take minutes.
+        if self.budget and not only and 1 <= digits <= 9 and sum(t.numel() for t in self.weights.values()) > self.budget["threshold"]:
+            return self._overview()
+        if not self.budget and self.room:
+            # Writing tens of millions of values takes minutes, only to be rejected for not fitting.
+            sent = {k: t for k, t in self.weights.items() if not only or k in only.split(",")}
+            if sum(t.numel() for t in sent.values()) > self.room:
+                raise too_large(weight_tokens(sent), self.room)
         text = self._matrices(digits, only)
         return self._overview() if self.budget and estimate_tokens(text) > self.budget["threshold"] else text
 
@@ -163,9 +184,16 @@ class Context:
 
     def _overview(self) -> str:
         """The network in figures, for when its weights are too many to send."""
-        layers = self.w.adapter.structure()["layers"]
-        return "\n".join(["The weights are too many to send them all: query what you need.", "Layers, from input to output:",
-                          *(f"- {x['id']}: {x['type']} {x['inputs']} -> {x['outputs']}, {x['activation']}" for x in layers),
+        found = self.w.adapter.structure()
+        order = "from input to output" if found["flow"] == "series" else "in the order of the file (it is not known how they connect)"
+
+        def line(x: dict[str, Any]) -> str:
+            sizes = (", ".join(f"{p['role']} {p['shape']}" for p in x["params"]) if x["inputs"] is None else
+                     f"{x['inputs']} -> {x['outputs']}")
+            return f"- {x['id']}: {x['type']} {sizes}" + (f", {x['activation']}" if x["activation"] else "")
+
+        return "\n".join(["The weights are too many to send them all: query what you need.", f"Layers, {order}:",
+                          *map(line, found["layers"]),
                           self._stats(), *([found] if (found := self._influential()) else [])])
 
     def _stats(self) -> str:
@@ -173,8 +201,8 @@ class Context:
         return "\n".join(["Each parameter:", *(tools.run("stats", {"target": n}) for n in self.weights)])
 
     def _influential(self, n: int = INFLUENTIAL) -> str:
-        """Always over the exploration points. Empty in a family that cannot tell."""
-        if not isinstance(self.w.adapter, Inspectable):
+        """Always over the exploration points. Empty in a model that cannot tell."""
+        if not self.w.adapter.can.inspect:
             return ""
         found = []
         for x in self.w.adapter.structure()["layers"][:-1]:
@@ -207,7 +235,8 @@ class Context:
         best = self._seen[0]
         if not best:
             return ""
-        text = self._shown("Evaluated patch you must start from, on top of the weights above:", best, True)
+        title = "Evaluated patch" if self.measured else "Patch"
+        text = self._shown(f"{title} you must start from, on top of the weights above:", best, True)
         if manual([*best["changes"], *best.get("ops", [])]):
             text += "\n\nChanges made by hand are kept as they are. Do not propose another value for those weights."
         return text
@@ -221,9 +250,15 @@ class Context:
 
     def _history(self, rounds: int = HISTORY) -> str:
         past = self._seen[2][-rounds:] if rounds > 0 else []
-        return "\n".join(["Results of earlier rounds:",
-                          *(f"- {self.w.adapter.llm_line(self._ref, e['val'])}" + (f"; {self._judge(e)}" if self._judge else "")
-                            + f"; changes: {listed(e['changes'], e.get('ops', []), self.weights)}" for e in past)]) if past else ""
+        def line(e: dict[str, Any]) -> str:
+            found = f"changes: {listed(e['changes'], e.get('ops', []), self.weights)}"
+            if not self.measured:
+                return f"- {found}"
+            judged = f"; {self._judge(e)}" if self._judge else ""
+            return f"- {self.w.adapter.llm_line(self._ref, e['val'])}{judged}; {found}"
+
+        title = "Results of earlier rounds:" if self.measured else "Patches of earlier rounds (nothing was measured):"
+        return "\n".join([title, *map(line, past)]) if past else ""
 
     def _said(self) -> str:
         return f"Your last reply was not valid: {self._error.message}" if self._error else ""
@@ -244,7 +279,7 @@ class Context:
             out = {}
             for m in a.metrics():
                 try:
-                    out[m["id"]] = a.score(m["id"], self._ref, e)
+                    out[m["id"]] = score(m["id"], self._ref, e)
                 except KeyError:
                     continue
             return out
@@ -260,7 +295,7 @@ class Context:
 
             examples = getattr(a, "llm_data", None)
             return {"goal": self.goal, "language": self.language, "criteria": self._criteria, "error": self._error.message if self._error else "",
-                    "layers": a.structure()["layers"], "metrics": scores(self._ref),
+                    "layers": [as_told(x) for x in a.structure()["layers"]], "metrics": scores(self._ref),
                     "examples": examples(self._ref) if examples else [], "best": told(best), "previous": told(last),
                     "history": [told(e) for e in history], "discarded": [{"param": c["param"], "index": c["index"]} for c in self.excluded],
                     "max_statements": self.max_statements, "tools": self.tools.available() if self.tools_on else [],

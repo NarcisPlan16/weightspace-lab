@@ -8,8 +8,9 @@ import pytest
 import torch
 
 from test_families import TinyAE, blob
-from weightspace.adapters import EXAMPLE, MLP2D, Inspectable
+from weightspace.adapters import EXAMPLE, MLP2D
 from weightspace.edits import apply_ops, parse_statement
+from weightspace.results import compare, score, summary
 from weightspace.tools import MAX_OUTPUT, Tools
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -70,10 +71,11 @@ def test_halves_are_fixed_disjoint_and_stratified(model):
 def test_full_evaluation_is_unchanged_and_partial_ones_add_up(model):
     full, a, b = evaluate(model), evaluate(model, "explore"), evaluate(model, "confirm")
     assert "part" not in full and full == drain(model.evaluate(model.state, "val"))
-    assert (a["part"], b["part"], a["total"], b["total"]) == ("explore", "confirm", 100, 100)
-    assert a["correct"] + b["correct"] == full["correct"]
-    assert a["pred"] == [full["pred"][i] for i in model.part_ids("explore")]
-    assert a["split"] == "val" and a["grid"] == full["grid"]
+    totals = [summary(r)["examples"] for r in (a, b, full)]
+    assert (a["part"], b["part"], totals[0]["total"], totals[1]["total"]) == ("explore", "confirm", 100, 100)
+    assert totals[0]["ok"] + totals[1]["ok"] == totals[2]["ok"]
+    assert a["examples"] == [full["examples"][i] for i in model.part_ids("explore")]
+    assert a["split"] == "val" and a["views"] == full["views"]
     with pytest.raises(ValueError):
         drain(model.evaluate(model.state, "test", "explore"))
     with pytest.raises(ValueError):
@@ -86,16 +88,17 @@ def test_comparisons_take_the_points_of_the_part(model, part):
     base, new = evaluate(model, part), evaluate(model, part, state)
     y = model.data["val"][1].tolist()
     ids = model.part_ids(part)
-    fixed = [i for i, p in zip(ids, base["pred"]) if p != y[i] and y[i] == 1]
-    broken = [i for i, p in zip(ids, base["pred"]) if p == y[i] and y[i] == 0]
-    still = [i for i, p in zip(ids, base["pred"]) if p != y[i] and y[i] == 0]
-    assert model._diff(base, new) == (fixed, broken, still)
-    assert model.score("broken", base, new) == len(broken)
-    assert model.score("recall1", base, new) == 100 and model.score("recall0", base, new) == 0
-    assert model.score("accuracy", base, new) == 50
+    outputs = [x["output"] for x in base["examples"]]
+    fixed = [i for i, p in zip(ids, outputs) if p != y[i] and y[i] == 1]
+    broken = [i for i, p in zip(ids, outputs) if p == y[i] and y[i] == 0]
+    still = [i for i, p in zip(ids, outputs) if p != y[i] and y[i] == 0]
+    assert compare(base, new) == (fixed, broken, still)
+    assert score("broken", base, new) == len(broken)
+    assert score("recall1", base, new) == 100 and score("recall0", base, new) == 0
+    assert score("accuracy", base, new) == 50
     assert f"{len(fixed)} points fixed and {len(broken)} broken" in model.llm_line(base, new)
     effect = model.llm_effect(base, new)
-    assert f"Broken ({len(broken)}): {model._points(broken, 60)}" in effect
+    assert f"Broken ({len(broken)}): {model.evaluation._points(broken, 60)}" in effect
 
 
 def test_results_of_different_parts_are_not_compared(model):
@@ -112,7 +115,7 @@ def test_the_five_tools_are_listed(model):
 
 def test_confirmation_and_test_points_never_reach_a_tool_output(model):
     other = marked(model)
-    assert isinstance(other, Inspectable)
+    assert other.can.inspect
     for name, args in CALLS:
         out = Tools(other, other.state).run(name, args)
         assert "77.7" not in out and not out.startswith("Error"), (name, out)
@@ -162,7 +165,7 @@ def test_top_neurons(model):
 def test_influence_is_gradient_times_activation_on_the_wrong_exploration_points(model):
     ids = model.part_ids("explore")
     x, y = (t[ids] for t in model.data["val"])
-    wrong = torch.tensor([p != int(t) for p, t in zip(evaluate(model, "explore")["pred"], y.tolist())])
+    wrong = torch.tensor([not x["ok"] for x in evaluate(model, "explore")["examples"]])
     a = model.activations(model.state, "capa2", x[wrong]).requires_grad_(True)
     z = a @ model.state["capa3.weight"].T + model.state["capa3.bias"]
     torch.nn.functional.binary_cross_entropy_with_logits(z.squeeze(-1), y[wrong].float(), reduction="sum").backward()
@@ -240,10 +243,10 @@ def test_an_unexpected_failure_and_a_long_answer_stay_inside_the_limits(model):
 def test_a_family_that_cannot_be_inspected_has_no_neuron_tools():
     ae = TinyAE(blob())
     tools = Tools(ae, ae.state)
-    assert not isinstance(ae, Inspectable)
+    assert not ae.can.inspect
     assert [t["name"] for t in tools.available()] == ["read", "stats", "try"]
-    assert tools.run("activations", {"layer": "enc", "points": [0]}).startswith("Error: ")
-    assert "enc.weight" in tools.run("stats", {"target": "enc"})
+    assert tools.run("activations", {"layer": "dec", "points": [0]}).startswith("Error: ")
+    assert "enc.norm.weight" in tools.run("stats", {"target": "enc"})
     out = tools.run("try", {"statements": ["dec.bias[1] = 0.3"]})
     assert "Weights changed: 1" in out and "error" in out and not out.startswith("Error")
     assert parse_statement("dec.bias[1] = 0.3", ae.state)  # The same language for every family.
@@ -262,3 +265,10 @@ def test_examples_of_a_half_only_list_its_own_points():
             text = a.llm_examples(end.value)
             break
     assert "7.777" not in text and "Validation: " in text
+
+
+def test_statistics_leave_out_the_values_that_are_not_finite(model):
+    odd = {**model.state, "capa1.bias": torch.tensor([1.0, 3.0, float("nan"), float("inf")] + [1.0] * 4)}
+    out = Tools(model, odd).run("stats", {"target": "capa1.bias"})
+    assert "2 values are not finite; the others: 6 values, mean 1.333" in out
+    assert "nan" not in out and "inf" not in out

@@ -1,13 +1,13 @@
 import { Plus, RefreshCw, Send, Sparkles, TriangleAlert, X } from 'lucide-react'
 import { Fragment, useEffect, useRef, useState, type RefObject } from 'react'
 import { call, run, type Budget, type Change, type Step, type Op, type Effort, type Limits, type Preview, type Proposal, type Protocol, type Provider, type Run } from './api'
-import { familyOf } from './families'
 import { decimal, grouped, lang, quoted, t } from './i18n'
 import { items, plural, sign, signature } from './model'
 import type { Props } from './Patch'
 import { kindOf } from './Protocols'
 import { effortName } from './Provenance'
 import { Steps } from './Steps'
+import { later, sent } from './views'
 
 const PREF = 'weightspace-llm'
 interface Pref { provider?: string; model?: string; effort?: Effort | ''; protocol?: string }
@@ -39,8 +39,8 @@ interface AskProps extends Props {
   onProtocol: (id: string) => void; onReload: () => Promise<void>; onManage: () => void
 }
 
-export default function Ask({ model, base, draft, fresh, goal, setGoal, protocols, protocol, failed, opener, onProtocol, onReload, onManage, onProposal, onRun, onError }: AskProps) {
-  const { metrics } = model
+export default function Ask({ model, base, draft, fresh, keep, goal, setGoal, protocols, protocol, failed, opener, onProtocol, onReload, onManage, onProposal, onRun, onError }: AskProps) {
+  const { metrics, can: { measure } } = model
   const [providers, setProviders] = useState<Provider[] | null>(null)
   const [pid, setPid] = useState(pref().provider ?? '')
   const [mid, setMid] = useState(pref().model ?? '')
@@ -49,7 +49,7 @@ export default function Ask({ model, base, draft, fresh, goal, setGoal, protocol
   const [f, setF] = useState({ ...START, input: '', output: '', tokens: '', context: String(CONTEXT) })
   /** Null until the user writes it: then it fits what the protocol accepts. */
   const [maxEdits, setMaxEdits] = useState<string | null>(null)
-  const [crit, setCrit] = useState([{ metric: metrics[0].id, target: '' }])
+  const [crit, setCrit] = useState([{ metric: metrics[0]?.id ?? '', target: '' }])
   /** `on` is null until the user chooses: then it depends on the size of the model. */
   const [tools, setTools] = useState({ on: null as boolean | null, queries: '20', trials: '5', threshold: String(LARGE) })
   const [live, setLive] = useState<{ steps: Step[]; budget: Budget } | null>(null)
@@ -94,7 +94,9 @@ export default function Ask({ model, base, draft, fresh, goal, setGoal, protocol
   const edits = maxEdits ?? String(Math.min(64, most))
   const useTools = protocol?.tools !== 'no' && (protocol?.tools === 'always' || (tools.on ?? model.weight_tokens > (dec(tools.threshold) ?? LARGE)))
   const known = provider?.models.find(m => m.id === mid)?.context
-  const again = fresh && draft.chain.length > 0
+  /** The current patch goes with the request: with its effect if it is evaluated, or as it is in a model that is not measured. */
+  const current = measure ? fresh : on > 0
+  const again = current && draft.chain.length > 0
 
   const send = async (pre: Preview) => {
     setBusy('send'); setPreview(null)
@@ -156,7 +158,7 @@ export default function Ask({ model, base, draft, fresh, goal, setGoal, protocol
       const common = { provider: pid, model: mid, effort: level || null, max_tokens: tokens, base, goal, auto: spec }
       const pre = await call<Preview>(`/models/${model.name}/preview`, {
         ...common, protocol: protocol!.id, max_changes: statements ? changes : Math.min(64, model.structure.params), context, tools: useTools ? budget : null,
-        evaluation: fresh ? draft.evaluation!.id : null,
+        evaluation: !current ? null : measure ? draft.evaluation!.id : await keep(),
         excluded: draft.changes.filter(c => !c.on).map(({ on: _, before: __, ...c }) => c),
         // The round on screen already goes in `evaluation`, if it does.
         history: draft.rounds.filter(r => !fresh || r.sig !== sig).flatMap(r => r.evaluation?.id ?? []).slice(-20),
@@ -179,13 +181,13 @@ export default function Ask({ model, base, draft, fresh, goal, setGoal, protocol
   const dead = provider?.error
   /** What a protocol of one's own sends is only known by reading the request. */
   const own = protocol && !protocol.builtin ? protocol : null
-  const later = own ? t(`what the protocol ${quoted(own.name)} writes after each round`, `el que el protocol ${quoted(own.name)} escrigui després de cada ronda`) : familyOf(model).later(useTools)
+  const next = own ? t(`what the protocol ${quoted(own.name)} writes after each round`, `el que el protocol ${quoted(own.name)} escrigui després de cada ronda`) : later(model, useTools)
   return (
     <form className="ask" onSubmit={e => { e.preventDefault(); void prepare() }}>
-      <div className="segmented" role="group" aria-label={t('How the LLM iterates', "Com itera l'LLM")}>
+      {measure && <div className="segmented" role="group" aria-label={t('How the LLM iterates', "Com itera l'LLM")}>
         <button type="button" aria-pressed={!auto} disabled={busy !== ''} onClick={() => { setAuto(false); setError('') }}>{t('Round by round', 'Ronda a ronda')}</button>
         <button type="button" aria-pressed={auto} disabled={busy !== ''} onClick={() => { setAuto(true); setError('') }}>{t('Automatic', 'Automàtic')}</button>
-      </div>
+      </div>}
       {auto && <>
         <p className="muted">{t('The LLM proposes, it is evaluated and it proposes again, without asking you anything, until every criterion is met or a stop control trips.',
           "L'LLM proposa, s'avalua i torna a proposar, sense demanar-te res, fins que es compleixen tots els criteris o salta un control d'aturada.")}</p>
@@ -223,7 +225,9 @@ export default function Ask({ model, base, draft, fresh, goal, setGoal, protocol
       </>}
       <label htmlFor="goal">{auto ? t('Instruction for the LLM (optional)', "Indicació per a l'LLM (opcional)") : t('Goal for the LLM', "Objectiu per a l'LLM")}</label>
       <textarea id="goal" rows={2} maxLength={2000} value={goal} onChange={e => { setGoal(e.target.value); setError('') }} aria-describedby="ask-error"
-        placeholder={t('For example: fix the class 1 errors without losing class 0 hits', 'Per exemple: arregla els errors de la classe 1 sense perdre encerts de la classe 0')} />
+        placeholder={!measure ? t('For example: halve the weakest weights of the first layer', 'Per exemple: redueix a la meitat els pesos més petits de la primera capa')
+          : model.view.boundary ? t('For example: fix the class 1 errors without losing class 0 hits', 'Per exemple: arregla els errors de la classe 1 sense perdre encerts de la classe 0')
+          : t(`For example: improve ${quoted(metrics[0].label)} changing few weights`, `Per exemple: millora ${quoted(metrics[0].label)} canviant pocs pesos`)} />
       <div className="ask-row">
         <label>{t('Provider', 'Proveïdor')}
           <select value={pid} disabled={!providers} onChange={e => { setError(''); choose(providers!.find(x => x.id === e.target.value)!) }}>
@@ -262,8 +266,10 @@ export default function Ask({ model, base, draft, fresh, goal, setGoal, protocol
         {useTools && <div className="ask-row fields">
           {([['queries', t('Max queries per round', 'Consultes màximes per ronda'), t('queries', 'consultes')], ['trials', t('Max trials per round', 'Proves màximes per ronda'), t('trials', 'proves')]] as const).map(([k, text, unit]) =>
             <label key={k}>{text}<span className="unit"><input inputMode="numeric" value={tools[k]} onChange={e => { setTools({ ...tools, [k]: e.target.value }); setError('') }} />{unit}</span></label>)}
-          <p className="muted small">{t('Before proposing, the LLM can read weights and activations and try changes. It only sees one half of validation; the other half decides.',
-            "Abans de proposar, l'LLM pot llegir pesos i activacions i provar canvis. Només veu una meitat de la validació; l'altra meitat decideix.")}</p>
+          <p className="muted small">{!measure ? t('Before proposing, the LLM can read weights. The effect of a change is not measured.', "Abans de proposar, l'LLM pot llegir pesos. L'efecte d'un canvi no es mesura.")
+            : model.can.inspect ? t('Before proposing, the LLM can read weights and activations and try changes.', "Abans de proposar, l'LLM pot llegir pesos i activacions i provar canvis.")
+            : t('Before proposing, the LLM can read weights and try changes.', "Abans de proposar, l'LLM pot llegir pesos i provar canvis.")}
+            {model.can.halves && ` ${t('It only sees one half of validation; the other half decides.', "Només veu una meitat de la validació; l'altra meitat decideix.")}`}</p>
         </div>}
       </div>}
       <details className="settings" open={more.reply} onToggle={e => { const reply = e.currentTarget.open; setMore(m => ({ ...m, reply })) }}>
@@ -276,7 +282,9 @@ export default function Ask({ model, base, draft, fresh, goal, setGoal, protocol
           <p className="muted small">{t('Reasoning uses tokens too. If replies come out cut off, raise them or lower the effort.', "El raonament també gasta tokens. Si les respostes surten tallades, apuja'ls o baixa l'effort.")}</p>
         </div>
       </details>
-      {!auto && on > 0 && <p className="note">{fresh ? t('The LLM will get the current patch and what it fixed and broke. The new proposal will replace it, and you can restore it.', "L'LLM rebrà la millora actual i què ha arreglat i espatllat. La proposta nova la substituirà, i la podràs recuperar.")
+      {!auto && on > 0 && <p className="note">{!measure ? t('The LLM will get the current patch, whose effect is not measured. The new proposal will replace it, and you can restore it.', "L'LLM rebrà la millora actual, sense saber-ne l'efecte perquè no es mesura. La proposta nova la substituirà, i la podràs recuperar.")
+        : fresh ? `${model.can.examples ? t('The LLM will get the current patch and what it fixed and broke.', "L'LLM rebrà la millora actual i què ha arreglat i espatllat.")
+        : t('The LLM will get the current patch and what it gave.', "L'LLM rebrà la millora actual i què ha donat.")} ${t('The new proposal will replace it, and you can restore it.', 'La proposta nova la substituirà, i la podràs recuperar.')}`
         : t('The patch is not evaluated. If you want the LLM to know its effect, evaluate it first.', "La millora no està avaluada. Si vols que l'LLM en sàpiga l'efecte, avalua-la abans.")}</p>}
       {busy === 'send' && <p className="working" role="status">{auto ? t('Starting…', 'Engegant…') : t(`${provider?.label} is preparing a proposal…`, `${provider?.label} està preparant una proposta…`)}</p>}
       {busy === 'send' && live && <Steps steps={live.steps} budget={live.budget} />}
@@ -291,11 +299,11 @@ export default function Ask({ model, base, draft, fresh, goal, setGoal, protocol
       {preview && (
         <div className="preview">
           <h3>{t('This will leave your computer for', 'Això sortirà del teu ordinador cap a')} {host}</h3>
-          <p>{own ? t(`What the protocol ${quoted(own.name)} writes. All of it is in the request below: check it before sending.`, `El que escriu el protocol ${quoted(own.name)}. És tot a la petició de sota: revisa-la abans d'enviar-la.`) : familyOf(model).sent(fresh, useTools)}</p>
+          <p>{own ? t(`What the protocol ${quoted(own.name)} writes. All of it is in the request below: check it before sending.`, `El que escriu el protocol ${quoted(own.name)}. És tot a la petició de sota: revisa-la abans d'enviar-la.`) : sent(model, current, useTools)}</p>
           {useTools && <p className="warn"><TriangleAlert size={16} aria-hidden />{t(`You authorize the whole round: after this first request, up to ${tools.queries} queries and ${tools.trials} trials are answered and sent without asking you again. You can stop it at any time, and everything sent is saved.`,
             `Autoritzes la ronda sencera: després d'aquesta primera petició, es responen i s'envien fins a ${tools.queries} consultes i ${tools.trials} proves sense tornar-te a preguntar. La pots aturar quan vulguis, i tot el que s'envia queda desat.`)}</p>}
-          {auto && <p className="warn"><TriangleAlert size={16} aria-hidden />{t(`You authorize every request needed up to the first limit: ${bounds}. This is the first one. The next ones will be sent without asking you and will add ${later}. If you close the page, the iteration goes on.`,
-            `Autoritzes totes les peticions que calguin fins al primer límit: ${bounds}. Aquesta és la primera. Les següents s'enviaran sense preguntar-te res i hi afegiran ${later}. Si tanques la pàgina, la iteració continua.`)}</p>}
+          {auto && <p className="warn"><TriangleAlert size={16} aria-hidden />{t(`You authorize every request needed up to the first limit: ${bounds}. This is the first one. The next ones will be sent without asking you and will add ${next}. If you close the page, the iteration goes on.`,
+            `Autoritzes totes les peticions que calguin fins al primer límit: ${bounds}. Aquesta és la primera. Les següents s'enviaran sense preguntar-te res i hi afegiran ${next}. Si tanques la pàgina, la iteració continua.`)}</p>}
           <pre tabIndex={0} aria-label={t('Full content of the request', 'Contingut complet de la petició')}>{JSON.stringify(preview.request, null, 2).replaceAll('\\n', '\n')}</pre>
           <div className="actions">
             <button type="button" className="btn primary" onClick={() => void send(preview)}><Send size={16} aria-hidden />{auto ? t(`Authorize and start with ${host}`, `Autoritza i engega amb ${host}`) : t(`Send to ${host}`, `Envia a ${host}`)}</button>

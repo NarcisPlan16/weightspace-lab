@@ -6,7 +6,7 @@ import Mermaid from '../../../../components/Mermaid.astro';
 
 Frontend en React i TypeScript (Vite). Backend en Python amb FastAPI i PyTorch. El càlcul es fa al backend.
 
-<Mermaid label="Diagrama dels components" code={"flowchart LR\n  UI[Interfície React] -->|/api| APP[app.py]\n  APP --> STORE[store.py: millores i versions]\n  APP --> ROUNDS[rounds.py]\n  APP --> LIB[library.py]\n  LIB --> PROTO[protocol.py / template.py / worker.py]\n  ROUNDS --> PROTO\n  STORE --> ADAPT[adapters.py]\n  ROUNDS --> ADAPT\n  ROUNDS --> LLM[llm.py]\n  ADAPT --> ACT[activations.py]\n  STORE --> DATA[(data/)]\n  LLM --> EXT[Claude, Ollama o compatible amb OpenAI]"} />
+<Mermaid label="Diagrama dels components" code={"flowchart LR\n  UI[Interfície React] -->|/api| APP[app.py]\n  APP --> STORE[store.py: millores i versions]\n  APP --> ROUNDS[rounds.py]\n  APP --> LIB[library.py]\n  LIB --> PROTO[protocol.py / template.py / worker.py]\n  ROUNDS --> PROTO\n  STORE --> ADAPT[adapters.py]\n  ROUNDS --> ADAPT\n  ROUNDS --> LLM[llm.py]\n  ADAPT --> CARD[card.py]\n  APP --> PKG[package.py]\n  PKG --> CARD\n  ADAPT --> WEIGHTS[weights.py]\n  ADAPT --> REC[recognise.py]\n  REC --> CARD\n  ADAPT --> NET[network.py]\n  ADAPT --> EVAL[evaluation.py]\n  NET --> ACT[activations.py]\n  EVAL --> RES[results.py]\n  ROUNDS --> RES\n  STORE --> DATA[(data/)]\n  LLM --> EXT[Claude, Ollama o compatible amb OpenAI]"} />
 
 ## Mòduls del backend (`backend/weightspace`)
 
@@ -14,7 +14,16 @@ Frontend en React i TypeScript (Vite). Backend en Python amb FastAPI i PyTorch. 
 |---|---|
 | `app.py` | API HTTP i estat en memòria. |
 | `store.py` | Nucli comú: validar millores, versions, desar i exportar models. |
-| `adapters.py` | El que és propi de cada família de models, i el registre de famílies. Ara, `MLP2D`. |
+| `adapters.py` | El que el nucli demana a un model, i el registre de famílies. `MLP2D` converteix cadascun dels seus fitxers en una fitxa, una xarxa i una avaluació. |
+| `card.py` | Llegeix, valida i escriu la fitxa d'una xarxa, `model.toml`. L'MLP 2D es converteix en una fitxa en memòria. Una fitxa també arriba com a JSON (`from_dict`, `to_dict`). |
+| `weights.py` | Llegeix i escriu un fitxer de pesos, `.pt`, `.pth` o `.safetensors`: cada tensor una vegada, les memòries internes, els noms compartits i la clau sota la qual eren. |
+| `recognise.py` | A partir dels tensors, la fitxa i les capes d'una xarxa, amb notes sobre el que se suposa, i la comprovació que una fitxa encaixa amb els pesos. |
+| `package.py` | On és cada model de `data/models`, quins noms pot tenir, i els paquets: un `.zip` amb `model.toml` i un fitxer de pesos. |
+| `imports.py` | Models que arriben de la interfície: els fitxers esperen a part fins que es desen. |
+| `generic.py` | L'adaptador de qualsevol fitxer de pesos, que s'explora i s'edita però no s'executa ni es mesura. |
+| `network.py` | La xarxa per defecte, construïda a partir d'una fitxa. |
+| `evaluation.py` | L'avaluació de classificació incorporada. |
+| `results.py` | La forma d'un resultat, la mateixa per a qualsevol xarxa, i com se'n comparen dos. |
 | `blocks.py` | El model en blocs dins de blocs: agrupa les capes i plega les repetides. |
 | `llm.py` | Connexió amb els LLM. |
 | `protocol.py` | Què és un protocol, la conversa d'una ronda i la validació d'una proposta. |
@@ -41,13 +50,30 @@ Cada text porta les dues versions al mateix lloc: `tr(en, ca)` al backend i `t(e
 
 ## Models i versions
 
-Un model és un `.pt` amb un `format` que diu quina família l'obre. L'MLP 2D fa servir `weightspace-mlp-2d-1` o `weightspace-mlp-2d-2` (una activació per capa i l'origen), amb pesos i dades. Tots els fitxers es carreguen amb `weights_only=True`.
+Un model és o bé un fitxer d'MLP 2D, amb un `format` que diu quina família l'obre, o bé qualsevol altre fitxer de pesos (`.pt`, `.pth` o `.safetensors`), sol amb una fitxa opcional `NOM.toml`, o en una carpeta `NOM/` amb `model.toml`. L'MLP 2D fa servir `weightspace-mlp-2d-1` o `weightspace-mlp-2d-2` (una activació per capa i l'origen), amb pesos i dades. Tots els fitxers de PyTorch es carreguen amb `weights_only=True`.
 
-Una versió guarda els seus canvis i els de les versions d'on ve. Els pesos es reconstrueixen aplicant-los tots, en ordre, sobre l'original. Una versió amb operacions desa també `ops`, els pesos descartats i `"format": 2`; a cada baula l'ordre és operacions, pesos descartats al valor del pare i canvis solts. Les sentències es llegeixen amb `ast.parse` i una llista tancada de nodes: no s'executa res.
+Una versió guarda els seus canvis i els de les versions d'on ve. Els pesos es reconstrueixen aplicant-los tots, en ordre, sobre l'original. Una versió amb operacions desa també `ops` i els pesos descartats; a cada baula l'ordre és operacions, pesos descartats al valor del pare i canvis solts. Les sentències es llegeixen amb `ast.parse` i una llista tancada de nodes: no s'executa res.
 
-Una matriu sencera és una operació amb `"op": "matrix"`: no té `value`, i `ref` és el resum SHA-256 de la matriu, que dona nom al seu fitxer a `data/versions/<model>/matrices`. Conserva aquesta carpeta al costat de les versions. Fins que no es desa és a `data/drafts/matrices`, i `data/drafts/held.json` anota què fa servir cada pàgina, navegador i iteració, perquè no s'esborri: matrius, versions de partida (`base:`) i entrades del registre (`log:`). Una versió amb una operació així té `"format": 3`. Una aplicació anterior no comprova el format del que obre; per tant, no hi obris aquestes versions. A partir de la 0.3.0, l'aplicació rebutja els formats més nous que els que coneix. Una versió que ve d'una altra té `"format": 4` i una `trace`: tots els passos des de l'original, amb `id`, `name`, `created` i els canvis. Es pot reconstruir sense les altres, i `parent` només diu d'on ve. Les versions anteriors a la traça es deixen com són fins que se n'esborra una d'on venen: llavors s'hi afegeix la traça, després de comprovar que dona exactament els mateixos pesos. `last.json` conserva l'últim número fet servir. Cada versió anota el SHA-256 del model: si el fitxer canvia, no es carrega. També anota l'aplicació que l'ha desat, a `app_version`; els fitxers antics no el tenen.
+Una matriu sencera és una operació amb `"op": "matrix"`: no té `value`, i `ref` és el resum SHA-256 de la matriu, que dona nom al seu fitxer a `data/versions/<model>/matrices`. Conserva aquesta carpeta al costat de les versions. Fins que no es desa és a `data/drafts/matrices`, i `data/drafts/held.json` anota què fa servir cada pàgina, navegador i iteració, perquè no s'esborri: matrius, versions de partida (`base:`) i entrades del registre (`log:`). Una versió que ve d'una altra té una `trace`: tots els passos des de l'original, amb `id`, `name`, `created` i els canvis. Es pot reconstruir sense les altres, i `parent` només diu d'on ve. Les versions anteriors a la traça es deixen com són fins que se n'esborra una d'on venen: llavors s'hi afegeix la traça, després de comprovar que dona exactament els mateixos pesos. `last.json` conserva l'últim número fet servir. Cada versió anota el SHA-256 del fitxer de pesos: si canvia, no es carrega; canviar la fitxa, en canvi, no invalida res. També anota l'aplicació que l'ha desat, a `app_version`; els fitxers antics no el tenen.
 
-Cada família decideix què porta un fitxer exportat. L'MLP 2D exporta en el format 2, amb les dades. Tota exportació hi afegeix `exported`: model, SHA-256, versió i data d'on surt, i `app_version`. Una exportació sense dades només es pot tornar a obrir si el carregador de la família l'accepta. L'`origin` d'un model creat a partir d'una proposta d'arquitectura (versió 0.3.0 o anterior) només es conserva en exportar l'original, perquè els seus resultats no valen per a uns altres pesos.
+Les versions es desen amb `"format": 5`, o 6 si algun canvi o operació és sobre un tensor de més de dues dimensions: els seus canvis tenen l'`index` sencer, i les operacions hi afegeixen `rest`, un rang per cada dimensió de més. Els seus resultats tenen la forma que s'explica a [Resultats](#resultats), i són buits si no es mesura res. Els fitxers anteriors (formats de l'1 al 4) es llegeixen i es converteixen en memòria, sense reescriure'ls. La 0.3.0 demana actualitzar l'aplicació per obrir les noves. Les aplicacions anteriors a la 0.3.0 no comproven el format: no hi obris versions amb operacions.
+
+Una xarxa oberta a partir d'un fitxer de pesos s'exporta com un paquet. Cada família decideix què porta la seva exportació. L'MLP 2D exporta en el format 2, amb les dades. Tota exportació hi afegeix `exported`: model, SHA-256, versió i data d'on surt, i `app_version`. Una exportació sense dades només es pot tornar a obrir si el carregador de la família l'accepta. L'`origin` d'un model creat a partir d'una proposta d'arquitectura (versió 0.3.0 o anterior) només es conserva en exportar l'original, perquè els seus resultats no valen per a uns altres pesos.
+
+## Resultats
+
+Avaluar una versió o una ronda dona la mateixa forma per a qualsevol xarxa:
+
+| Camp | Contingut |
+|---|---|
+| `split` | `val` o `test`. |
+| `metrics` | El valor de cada mètrica, per `id`. En una versió antiga en pot faltar alguna. |
+| `examples` | Si la xarxa en té: `{id, ok, output}` per a cadascun. `id` és la seva posició dins del conjunt i `ok` diu si l'encerta. |
+| `views` | Dades per als panells de la interfície. A l'MLP 2D, `{kind: "boundary", grid}`. |
+| `part` | La meitat de la validació, si només se n'ha mesurat una: `explore` o `confirm`. |
+| `measured_with` | Empremtes de la xarxa i de l'avaluació. |
+
+Només `split` i `metrics` hi són sempre. Els encerts són els exemples amb `ok`. La mètrica «espatllats» compara dos resultats, i per això no és a `metrics`.
 
 ## Propostes
 
@@ -59,7 +85,7 @@ Cada resposta de l'LLM, vàlida o no, és un JSON a `data/proposals`:
 | `mode`, `base`, `model_sha256` | `weights` (`architecture` a les propostes antigues), i d'on parteix. |
 | `app_version` | Versió de l'aplicació que l'ha demanada. |
 | `error` | Per què no és vàlida, o `null`. |
-| `results` | Cada mesura a validació: què s'ha avaluat i el resultat. |
+| `results` | Cada mesura a validació: `changes`, `ops` si n'hi ha, `metrics` i, si hi ha exemples, `examples` (`ok` i `total`). Amb consultes i proves, també `explore` i `confirm`, amb les xifres de cada meitat. Les entrades antigues es queden com eren. |
 | `protocol`, `system` | Una còpia del protocol (`id`, `name`, `sha256` i `files`) i el text de sistema enviat. |
 | `tools`, `steps` | Només a les rondes amb consultes i proves: el pressupost, i cada pas amb el que s'ha demanat, la resposta i el text literal de l'LLM. |
 
@@ -67,25 +93,28 @@ No s'hi guarda mai res de la prova. Les propostes antigues, sense aquests camps,
 
 ## Afegir una família de models
 
-El nucli (`app.py`, `store.py`, `rounds.py`) només coneix les interfícies d'`adapters.py`. Un adaptador es construeix a partir del diccionari desat al fitxer.
+El nucli (`app.py`, `store.py`, `rounds.py`) només coneix les interfícies d'`adapters.py`. Un adaptador es construeix a partir del diccionari desat al fitxer. Res no pregunta de quina família és un model: `can` diu què se'n pot fer.
 
 | Membre d'`Adapter` | Què és |
 |---|---|
 | `family`, `state`, `origin` | Nom de la família, els pesos i d'on ve el model (o `None`). |
+| `can` | Booleans: `run` (calcular-ne la sortida), `measure` (avaluar pesos), `inspect` (mirar-ne les neurones), `examples` (els resultats diuen com va cada exemple) i `halves` (la validació es parteix en `explore` i `confirm`). L'MLP 2D ho pot fer tot; un fitxer de pesos no es pot executar ni mesurar. |
 | `structure()` | `family`, `inputs`, `layers`, `tree`, `flow`, `params` i `note`. `tree` posa les capes en blocs i `flow` és `series` o `unknown`: amb `unknown` no es dibuixen fletxes. |
-| `view()` | Dades fixes del panell d'avaluació. L'MLP 2D dona `points` i `bounds`. |
-| `evaluate(state, split)` | Va informant del progrés i torna el resultat de `val` o `test`. |
-| `metrics()`, `score(...)` | Què pot ser un criteri de la iteració automàtica, i quant val. |
-| `brief(result)` | Les xifres que es desen al registre de propostes. L'MLP 2D desa `total`, `correct` i `loss`. |
+| `view()` | Dades fixes que necessiten les vistes dels seus resultats, per tipus de vista. L'MLP 2D dona `boundary`, amb `points` i `bounds`; `{}` si no n'hi ha cap. |
+| `evaluate(state, split, part)` | Va informant del progrés i torna el [resultat](#resultats) de `val` o `test`. `part` només es passa si `can.halves`. |
+| `upgrade(old)` | Converteix un resultat desat per la 0.3.0 o anterior a la forma d'ara. |
+| `metrics()` | Les mètriques de validació que poden ser criteris de la iteració automàtica. `better` és `max` o `min`, i la primera és la principal per defecte. |
 | `llm_task`, `llm_examples`, `llm_effect`, `llm_line` | El que llegeix l'LLM, en anglès. Els pesos els afegeix el nucli. |
 | `export(state, note, origin)` | El fitxer exportat. La família decideix si hi van les dades. |
 
-Una família amb què l'LLM pugui consultar i provar implementa `Inspectable`: `part_ids` (les dues meitats de la validació), `exploration`, `activations`, `influence` i `evaluate(state, split, part)`. El que llegeix l'LLM només pot sortir de la meitat d'exploració.
+Un adaptador amb `can.inspect`, amb què l'LLM pot consultar i provar, implementa també `Inspectable`: `exploration`, `activations` i `influence`. El que llegeix l'LLM només pot sortir de la meitat d'exploració.
+
+Cada capa de `structure()` és `{id, name, type, inputs, outputs, activation, size, params}`. `size` és el nombre de pesos, i `params` llista els seus tensors com a `{name, role, shape}`, amb `role` `weight`, `bias` o una altra paraula. Una capa pot no tenir biaix, o tenir només vectors. El `weight` d'una capa lineal té la forma `[outputs, inputs]`, el d'una convolució comença per aquestes dues i el d'un embedding és `[entrades, outputs]`. `inputs` i `outputs` poden ser nuls (tipus `Other`), `activation` pot ser buida, i `source` diu si la capa és `recognised`, `assumed` o de l'usuari (`user`). Un paràmetre pot tenir `buffer` (es veu, no s'edita mai) i `shared`, els altres noms. `flow` només és `series` en una cadena reconeguda. El que els protocols llegeixen a `ctx.layers` no canvia.
 
 Per afegir una família:
 
 1. Escriu l'adaptador i afegeix a `FAMILIES` cada `format` dels seus fitxers. `load_model` llegeix el fitxer i tria la classe.
-2. A `frontend/src/families.tsx`, afegeix-hi la seva entrada amb el mateix nom de `family`: el panell d'avaluació, el resultat curt, la diferència respecte d'una altra versió, les frases d'«avaluada» i de «desada», què envia una petició a l'LLM, i com es compara una ronda. Sense entrada, l'app funciona i diu que encara no hi ha vista d'avaluació.
+2. La interfície dibuixa el que demanen les dades, no segons la família: `frontend/src/views.tsx` és el catàleg de vistes, una per a cada tipus de `view()` i dels `views` d'un resultat. Si la família en necessita un de nou, afegeix-lo allà.
 
 `tests/test_families.py` en té un exemple mínim. Part dels textos de la interfície i de les instruccions a l'LLM encara estan pensats per a l'MLP 2D, com ara les indicacions del formulari de la petició. Cal revisar-ho en afegir una família de debò.
 
@@ -101,12 +130,18 @@ Per afegir una família:
 | `POST /api/drafts/free` | Esborra les matrius sense desar que ningú no fa servir. |
 | `GET /api/models` | Llista de models. |
 | `POST /api/models/example` | Copia l'MLP d'exemple, ja entrenat, si no hi és. |
-| `GET /api/models/{name}` | Família, estructura, dades, mètriques i versions. |
-| `GET /api/models/{name}/versions/{vid}/params/{param}` | Fragment d'una matriu. |
-| `GET /api/models/{name}/versions/{vid}/params/{param}/map` | Mitjana i màxim absolut d'una matriu per zones. `rows` i `cols`, d'1 a 64, diuen quantes. |
-| `GET /api/models/{name}/versions/{vid}/export` | Baixa la versió com un model complet. `?lang=en` o `ca` tria l'idioma. |
-| `POST /api/models/{name}/evaluate` | Avalua una millora. |
-| `POST /api/models/{name}/diff` | Quins pesos canvia una millora o una versió, per paràmetre i zona. |
+| `GET /api/models/{name}` | Família, capacitats (`can`), estructura, dades de les vistes, mètriques i versions, més `card` (`null` a l'MLP 2D) i `notes` (`level` i `text`). Sense `can.measure`, `metrics` és `[]`, `view` és `{}` i totes les avaluacions són `{}`. |
+| `PUT /api/models/{name}/card` | Substitueix la fitxa. Respon com la línia de dalt; 422 amb el motiu si no encaixa amb els pesos. |
+| `POST /api/imports` | Comença una importació i en dona l'`id`. |
+| `PUT /api/imports/{id}/files/{filename}` | Puja un fitxer, en bytes crus. |
+| `POST /api/imports/{id}/inspect` | Nom, fitxa, estructura i notes. No desa res. |
+| `POST /api/imports/{id}` | Desa el model, amb `name` i `card`. |
+| `DELETE /api/imports/{id}` | Descarta la importació. |
+| `GET /api/models/{name}/versions/{vid}/params/{param}` | Fragment d'una matriu. Amb més de dues dimensions, `at=1,0` dona la posició a partir de la tercera; zeros si no hi és. |
+| `GET /api/models/{name}/versions/{vid}/params/{param}/map` | Mitjana i màxim absolut d'una matriu per zones. `rows` i `cols`, d'1 a 64, diuen quantes; també admet `at`. |
+| `GET /api/models/{name}/versions/{vid}/export` | Baixa la versió: un model complet a l'MLP 2D, un paquet als altres. `?lang=en` o `ca` tria l'idioma. |
+| `POST /api/models/{name}/evaluate` | Avalua una millora. Sense `can.measure` la comprova i la guarda, i l'avaluació té `val: null`. |
+| `POST /api/models/{name}/diff` | Quins pesos canvia una millora o una versió, per paràmetre i zona. Amb `at`, per paràmetre, les zones són d'aquell tall i `count` és de tot el tensor. |
 | `POST /api/models/{name}/versions` | Desa una versió. |
 | `GET /api/models/{name}/matrices/{ref}` | Fragment d'una matriu proposada. |
 | `GET /api/models/{name}/matrices/{ref}/map` | La mateixa matriu per zones. |
@@ -118,7 +153,7 @@ Per afegir una família:
 | `POST /api/models/{name}/protocols/{pid}/preview` | La petició exacta, sense enviar-la. |
 | `POST /api/models/{name}/protocols/{pid}/read` | Prova de lectura d'una resposta. |
 | `GET /api/llm` | Proveïdors i models disponibles. |
-| `POST /api/models/{name}/preview` | Prepara la petició a l'LLM sense enviar-la. `mode` només pot ser `weights`, el valor per defecte. |
+| `POST /api/models/{name}/preview` | Prepara la petició a l'LLM sense enviar-la. `mode` només pot ser `weights`, el valor per defecte. Sense `can.measure`, `auto` rep un 422. |
 | `POST /api/previews/{pid}/send` | Envia una petició. |
 | `POST /api/previews/{pid}/start` | Comença la iteració automàtica. |
 | `GET /api/models/{name}/run` | Última iteració del model. |

@@ -2,27 +2,32 @@ import { Plus } from 'lucide-react'
 import { useId, useState } from 'react'
 import type { DraftOp, Layer } from './api'
 import { grouped, t } from './i18n'
-import { opSize, parseNumber } from './model'
+import { capital, opSize, parseNumber, words } from './model'
 
-/** A piece of one parameter. A bias has no `cols`. */
-export interface Target { param: string; rows: [number, number]; cols: [number, number] | null }
+/** A piece of one parameter. A vector has no `cols`, and only a tensor of more than two dimensions has `rest`. */
+export type Target = Pick<DraftOp, 'param' | 'rows' | 'cols' | 'rest'>
 
-/** All the weights and biases of a layer. */
-export const layerTargets = (l: Layer): Target[] => [
-  { param: l.weight, rows: [0, l.outputs], cols: [0, l.inputs] }, { param: l.bias, rows: [0, l.outputs], cols: null },
-]
+const editable = (l: Layer) => l.params.filter(p => !p.buffer)
+/** All the parameters of a layer that can be edited, whole. */
+export const layerTargets = (l: Layer): Target[] => editable(l).map(p => ({
+  param: p.name, rows: [0, p.shape[0]], cols: p.shape.length > 1 ? [0, p.shape[1]] : null,
+  ...p.shape.length > 2 && { rest: p.shape.slice(2).map((n): [number, number] => [0, n]) },
+}))
+/** How many neurons, channels, entries or rows a layer has, if every parameter has a first index for each one. */
+export const neuronsOf = (l: Layer) => { const ps = editable(l), n = ps[0]?.shape[0]; return ps.every(p => p.shape[0] === n) ? n : undefined }
 
 interface Props {
   /** What the changes apply to, in words. */
   name: string
   targets: Target[]
-  /** The number of neurons, to offer changing only one of a layer. `targets` are then its weights and biases. */
+  /** The layer and the number of its neurons, to offer changing only one. `targets` are then its parameters. */
+  layer?: Layer
   neurons?: number
   onAdd: (ops: DraftOp[]) => void
 }
 
 /** Changes by blocks made by hand: multiply, add or set to zero. */
-export default function ByHand({ name, targets, neurons, onAdd }: Props) {
+export default function ByHand({ name, targets, layer, neurons, onAdd }: Props) {
   const [kind, setKind] = useState<'mul' | 'add' | 'set'>('mul')
   const [text, setText] = useState('')
   const [one, setOne] = useState(false)
@@ -30,25 +35,27 @@ export default function ByHand({ name, targets, neurons, onAdd }: Props) {
   const [error, setError] = useState('')
   const id = useId()
   const n = Number(neuron), known = !one || (Number.isInteger(n) && n >= 1 && n <= neurons!)
+  const w = layer && words(layer)
   const chosen: Target[] = !one ? targets : known ? targets.map(x => ({ ...x, rows: [n - 1, n] })) : []
   const ops = (value: number): DraftOp[] => chosen.map(x => ({ ...x, op: kind, value, author: 'manual', reason: '', on: true }))
   const touched = ops(0).reduce((sum, o) => sum + opSize(o), 0)
   const add = () => {
-    if (!known) { setError(t(`Enter a neuron between 1 and ${neurons}.`, `Escriu una neurona entre 1 i ${neurons}.`)); return }
+    if (!known) { setError(t(`Enter ${w!.a} between 1 and ${neurons}.`, `Escriu ${w!.a} entre 1 i ${neurons}.`)); return }
     const value = kind === 'set' ? 0 : parseNumber(text)
     if (value === null) { setError(t('Enter a number between −100 and 100.', 'Escriu un número entre −100 i 100.')); return }
     setError('')
     onAdd(ops(value))
   }
+  if (!targets.length) return null
   return (
     <details className="by-hand">
       <summary>{t('Change by hand', 'Canvia a mà')}<span className="sr">: {name}</span></summary>
       <form onSubmit={e => { e.preventDefault(); add() }}>
         {neurons !== undefined && neurons > 1 && <>
           <label>{t('Applies to', "S'aplica a")}<select aria-label={t('Applies to', "S'aplica a")} value={one ? 'one' : 'all'} onChange={e => { setOne(e.target.value === 'one'); setError('') }}>
-            <option value="all">{name}</option><option value="one">{t('One neuron', 'Una neurona')}</option>
+            <option value="all">{name}</option><option value="one">{w!.one}</option>
           </select></label>
-          {one && <label>{t('Neuron', 'Neurona')}<input inputMode="numeric" value={neuron} aria-describedby={error ? id : undefined} onChange={e => { setNeuron(e.target.value); setError('') }} /></label>}
+          {one && <label>{capital(w!.row)}<input inputMode="numeric" value={neuron} aria-describedby={error ? id : undefined} onChange={e => { setNeuron(e.target.value); setError('') }} /></label>}
         </>}
         <label>{t('Change', 'Canvi')}<select aria-label={t('Change', 'Canvi')} value={kind} onChange={e => { setKind(e.target.value as typeof kind); setText(''); setError('') }}>
           <option value="mul">{t('Multiply by…', 'Multiplica per…')}</option>

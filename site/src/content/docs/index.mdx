@@ -29,7 +29,7 @@ import Releases from '../../components/Releases.astro';
 
 Every edit is a reversible version and the original is never touched.
 
-This first release works with a 2D classification MLP. The app and these pages are available in English and Catalan.
+It opens [any file of PyTorch weights](/weightspace-lab/docs/open-your-network/) to explore, edit, compare and export it. Measuring the effect works with its 2D classification MLP; evaluating your own network is not possible yet. The app and these pages are available in English and Catalan.
 
 ## How it works
 
@@ -39,7 +39,7 @@ This first release works with a 2D classification MLP. The app and these pages a
 
 2. **Propose a change.** Edit a weight by hand or ask an LLM for a patch. The changes go into a draft patch, and you can untick or remove them before evaluating.
 
-3. **Evaluate.** Look at the points that were fixed and broken, not only at accuracy.
+3. **Evaluate.** Look at the points that were fixed and broken, not only at accuracy. A network of your own is not measured yet, and its changes say so.
 
 4. **Save a reversible version.** Name it and save it. The original is not modified.
 
@@ -69,6 +69,7 @@ To connect Claude, Ollama or a server compatible with the OpenAI API, see [Insta
 ## Documentation
 
 - [Installation](/weightspace-lab/docs/installation/): run the app and connect an LLM.
+- [Open your network](/weightspace-lab/docs/open-your-network/): any file of PyTorch weights.
 - [Weight explorer](/weightspace-lab/docs/weight-explorer/): inspect, edit, evaluate and save.
 - [Iterate with an LLM](/weightspace-lab/docs/iterate-with-llm/): round by round or automatically.
 - [LLM exchange protocols](/weightspace-lab/docs/protocols/): what the LLM gets and how its reply is read.

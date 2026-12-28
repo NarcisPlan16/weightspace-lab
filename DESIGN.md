@@ -67,6 +67,10 @@ Flat. Surfaces are separated by tone and one-pixel lines.
 - Protocol manager: opens in the Proposal tab with the path above. The list of protocols, each with its kind, and the chosen one: description, actions, its folder, and a switch between the exact request and the reading test. An upload shows the code, if any, with a warning before the button that allows it.
 - Settings: a dialog from the gear in the header, so that nothing behind it is lost. Each group has its own title. Deleting asks again in place, with the focus on Cancel. What is stored is a list with one checkbox per row, its size on the right and, if it is locked, a padlock with the reason.
 - Matrix change: one row for a whole parameter, with the weights it changes, its biggest change and the author. It unfolds two maps, before and after, on the same colour scale, with a minus sign in the negative zones.
+- Slice selectors: a tensor with more than two dimensions has one labelled field per further dimension, above the matrix, with its range. They start at 0 and never appear for vectors and matrices. The position shown is always visible next to the shape, and a change outside it is still counted.
+- Import review: nothing is saved before it is confirmed. Name, files and size, layers and tensors, the card (editable) and the notes; assumptions and warnings are told apart by text, not colour alone, and come before the button that saves. An error says which layer and key.
+- Not measured: said in words wherever a result would be (panel, version list, proposal), in neutral ink, never as zero, a dash alone, good or bad. No chart, test set or automatic iteration is offered.
+- Metrics table: one row per metric with before, now and difference, and “better” or “worse” in words beside the difference.
 - Automatic iteration: a single panel with the state, each criterion with its value, target and whether it is met, and each consumption next to its limit.
 - Chart: current boundary in ink and the comparison one thinner; triangle up for fixed and down for broken.
 

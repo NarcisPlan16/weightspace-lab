@@ -10,6 +10,7 @@ from test_families import TinyAE, blob, FORMAT
 from weightspace import adapters
 from weightspace.edits import parse_statement, split
 from weightspace.llm import DEFAULTS, LLM
+from weightspace.results import summary
 from weightspace.store import resolve
 
 M = "/api/models/mlp-2d"
@@ -59,7 +60,7 @@ def test_a_version_with_operations_opens_again_and_exports(api, make, tmp_path):
     hand = change("capa1.weight", [0, 0], 4.0)
     out = change("capa1.weight", [1, 0], 9.0, "llm")
     v = save(api, run(api, [op("capa1.weight", [0, 2], [0, 2], "mul", 2.0)], [hand], [out]))
-    assert v["format"] == 2 and v["ops"][0]["op"] == "mul"
+    assert v["format"] == 5 and v["ops"][0]["op"] == "mul"
     assert v["excluded"] == [{"param": "capa1.weight", "index": [1, 0]}]
     expected = before.clone()
     expected[:2] *= 2
@@ -73,18 +74,29 @@ def test_a_version_with_operations_opens_again_and_exports(api, make, tmp_path):
     assert torch.equal(torch.load(path, weights_only=True)["state"]["capa1.weight"], expected)
 
 
-def test_a_version_without_operations_is_saved_as_before(api, tmp_path):
+def test_a_version_without_operations_has_no_fields_for_them(api, tmp_path):
     save(api, run(api, changes=[change("capa1.bias", [0], 1.0)]))
     saved = json.loads((tmp_path / "versions/mlp-2d/v1.json").read_text("utf-8"))
-    assert list(saved) == ["id", "name", "parent", "changes", "created", "model_sha256", "app_version", "provenance", "evaluation"]
+    assert list(saved) == ["id", "name", "parent", "changes", "created", "model_sha256", "app_version", "provenance", "evaluation", "format"]
+    val = saved["evaluation"]["val"]
+    assert saved["format"] == 5 and list(val) == ["split", "metrics", "examples", "measured_with", "views"]
+    assert list(val["examples"][0]) == ["id", "ok", "output"] and len(val["examples"]) == 200
 
 
 def test_an_old_version_still_opens(api, make, tmp_path):
     v = save(api, run(api, changes=[change("capa1.bias", [0], 1.0)]))
     f = tmp_path / "versions/mlp-2d/v1.json"
-    old = {k: v[k] for k in v if k not in ("app_version", "provenance")}
+    old = {k: v[k] for k in v if k not in ("app_version", "provenance", "format")}
+    old["evaluation"] = {s: {"split": s, "total": 200, "correct": summary(r)["examples"]["ok"], "loss": r["metrics"]["loss"],
+                             "pred": [x["output"] for x in r["examples"]], "grid": r["views"][0]["grid"]}
+                         for s, r in v["evaluation"].items()}
     f.write_text(json.dumps(old), "utf-8")
-    assert weights(make(), "v1", "capa1.bias")[0, 0] == 1.0
+    before = f.read_bytes()
+    again = make()
+    assert weights(again, "v1", "capa1.bias")[0, 0] == 1.0
+    assert again.get(M).json()["versions"][1]["evaluation"] == {
+        s: {k: x for k, x in r.items() if k != "measured_with"} for s, r in v["evaluation"].items()}
+    assert f.read_bytes() == before
 
 
 def test_operations_alone_can_be_evaluated_and_are_checked(api):
@@ -122,8 +134,8 @@ def test_another_family_takes_operations(make, tmp_path, monkeypatch):
     (tmp_path / "models").mkdir()
     torch.save(blob(), tmp_path / "models/tiny.pt")
     c, url = make(), "/api/models/tiny"
-    save(c, run(c, [op("enc.weight", [0, 2], [0, 4], "set", 0.0)], url=url), url)
-    assert not weights(make(), "v1", "enc.weight", url).any()
+    save(c, run(c, [op("enc.linear.weight", [0, 2], [0, 4], "set", 0.0)], url=url), url)
+    assert not weights(make(), "v1", "enc.linear.weight", url).any()
 
 
 def answer(*statements):
@@ -151,7 +163,7 @@ def test_the_request_carries_compact_weights_and_the_statement_examples(api):
                     "capa1.weight[0, 1] += 0.25"):
         assert example in request["system"]
     assert request["output_config"]["format"]["schema"]["required"] == ["summary", "edits"]
-    test = api.get(M).json()["points"]["test"]["x"]
+    test = api.get(M).json()["view"]["boundary"]["points"]["test"]["x"]
     assert not any(f"({x:.3f}, {y:.3f}," in text for x, y in test)
 
 
@@ -207,7 +219,7 @@ def test_an_automatic_run_saves_its_operations(api, fake):
     [entry] = got["rounds"]
     assert entry["error"] is None and entry["ops"][0]["op"] == "mul" and entry["proposal"]["results"][0]["ops"]
     v = api.post(f"{M}/versions", json={"evaluation": entry["evaluation"]}).json()
-    assert v["format"] == 2 and v["evaluation"]["val"] == entry["val"]
+    assert v["format"] == 5 and v["evaluation"]["val"] == entry["val"]
 
 
 def test_a_request_larger_than_the_context_is_rejected_with_both_figures(api):

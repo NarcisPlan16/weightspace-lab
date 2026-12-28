@@ -9,6 +9,7 @@ from test_rounds import api, auto, fake, finish, go  # noqa: F401
 from weightspace.adapters import EXAMPLE, MLP2D
 from weightspace.llm import parse
 from weightspace.problem import Problem
+from weightspace.results import summary
 from weightspace.store import drain, save_model
 
 ORIGIN = {"model": "mlp-2d", "objective": "improve", "layers": [{"units": 8, "activation": "tanh", "reason": "r"}], "proposals": []}
@@ -59,7 +60,7 @@ def test_no_hidden_layers():
     m = MLP2D(network([], {"capa1.weight": torch.ones(1, 2), "capa1.bias": torch.zeros(1)}))
     layers = m.structure()["layers"]
     assert [x["name"] for x in layers] == ["Sortida"] and m.structure()["params"] == 3
-    assert drain(m.evaluate(m.state, "val"))["total"] == 200
+    assert summary(drain(m.evaluate(m.state, "val")))["examples"]["total"] == 200
 
 
 # Activations that can give non-finite values.

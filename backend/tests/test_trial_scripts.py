@@ -14,6 +14,7 @@ from weightspace import rounds
 from weightspace.adapters import load_model
 from weightspace.library import Library
 from weightspace.llm import DEFAULTS, LLM
+from weightspace.results import summary
 from weightspace.store import drain
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -37,7 +38,7 @@ def answers(out):
 
 def correct(net, state, split, part=None):
     kw = {"part": part} if part else {}
-    return drain(net.evaluate(state, split, **kw))["correct"]
+    return summary(drain(net.evaluate(state, split, **kw)))["examples"]["ok"]
 
 
 def test_each_fault_costs_points_and_the_file_does_not_say_which(made):

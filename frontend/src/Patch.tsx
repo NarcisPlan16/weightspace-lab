@@ -4,7 +4,7 @@ import { call, type Change, type DraftChange, type DraftOp, type Model, type Op,
 import Ask, { pref, setPref } from './Ask'
 import { BeforeAfter } from './Heatmap'
 import { grouped, lang, t } from './i18n'
-import { de, fmt, items, key, label, layerOf, opKey, opLabel, opSize, signature, signed, statement, type Draft, type Round } from './model'
+import { de, fmt, items, key, label, layerOf, opKey, opLabel, opSize, paramOf, reading, signature, signed, sliceName, statement, words, type Draft, type Round } from './model'
 import Protocols, { DEFAULT } from './Protocols'
 import { Provenance } from './Provenance'
 import RunPanel from './RunPanel'
@@ -17,6 +17,8 @@ export interface Props {
   onProposal: (base: string, p: Proposal & { changes: Change[]; ops: Op[] }) => void
   onRun: (r: Run) => void; onError: (message: string) => void; onRecover: (r: Round) => void
   onToggle: (keys: string[], on: boolean) => void; onRemove: (k: string) => void
+  /** Without measures: has the backend keep the patch, to send it, and returns its id. */
+  keep: () => Promise<string>
 }
 export default function Patch(p: Props) {
   const [protocols, setProtocols] = useState<Protocol[] | null>(null)
@@ -44,47 +46,49 @@ export default function Patch(p: Props) {
     {managing && protocols && <Protocols model={p.model.name} base={p.base} baseName={p.baseName} goal={goal} list={protocols} failed={failed} first={protocol!.id} onLoad={load} onUse={id => { pick(id); close() }} onClose={close} />}
     <div className="pane" hidden={managing}>
       <div className="pane-head"><div><h2 className="sr">{t('Proposal', 'Proposta')}</h2><p className="muted">{t(`Starts from ${p.baseName}.`, `Parteix ${de(p.baseName)}.`)} {t('Ask an LLM for changes or edit weights in the matrix.', 'Demana canvis a un LLM o edita pesos a la matriu.')}</p></div></div>
-      {p.run && (active || p.run.base === p.base) && <RunPanel key={p.run.id} run={p.run} here={p.run.base === p.base} />}
+      {p.run && (active || p.run.base === p.base) && <RunPanel key={p.run.id} model={p.model} run={p.run} here={p.run.base === p.base} />}
       {filled ? [results, ask] : [ask, results]}
       {p.draft.chain.map(id => p.draft.library[id]).filter(Boolean).map(x => <Provenance key={x.id} p={x} />)}
     </div>
   </>
 }
 
-function Rounds({ draft, onRecover }: Props) {
+function Rounds({ model, draft, onRecover }: Props) {
   const { rounds } = draft
   if (!rounds.length) return null
-  // Stored rounds may come with or without figures.
-  const scored = rounds.some(r => r.correct !== undefined)
-  const sig = signature(draft), top = Math.max(...rounds.map(r => r.correct ?? 0))
+  // Stored rounds may come with or without figures. With marked examples they are counted, and otherwise the first metric is shown.
+  const [metric] = model.metrics
+  const marked = rounds.some(r => r.examples), measured = !marked && rounds.some(r => r.metrics?.[metric?.id] !== undefined)
+  const sig = signature(draft), top = Math.max(...rounds.map(r => r.examples?.ok ?? 0))
   return (
     <section>
-      <h3>{t('Evaluated rounds', 'Rondes avaluades')}</h3>
+      <h3>{model.can.measure ? t('Evaluated rounds', 'Rondes avaluades') : t('Rounds', 'Rondes')}</h3>
       <div className="scroll">
         <table className="changes rounds">
-          <thead><tr><th scope="col">{t('Round', 'Ronda')}</th>{scored && <><th scope="col" className="num">{t('Correct', 'Encerts')}</th><th scope="col" className="num">{t('Fixed', 'Arreglats')}</th><th scope="col" className="num">{t('Broken', 'Espatllats')}</th></>}<th scope="col" className="num">{t('Changes', 'Canvis')}</th><th scope="col"><span className="sr">{t('Actions', 'Accions')}</span></th></tr></thead>
+          <thead><tr><th scope="col">{t('Round', 'Ronda')}</th>{marked && <><th scope="col" className="num">{t('Correct', 'Encerts')}</th><th scope="col" className="num">{t('Fixed', 'Arreglats')}</th><th scope="col" className="num">{t('Broken', 'Espatllats')}</th></>}{measured && <th scope="col" className="num">{metric.label}</th>}<th scope="col" className="num">{t('Changes', 'Canvis')}</th><th scope="col"><span className="sr">{t('Actions', 'Accions')}</span></th></tr></thead>
           <tbody>{rounds.map((r, i) => (
             <tr key={r.sig}>
               <th scope="row">{i + 1}{r.auto && <small>{t('Automatic', 'Automàtica')}</small>}{r.criteria?.map(c => <small key={c.text}>{c.text} ({c.ok ? t('met', 'es compleix') : t('not met', 'no es compleix')})</small>)}</th>
-              {scored && (r.correct === undefined ? <td className="num" colSpan={3}>…</td> : <>
-                <td className="num">{r.correct}/{r.total}{r.correct === top && <small>{t('Most correct', 'Més encerts')}</small>}{r.parts && <small>{partsText(r.parts)}</small>}</td>
-                <td className="num good">{signed(r.fixed!)}</td><td className="num bad">{r.broken ? `−${r.broken}` : '0'}</td>
+              {marked && (!r.examples ? <td className="num" colSpan={3}>…</td> : <>
+                <td className="num">{r.examples.ok}/{r.examples.total}{r.examples.ok === top && <small>{t('Most correct', 'Més encerts')}</small>}{r.parts && <small>{partsText(r.parts, model)}</small>}</td>
+                <td className="num good">{r.fixed === undefined ? '…' : signed(r.fixed)}</td><td className="num bad">{r.broken === undefined ? '…' : r.broken ? `−${r.broken}` : '0'}</td>
               </>)}
+              {measured && <td className="num">{r.metrics?.[metric.id] === undefined ? '…' : reading(metric, r.metrics[metric.id])}{r.parts && <small>{partsText(r.parts, model)}</small>}</td>}
               <td className="num">{items(r).filter(c => c.on).length}</td>
               <td className="num">{r.sig === sig ? <strong>{t('Current', 'Actual')}</strong> : <button className="link" aria-label={t(`Restore round ${i + 1}`, `Recupera la ronda ${i + 1}`)} onClick={() => onRecover(r)}>{t('Restore', 'Recupera')}</button>}</td>
             </tr>
           ))}</tbody>
         </table>
       </div>
-      {rounds.some(r => r.parts) && <p className="muted small">{marginNote()}</p>}
+      {rounds.some(r => r.parts) && <p className="muted small">{marginNote(model)}</p>}
     </section>
   )
 }
 
 /** What a matrix changes, in the row of its operation. */
 function MatrixFacts({ model, o, open, onOpen }: { model: Model; o: DraftOp & { op: 'matrix' }; open: boolean; onOpen: () => void }) {
-  const { top } = o, one = layerOf(model, o.param).outputs === 1
-  const where = top && [!one && `${t('neuron', 'neurona')} ${top.index[0] + 1}`, top.index.length > 1 && `${t('input', 'entrada')} ${top.index[1] + 1}`].filter(Boolean).join(', ')
+  const { top } = o, l = layerOf(model, o.param), p = paramOf(model, o.param), w = words(l)
+  const where = top && [p.shape[0] > 1 && `${w.row} ${top.index[0] + 1}`, top.index.length > 1 && `${w.col} ${top.index[1] + 1}`, sliceName(l, p, top.index.slice(2))].filter(Boolean).join(', ')
   return <>
     {o.count === 0 ? <p className="reason">{t('It is the same as now: no weight changes.', 'És igual que ara: no canvia cap pes.')}</p>
       : top && <p className="reason">{t('Biggest change', 'Canvi més gran')}: {where && `${where}, `}{t(`from ${fmt(top.before)} to ${fmt(top.after)}`, `de ${fmt(top.before)} a ${fmt(top.after)}`)}</p>}

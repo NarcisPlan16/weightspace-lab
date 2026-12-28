@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import shutil
@@ -10,6 +11,7 @@ import time
 import uuid
 from collections import OrderedDict
 from collections.abc import Callable
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
@@ -23,16 +25,20 @@ from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
 from . import __version__, matrices
-from .adapters import EXAMPLE, Inspectable
-from .compact import compact, estimate_tokens
+from .adapters import EXAMPLE
+from .card import from_dict
+from .compact import estimate_tokens, weight_tokens
 from .context import Context
 from .i18n import Localize, speak, tr
+from .imports import Imports
 from .i18n import lang as current
 from .jobs import Job, Jobs
 from .library import DEFAULT, Library, stamp
+from .package import scan
 from .llm import CONTEXT, LLM, MAX_CHANGES, MAX_PARAMS, check_fits, clean, is_local, load_providers
-from .maps import differences, summarise
+from .maps import differences, differs, largest, plane, summarise
 from .protocol import Answer, Ask, converse, read_proposal
+from .results import summary
 from .rounds import Run, admit, figures, key_of, manual, measured
 from .settings import Settings, Store
 from .storage import DRAFT, RUNNING, Log, seal
@@ -58,6 +64,7 @@ class Op(BaseModel):
     param: str
     rows: list[int]
     cols: list[int] | None = None
+    rest: list[list[int]] | None = None  # Of a parameter of more than two dimensions: one range for each of the others.
     op: Literal["set", "mul", "add", "matrix"]
     value: float | list[float] | None = Field(None, union_mode="left_to_right")
     ref: str | None = None  # Of a matrix.
@@ -78,6 +85,7 @@ class EvaluateIn(Patch):
 
 class DiffIn(Patch):
     against: str
+    at: dict[str, list[int]] = Field(default_factory=dict)  # The matrix of each tensor of more than two dimensions to tell by zones.
 
 
 class SaveIn(BaseModel):
@@ -165,6 +173,15 @@ class HeldIn(BaseModel):
     closing: bool = False
 
 
+class ImportIn(BaseModel):
+    name: str = Field(max_length=200)
+    card: dict[str, Any] | None = None  # As the user left it. None: as inspecting found it.
+
+
+class CardIn(BaseModel):
+    card: dict[str, Any]
+
+
 class RequestIn(BaseModel):
     base: str
     goal: str = Field("", max_length=2000)
@@ -198,11 +215,28 @@ class Recent(OrderedDict):
         return key
 
 
+def spelled(x: Any) -> Any:
+    """JSON has no numbers that are not finite: they are sent as "NaN", "inf" and "-inf"."""
+    if isinstance(x, float):
+        return x if math.isfinite(x) else "NaN" if math.isnan(x) else "inf" if x > 0 else "-inf"
+    if isinstance(x, dict):
+        return {k: spelled(v) for k, v in x.items()}
+    return [spelled(v) for v in x] if isinstance(x, (list, tuple)) else x
+
+
+class Json(JSONResponse):
+    def render(self, content: Any) -> bytes:
+        try:
+            return super().render(content)
+        except ValueError:  # Only then is the whole answer walked.
+            return super().render(spelled(content))
+
+
 def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
     data = data or Path(os.environ.get("WEIGHTSPACE_DATA", ROOT / "data"))
     models = data / "models"
     llm = llm or LLM(load_providers(ROOT / "llm.json"), secrets=ROOT / ".secrets")
-    app = FastAPI(title="WeightSpace Lab", version=__version__)
+    app = FastAPI(title="WeightSpace Lab", version=__version__, default_response_class=Json)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "testserver"])
     app.add_middleware(SameOrigin)
     app.add_middleware(Localize)
@@ -212,6 +246,8 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
     evaluations, previews = Recent(), Recent()
     proposals = data / "proposals"
     library = Library(data / "protocols")
+    imports = Imports(data)
+    opening: dict[str, threading.Lock] = {}
 
     settings, drafts = Store(data / "settings.json"), matrices.Drafts(data / "drafts")
     drafts.configure(settings.now.matrices == "memory", settings.now.limit)
@@ -256,17 +292,21 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
         return JSONResponse({"error": e.message}, e.status)
 
     def space(name: str) -> Workspace:
-        if name not in spaces:
-            path = {p.stem: p for p in models.glob("*.pt")}.get(name)
-            if not path:
-                raise Problem(f"Model “{name}” was not found.", f"No s'ha trobat el model «{name}».", 404)
-            try:
-                spaces[name] = Workspace(path, data / "versions", drafts)
-            except Problem:
-                raise
-            except Exception:
-                raise Problem(f"“{path.name}” could not be read. It must be a model saved by WeightSpace Lab.",
-                              f"No s'ha pogut llegir «{path.name}». Ha de ser un model desat per WeightSpace Lab.", 422)
+        if name in spaces:
+            return spaces[name]
+        entry = scan(models).get(name)
+        if not entry:
+            raise Problem(f"Model “{name}” was not found.", f"No s'ha trobat el model «{name}».", 404)
+        with opening.setdefault(name, threading.Lock()):  # A large one takes a while: it is read once.
+            if name not in spaces:
+                path = entry.weights()
+                try:
+                    spaces[name] = Workspace(path, data / "versions", drafts, name, entry.card)
+                except Problem:
+                    raise
+                except Exception:
+                    raise Problem(f"“{path.name}” could not be read. It may be damaged.",
+                                  f"No s'ha pogut llegir «{path.name}». Potser està malmès.", 422)
         return spaces[name]
 
     @app.get("/api/version")
@@ -384,7 +424,7 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
 
     @app.get("/api/models")
     def list_models():
-        return sorted(p.stem for p in models.glob("*.pt"))
+        return sorted(scan(models))
 
     @app.post("/api/models/example")
     def make_example():
@@ -398,85 +438,140 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
                 os.replace(tmp, path)
         return {"name": path.stem}
 
+    def described(a: Any) -> tuple[dict[str, Any] | None, list[dict[str, str]]]:
+        """The card of a model, or None if it has none to show or change, and the notes about it."""
+        return a.described() if hasattr(a, "described") else (None, [])
+
     @app.get("/api/models/{name}")
     def model(name: str):
         w = space(name)
         a = w.adapter
-        return {"name": name, "sha256": w.sha, "family": a.family, "structure": a.structure(), "origin": a.origin, **a.view(),
-                "weight_tokens": estimate_tokens("\n".join(compact(k, t) for k, t in a.state.items())),
-                "metrics": a.metrics(), "versions": [shown(v) for v in w.versions.values()]}
+        card, notes = described(a)
+        return {"card": card, "notes": [{"level": n["level"], "text": tr(n["en"], n["ca"])} for n in notes], "name": name, "sha256": w.sha, "family": a.family, "can": asdict(a.can), "structure": a.structure(),
+                "origin": a.origin, "view": a.view(),
+                "weight_tokens": weight_tokens(a.state),
+                "metrics": a.metrics(), "versions": [shown(w, v) for v in w.versions.values()]}
 
-    def shown(v: dict[str, Any]) -> dict[str, Any]:
+    @app.put("/api/models/{name}/card")
+    def put_card(name: str, body: CardIn):
+        w = space(name)
+        if described(w.adapter)[0] is None:
+            raise Problem("This model has no card to change.", "Aquest model no té cap fitxa per canviar.", 422)
+        card = from_dict(body.card)
+        with saving:
+            w.adapter.save_card(card, w.card_path)
+        return model(name)
+
+    @app.post("/api/imports")
+    def create_import():
+        return {"id": imports.create()}
+
+    @app.put("/api/imports/{iid}/files/{filename:path}")
+    async def upload_file(iid: str, filename: str, request: Request):
+        return {"files": await imports.upload(iid, filename, request.headers.get("content-length"), request.stream())}
+
+    @app.post("/api/imports/{iid}/inspect")
+    def inspect_import(iid: str):
+        return imports.inspect(iid)
+
+    @app.post("/api/imports/{iid}")
+    def save_import(iid: str, body: ImportIn):
+        return {"name": imports.save(iid, body.name, body.card, saving)}
+
+    @app.delete("/api/imports/{iid}")
+    def delete_import(iid: str):
+        imports.delete(iid)
+        return {}
+
+    def shown(w: Workspace, v: dict[str, Any]) -> dict[str, Any]:
         # The original is not a saved file: its name follows the language.
-        return v if v["id"] != ORIGINAL else {**v, "name": "Original"}
+        return {**v, "evaluation": w.evaluation(v["id"]), **({"name": "Original"} if v["id"] == ORIGINAL else {})}
 
 
     @app.get("/api/models/{name}/versions/{vid}/params/{param}")
-    def param(name: str, vid: str, param: str, row: int = 0, col: int = 0):
+    def param(name: str, vid: str, param: str, row: int = 0, col: int = 0, at: str = ""):
         state = space(name).state(vid)
         if param not in state:
             raise Problem(f"There is no parameter “{param}”.", f"No existeix cap paràmetre «{param}».", 404)
-        return window(state[param], row, col)
+        return window(state[param], row, col, at)
 
-    def window(t: torch.Tensor, row: int, col: int) -> dict[str, Any]:
+    def part(t: torch.Tensor, at: str) -> torch.Tensor:
+        """The matrix at the position written as `1,0`."""
+        if at and not re.fullmatch(r"\d{1,9}(,\d{1,9}){0,63}", at):
+            raise Problem("“at” is written as positions separated by commas, such as 1,0.",
+                          "«at» s'escriu com a posicions separades per comes, per exemple 1,0.", 422)
+        t = plane(t, [int(i) for i in at.split(",")] if at else None)
+        return t.to(torch.uint8) if t.dtype == torch.bool else t  # Some internal memories are true or false.
+
+    def window(t: torch.Tensor, row: int, col: int, at: str) -> dict[str, Any]:
+        t = part(t, at)
         if t.dim() == 1:
             t = t.unsqueeze(1)
         row, col = max(0, min(row, t.shape[0] - 1)), max(0, min(col, t.shape[1] - 1))
         return {"shape": list(t.shape), "row": row, "col": col, "window": WINDOW,
-                "max": float(t.abs().max()), "values": t[row:row + WINDOW, col:col + WINDOW].tolist()}
+                "max": largest(t), "values": t[row:row + WINDOW, col:col + WINDOW].tolist()}
 
     @app.get("/api/models/{name}/versions/{vid}/params/{param}/map")
-    def param_map(name: str, vid: str, param: str, rows: int = 32, cols: int = 32):
+    def param_map(name: str, vid: str, param: str, rows: int = 32, cols: int = 32, at: str = ""):
         state = space(name).state(vid)
         if param not in state:
             raise Problem(f"There is no parameter “{param}”.", f"No existeix cap paràmetre «{param}».", 404)
-        return mapped(state[param], rows, cols)
+        return mapped(state[param], rows, cols, at)
 
-    def mapped(t: torch.Tensor, rows: int, cols: int) -> dict[str, Any]:
+    def mapped(t: torch.Tensor, rows: int, cols: int, at: str) -> dict[str, Any]:
         if not (1 <= rows <= 64 and 1 <= cols <= 64):
             raise Problem("A map has between 1 and 64 rows and columns.", "Un mapa té entre 1 i 64 files i columnes.", 422)
-        return summarise(t, rows, cols)
+        return summarise(part(t, at), rows, cols)
 
     @app.get("/api/models/{name}/matrices/{ref}")
-    def matrix(name: str, ref: str, row: int = 0, col: int = 0):
+    def matrix(name: str, ref: str, row: int = 0, col: int = 0, at: str = ""):
         space(name)  # Its folder has to be known.
-        return window(matrices.load(ref), row, col)
+        return window(matrices.load(ref), row, col, at)
 
     @app.get("/api/models/{name}/matrices/{ref}/map")
-    def matrix_map(name: str, ref: str, rows: int = 32, cols: int = 32):
+    def matrix_map(name: str, ref: str, rows: int = 32, cols: int = 32, at: str = ""):
         space(name)
-        return mapped(matrices.load(ref), rows, cols)
+        return mapped(matrices.load(ref), rows, cols, at)
 
     @app.get("/api/models/{name}/versions/{vid}/export")
     def export(name: str, vid: str, lang: Literal["en", "ca"] | None = None):
         w = space(name)
         w.version(vid)
-        fd, tmp = tempfile.mkstemp(suffix=".pt")
+        suffix = ".pt" if w.adapter.can.measure else ".zip"
+        fd, tmp = tempfile.mkstemp(suffix=suffix)
         os.close(fd)
         # A download link cannot set headers, so the language of the note comes in the address.
         with speak(lang or current()):
             w.export(vid, Path(tmp))
-        return FileResponse(tmp, filename=f"{name}-{vid}.pt", background=BackgroundTask(os.unlink, tmp))
+        return FileResponse(tmp, filename=f"{name}-{vid}{suffix}", background=BackgroundTask(os.unlink, tmp))
+
+    def locked(w: Workspace) -> set[str]:
+        """The parameters that are internal memories: they are never changed."""
+        return getattr(w.adapter, "locked", set())
 
     def patched(w: Workspace, body: Patch):
         """The base, the validated operations, changes and discarded weights, and the resulting weights."""
         base = w.state(body.base)
-        ops = check_ops(base, [o.model_dump(exclude=None if o.op == "matrix" else {"ref"}) for o in body.ops])
-        changes, excluded = (check_changes(base, [c.model_dump() for c in x]) for x in (body.changes, body.excluded))
+        ops = check_ops(base, [o.model_dump(exclude=None if o.op == "matrix" else {"ref"}) for o in body.ops], locked(w))
+        changes, excluded = (check_changes(base, [c.model_dump() for c in x], locked(w)) for x in (body.changes, body.excluded))
         return base, ops, changes, excluded, resolve(base, ops, changes, excluded)
 
     @app.post("/api/models/{name}/diff")
     def diff(name: str, body: DiffIn):
         w = space(name)
         state, against = patched(w, body)[-1], w.state(body.against)
-        found = {k: differences(against[k], v) for k, v in state.items() if v.dim() in (1, 2)}
+        if wrong := [k for k in body.at if k not in state]:
+            raise Problem(f"There is no parameter “{wrong[0]}”.", f"No existeix cap paràmetre «{wrong[0]}».", 422)
+        for k, at in body.at.items():
+            plane(state[k], at)  # A bad position is told even if nothing changes there.
+        found = {k: differences(against[k], v, at=body.at.get(k)) for k, v in state.items() if v is not against[k]}
         return {"params": {k: v for k, v in found.items() if v["count"]}}
 
     @app.post("/api/models/{name}/evaluate")
     def evaluate(name: str, body: EvaluateIn):
         w = space(name)
         _, ops, changes, excluded, state = patched(w, body)
-        halves = isinstance(w.adapter, Inspectable)
+        halves = w.adapter.can.halves
         if not changes and not ops:
             raise Problem("Select at least one change to evaluate it.", "Marca com a mínim un canvi per avaluar-lo.")
 
@@ -490,14 +585,15 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
                 drafts.lease(refs)
 
         def measure(job: Job):
-            steps = w.adapter.evaluate(state, "val")
-            while True:
+            steps = w.adapter.evaluate(state, "val") if w.adapter.can.measure else None
+            result = None
+            while steps:
                 try:
                     job.tick(next(steps))
                 except StopIteration as end:
                     result = end.value
                     break
-            add_result(body.proposal, name, measured(changes, w.adapter.brief(result), ops))
+            add_result(body.proposal, name, measured(changes, summary(result) if result else {}, ops))
             eid = evaluations.put({"model": name, "base": body.base, "changes": changes, "ops": ops, "excluded": excluded,
                                    "val": result})
             return {"evaluation": eid, "val": result,
@@ -558,7 +654,7 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
         w, protocol = space(name), library.load(pid)
         tools = ToolsIn().model_dump() if protocol.tools == "always" else None
         most = min(MAX_CHANGES, protocol.limits.statements or MAX_CHANGES) if counts(protocol) else None
-        return w, protocol, Context(w, base, goal, budget=tools, max_statements=most, limits=protocol.limits)
+        return w, protocol, Context(w, base, goal, budget=tools, max_statements=most, limits=protocol.limits, room=CONTEXT)
 
     @app.post("/api/models/{name}/protocols/{pid}/preview")
     def preview_protocol(name: str, pid: str, body: RequestIn):
@@ -577,9 +673,9 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
             raise Problem("The protocol does not read this reply as a proposal: it wants to go on with the conversation.",
                           "El protocol no llegeix aquesta resposta com una proposta: vol continuar la conversa.", 422)
         state = w.state(body.base)
-        ops, changes = read_proposal(state, out, protocol.limits, None, ctx.max_statements)
+        ops, changes = read_proposal(state, out, protocol.limits, None, ctx.max_statements, locked=locked(w))
         new = resolve(state, ops, changes)
-        found = [{"param": k, "count": n} for k, v in new.items() if (n := int((v != state[k]).sum()))]
+        found = [{"param": k, "count": n} for k, v in new.items() if (n := int(differs(v, state[k]).sum()))]
         return {"summary": out.summary, "weights": sum(x["count"] for x in found), "params": found}
 
     @app.get("/api/llm")
@@ -601,7 +697,7 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
         if body.evaluation and not start:
             raise Problem("This evaluation is no longer in memory. Evaluate the patch again and ask for the round.",
                           "Aquesta avaluació ja no és a la memòria. Torna a avaluar la millora i demana la ronda.", 409)
-        excluded = check_changes(w.state(body.base), [c.model_dump() for c in body.excluded])
+        excluded = check_changes(w.state(body.base), [c.model_dump() for c in body.excluded], locked(w))
         protocol = library.load(body.protocol)
         tools = body.tools.model_dump() if body.tools and protocol.tools != "no" else None
         if protocol.tools == "always" and not tools:
@@ -613,6 +709,10 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
                   "context": body.context, "tools": tools}
         view = {"local": is_local(p["base_url"]), "url": p["base_url"]}
         history = [e for h in body.history if (e := evaluation(h))]
+        if body.auto and not w.adapter.can.measure:
+            raise Problem("This network cannot be run yet, so there is nothing to measure and no automatic iteration. Ask round by round.",
+                          "Aquesta xarxa encara no es pot executar: no hi ha res per mesurar ni iteració automàtica. Demana-ho ronda a ronda.",
+                          422)
         if body.auto:
             idle(name)
             spec = {**common, **body.auto.model_dump(), "start": start, "excluded": excluded, "history": history}
@@ -625,7 +725,8 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
 
             run = Run(w, llm, spec, keep, record)
             return {**view, "id": previews.put({"run": run}), "request": run.first[1]}
-        ctx = Context(w, body.base, goal, best=start, excluded=excluded, history=history, budget=tools, max_statements=most, limits=protocol.limits)
+        ctx = Context(w, body.base, goal, best=start, excluded=excluded, history=history, budget=tools, max_statements=most, limits=protocol.limits,
+                      room=body.context)
         asked = protocol.request(ctx)
         text, task = asked.text, asked.task(bool(tools))
         check_fits(task, "".join(m["content"] for m in asked.messages), body.context)
@@ -707,7 +808,8 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
                 out = reply.proposal()
                 summary = out.summary
                 try:
-                    ops, changes = read_proposal(state, out, pre["protocol"].limits, drafts, pre["max_changes"], pre["name"])
+                    ops, changes = read_proposal(state, out, pre["protocol"].limits, drafts, pre["max_changes"], pre["name"],
+                                                 locked(space(pre["name"])))
                     start = pre["start"] or {}
                     admit(state, ops, changes, manual(start.get("ops", [])), manual(start.get("changes", [])),
                           pre["excluded"], pre["tried"])

@@ -8,6 +8,7 @@ from torch.nn import functional as F
 
 from weightspace.adapters import EXAMPLE, MLP2D
 from weightspace.problem import Problem
+from weightspace.results import summary
 from weightspace.store import drain
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -60,7 +61,7 @@ def test_is_reproducible():
 def test_training_from_scratch_improves_the_example():
     net, example = network(8, 8), MLP2D.load(EXAMPLE)
     trained = drain(net.evaluate(recipe.train(net), "val"))
-    assert trained["correct"] > drain(example.evaluate(example.state, "val"))["correct"]
+    assert summary(trained)["examples"]["ok"] > summary(drain(example.evaluate(example.state, "val")))["examples"]["ok"]
 
 
 def test_stops_early_and_keeps_the_best_weights(monkeypatch):
@@ -113,4 +114,4 @@ def test_non_finite_values(monkeypatch, act):
 def test_an_activation_without_gradient_does_not_crash():
     # hardshrink is zero over a whole interval: it trains badly, but it is valid.
     net = network(2, activation="hardshrink")
-    assert drain(net.evaluate(recipe.train(net), "val"))["total"] == 200
+    assert summary(drain(net.evaluate(recipe.train(net), "val")))["examples"]["total"] == 200

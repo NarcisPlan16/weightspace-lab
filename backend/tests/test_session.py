@@ -93,7 +93,7 @@ def test_the_confirmation_half_never_leaves(api, fake, tmp_path, monkeypatch):
     assert len(view["rounds"]) == 2
     sent = json.dumps(fake.sent)
     assert "1.234" not in sent and "out of 100" in sent and "out of 200" not in sent
-    assert view["rounds"][0]["parts"]["confirm"]["total"] == 100 and view["rounds"][0]["parts"]["explore"]["total"] == 100
+    assert [view["rounds"][0]["parts"][p]["examples"]["total"] for p in ("confirm", "explore")] == [100, 100]
 
 
 def test_automatic_run_judges_on_confirmation_and_tells_exploration(api, fake):
@@ -104,10 +104,11 @@ def test_automatic_run_judges_on_confirmation_and_tells_exploration(api, fake):
         time.sleep(0.02)
         view = api.get(f"/api/runs/{view['id']}").json()
     entry = view["rounds"][0]
-    assert entry["scores"][0]["value"] == pytest.approx(entry["parts"]["confirm"]["correct"])
+    confirm = entry["parts"]["confirm"]
+    assert entry["scores"][0]["value"] == confirm["metrics"]["accuracy"] == pytest.approx(confirm["examples"]["ok"])
     assert view["tools"]["trials"] == 2
     result = entry["proposal"]["results"][0]
-    assert result["confirm"]["total"] == 100 and entry["proposal"]["steps"][0]["tool"] == "try"
+    assert result["confirm"]["examples"]["total"] == 100 and entry["proposal"]["steps"][0]["tool"] == "try"
 
 
 def test_large_networks_send_figures_instead_of_weights(api, fake):
@@ -119,7 +120,7 @@ def test_evaluation_and_model_give_the_new_figures(api):
     assert api.get(M).json()["weight_tokens"] > 100
     j = wait(api, api.post(f"{M}/evaluate", json={"base": "original", "changes": [
         {"param": "capa3.bias", "index": [0], "after": 1, "author": "manual"}]}).json())
-    assert j["result"]["parts"]["explore"]["total"] == 100
+    assert j["result"]["parts"]["explore"]["examples"]["total"] == 100
 
 
 def test_cached_input_is_billed_at_its_price(api, fake):

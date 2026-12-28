@@ -9,11 +9,13 @@ from typing import Any
 import numpy as np
 import torch
 
-from .adapters import Adapter, Inspectable
+from .adapters import Adapter
 from .compact import compact
 from .edits import LIMITS, Limits, Op, State, apply_ops, parse_statement, size, statement
 from .i18n import speak
+from .maps import differs, largest
 from .problem import Problem
+from .results import score
 
 MAX_OUTPUT = 8000
 MAX_VALUES = 2048
@@ -46,18 +48,20 @@ class Tools:
         self.adapter, self.base, self.limits = adapter, base, limits
         self.finalize = finalize or (lambda ops: apply_ops(base, ops))
         self.state = self.finalize([])
-        # A family without halves of validation has no confirmation points to hide.
-        self._part = {"part": "explore"} if "part" in inspect.signature(adapter.evaluate).parameters else {}
+        # A model without halves of validation has no confirmation points to hide.
+        self._part = {"part": "explore"} if adapter.can.halves else {}
         self._before: dict[str, Any] | None = None
         span = "[first, end], end left out, from 0. All if omitted."
+        rest = ({"rest": "Parameters of more than two dimensions: one range for each dimension from the third on, as a list of "
+                         "[first, end]. All if omitted."} if any(t.dim() > 2 for t in self.state.values()) else {})
         self._tools: dict[str, tuple[Callable[..., str], str, dict[str, str]]] = {
             "read": (self._read, f"Current values of a parameter or part of it, at most {MAX_VALUES} values.",
                      {"param": "Parameter name, such as the weight or bias of a layer.",
-                      "rows": f"Rows (for a vector, positions): {span}", "cols": f"Columns of a matrix: {span}"}),
+                      "rows": f"Rows (for a vector, positions): {span}", "cols": f"Columns of a matrix: {span}", **rest}),
             "stats": (self._stats, "Mean, standard deviation, percentiles and largest row norms.",
                       {"target": "A parameter name, or the identifier of a layer or block of the model."}),
         }
-        if isinstance(adapter, Inspectable):
+        if adapter.can.inspect:
             self._tools["top_neurons"] = (
                 self._top, "The neurons of a layer that stand out. `error_influence` is the gradient of the loss with respect "
                 "to each activation times the activation, summed over the misclassified exploration points: a first-order "
@@ -69,9 +73,11 @@ class Tools:
                 self._activations, "Values of the neurons of a layer on some exploration points. "
                 f"Layers of more than {MAX_DETAIL} neurons are summarised.",
                 {"layer": "Layer identifier.", "points": f"Up to {MAX_POINTS} indices of exploration points, from 0."})
+        tried = ("and measures the result on the exploration points: weights changed, a sample of values before and after, "
+                 "metrics, points fixed and broken." if adapter.can.measure else
+                 "to tell what they change: how many weights and a sample of values before and after. Nothing is measured.")
         self._tools["try"] = (
-            self._try, "Applies statements to the current weights without keeping them, and measures the result on the "
-            "exploration points: weights changed, a sample of values before and after, metrics, points fixed and broken. "
+            self._try, f"Applies statements to the current weights without keeping them, {tried} "
             "Check that the values have the order of magnitude you meant.",
             {"statements": "List of statements such as `name[0:3, 2] *= 0.5`, `name[1] = -35` or `name[0:2] += [1, 2]`. "
                            "Each call starts again from the current weights."})
@@ -105,12 +111,15 @@ class Tools:
             raise _bad(f"There is no parameter “{name}”. Parameters: {', '.join(self.state)}.")
         return self.state[name]
 
-    def _read(self, param: str, rows: list[int] | None = None, cols: list[int] | None = None) -> str:
+    def _read(self, param: str, rows: list[int] | None = None, cols: list[int] | None = None,
+              rest: list[list[int]] | None = None) -> str:
         t = self._param(param)
-        if t.dim() not in (1, 2):
-            raise _bad(f"Only vectors and matrices can be read, and {param} has shape {list(t.shape)}.")
+        if not t.dim():
+            return compact(param, t)
         if cols is not None and t.dim() == 1:
             raise _bad(f"{param} is a vector: it has no cols.")
+        if rest is not None and not (isinstance(rest, list) and len(rest) == len(t.shape[2:])):
+            raise _bad(f"`rest` has one range for each dimension from the third on, and {param} has shape {list(t.shape)}.")
 
         def span(v: Any, length: int) -> list[int]:
             if v is None:
@@ -119,7 +128,7 @@ class Tools:
                 raise _bad(f"A range is [first, end] with 0 <= first < end <= {length}.")
             return v
 
-        spans = [span(v, n) for v, n in zip((rows, cols), t.shape)]
+        spans = [span(v, n) for v, n in zip((rows, cols, *(rest or [None] * len(t.shape[2:]))), t.shape)]
         count = int(np.prod([b - a for a, b in spans]))
         if count > MAX_VALUES:
             raise _bad(f"That is {count} values and the maximum is {MAX_VALUES}. Ask for a smaller range.")
@@ -127,18 +136,23 @@ class Tools:
         cut = False
         while True:
             where = ", ".join(f"{label} {a}:{b}" for label, (a, b) in zip(("rows", "cols"), spans))
+            if len(spans) > 2:
+                where += f", rest [{', '.join(f'{a}:{b}' for a, b in spans[2:])}]"
             out = f"{where} of {param}, shape {list(t.shape)}\n" + compact(param, t[tuple(slice(*s) for s in spans)])
             if cut:
                 out += f"\nOnly {where} fit in one answer. Ask for the rest separately."
             if len(out) <= MAX_OUTPUT:
                 return out
             # Whole rows while there are several; within one row, fewer values.
-            axis = 0 if spans[0][1] - spans[0][0] > 1 else len(spans) - 1
+            axis = next((i for i, (a, b) in enumerate(spans) if b - a > 1), 0)
             a, b = spans[axis]
             spans[axis] = [a, a + max(1, (b - a) * (MAX_OUTPUT - 200) // len(out))]
             cut = True
 
     def _figures(self, values: np.ndarray) -> str:
+        finite = values[np.isfinite(values)]
+        if len(finite) < values.size:
+            return f"{values.size - len(finite)} values are not finite" + (f"; the others: {self._figures(finite)}" if len(finite) else "")
         p = np.percentile(values, [0, 25, 50, 75, 100])
         marks = ", ".join(f"{q}% {_num(v)}" for q, v in zip((0, 25, 50, 75, 100), p))
         return f"{values.size} values, mean {_num(values.mean())}, std {_num(values.std())}, percentiles {marks}"
@@ -158,7 +172,7 @@ class Tools:
 
             def inside(n: dict[str, Any]) -> list[str]:
                 if "layer" in n:
-                    return [p for p in (layers[n["layer"]].get(k) for k in ("weight", "bias")) if p in self.state]
+                    return [p["name"] for p in layers[n["layer"]]["params"]]
                 return [p for c in n["children"] for p in inside(c)]
 
             node = find(self.adapter.structure()["tree"])
@@ -175,6 +189,10 @@ class Tools:
                 norms = np.linalg.norm(a, axis=1)
                 top = np.argsort(-norms)[:5]
                 lines.append("  largest row norms: " + ", ".join(f"row {i}: {_num(norms[i])}" for i in top))
+            elif a.ndim > 2:
+                norms = np.linalg.norm(a.reshape(len(a), -1), axis=1)
+                top = np.argsort(-norms)[:5]
+                lines.append("  largest norms by position of the first dimension: " + ", ".join(f"{i}: {_num(norms[i])}" for i in top))
         return "\n".join(lines)
 
     # ---- neurons
@@ -190,7 +208,10 @@ class Tools:
         if not (_whole(n) and 1 <= n <= MAX_NEURONS):
             raise _bad(f"n goes from 1 to {MAX_NEURONS}.")
         if by == "norm":
-            values = self.state[info["weight"]].detach().double().norm(dim=1)
+            incoming = next((p["name"] for p in info["params"] if p["role"] == "weight" and len(p["shape"]) == 2), None)
+            if not incoming:
+                raise _bad(f"{layer} has no matrix of incoming weights.")
+            values = self.state[incoming].detach().double().norm(dim=1)
             title = f"Neurons of {layer} with the largest norm of incoming weights:"
         elif by == "error_influence":
             values = self.adapter.influence(self.state, layer)
@@ -233,7 +254,8 @@ class Tools:
         most = self.limits.statements
         if not (isinstance(statements, list) and statements and (most is None or len(statements) <= most)):
             raise _bad(f"`statements` is a list of 1 to {most} statements." if most else "`statements` is a list of statements.")
-        ops = [parse_statement(s, self.base, n, self.limits) for n, s in enumerate(statements, 1)]
+        locked = getattr(self.adapter, "locked", ())
+        ops = [parse_statement(s, self.base, n, self.limits, locked) for n, s in enumerate(statements, 1)]
         asked = apply_ops(self.base, ops, self.limits)
         after = self.finalize(ops)
         lines = ["Statements tried (not kept):",
@@ -244,18 +266,21 @@ class Tools:
         total, kept, groups, changed = 0, 0, [], []
         for name, old in self.state.items():
             new = after[name]
-            differs = new != old
-            kept += int(((asked[name] != self.base[name]) & (asked[name] != new)).sum())
-            count = int(differs.sum())
+            if new is old and asked[name] is self.base[name]:
+                continue
+            moved = differs(new, old)
+            kept += int((differs(asked[name], self.base[name]) & differs(asked[name], new)).sum())
+            count = int(moved.sum())
             if not count:
                 continue
             total += count
-            a, b = old[differs].double(), new[differs].double()
+            a, b = old[moved].double(), new[moved].double()
             groups.append(f"{name}: {count} changed, largest |value| {_num(float(a.abs().max()))} -> {_num(float(b.abs().max()))} "
-                          f"among them (largest in the whole parameter before: {_num(float(old.abs().max()))})")
+                          f"among them (largest in the whole parameter before: {_num(largest(old))})")
             # The biggest jumps first: a slip of magnitude is among them.
+            where = moved.reshape(-1).nonzero()[:, 0]
             for k in (b - a).abs().argsort(descending=True)[:SAMPLE].tolist():
-                index = differs.nonzero()[k].tolist()
+                index = [int(i) for i in torch.unravel_index(where[k], moved.shape)]
                 changed.append((abs(float(b[k] - a[k])), f"{name}{index}: {_num(float(a[k]))} -> {_num(float(b[k]))}"))
         lines.append(f"Weights changed: {total}")
         if kept:
@@ -265,11 +290,13 @@ class Tools:
             lines.append("Sample, largest changes first:")
             lines += [text for _, text in sorted(changed, key=lambda c: -c[0])[:SAMPLE]]
 
+        if not self.adapter.can.measure:
+            return "\n".join([*lines, "Nothing is measured: the effect of these statements on the network is not known."])
         if self._before is None:
             self._before = self._measure(self.state)
         before, result = self._before, self._measure(after)
         lines.append("Exploration metrics, before -> after:" if self._part else "Validation metrics, before -> after:")
-        lines += [f"{m['id']}: {_num(self.adapter.score(m['id'], before, before))} -> "
-                  f"{_num(self.adapter.score(m['id'], before, result))}" for m in self.adapter.metrics()]
+        lines += [f"{m['id']}: {_num(score(m['id'], before, before))} -> "
+                  f"{_num(score(m['id'], before, result))}" for m in self.adapter.metrics()]
         lines.append(self.adapter.llm_effect(before, result))
         return "\n".join(lines)

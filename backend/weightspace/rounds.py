@@ -18,6 +18,7 @@ from .i18n import both, speak, tr
 from .llm import CACHE_WRITE, LLM, MAX_TOKENS, Failure, Reply, Task, check_fits
 from .matrices import refs_of
 from .protocol import Request, converse, read_proposal
+from .results import score, summary
 from .store import Problem, Workspace, drain, resolve
 
 PAUSE = 5  # Seconds before retrying a failed request. Doubles with each consecutive error, up to a minute.
@@ -33,7 +34,10 @@ def patch_key(base: State, new: State) -> str:
     Empty if it changes none, so the same patch written in another way has the same one."""
     digest, touched = hashlib.sha256(), False
     for name in sorted(base):
-        a, b = (torch.round(t[name].double() * 1e4).long() for t in (base, new))
+        if new[name] is base[name]:
+            continue
+        # What is not finite gets a whole number of its own, apart from the rest.
+        a, b = (torch.round(t[name].double() * 1e4).nan_to_num(nan=9e18, posinf=8e18, neginf=-8e18).long() for t in (base, new))
         if not torch.equal(a, b):
             touched = True
             digest.update(name.encode("utf-8", "replace") + b"\0" + b.numpy().tobytes())
@@ -68,7 +72,7 @@ def admit(state: State, ops: Changes, changes: Changes, fixed_ops: Changes, fixe
 def measured(changes: Changes, figures: dict[str, Any], ops: Changes = ()) -> dict[str, Any]:
     """What the proposal log keeps of an evaluated patch. Always in the same order, so none is repeated."""
     return {"changes": [{k: c[k] for k in ("param", "index", "before", "after", "author")} for c in sorted(changes, key=place)],
-            **({"ops": [{k: o[k] for k in ("param", "rows", "cols", "op", "value", "ref", "author") if k in o} for o in ops]} if ops else {}),
+            **({"ops": [{k: o[k] for k in ("param", "rows", "cols", "rest", "op", "value", "ref", "author") if k in o} for o in ops]} if ops else {}),
             **figures}
 
 
@@ -76,9 +80,9 @@ def parts_of(w: Workspace, state: State) -> dict[str, dict[str, Any]]:
     return {part: measure_part(w, state, part) for part in ("explore", "confirm")}
 
 
-def figures(e: dict[str, Any]) -> dict[str, dict[str, int]]:
-    """Correct points on each half of validation, for the interface."""
-    return {p: {k: e[p][k] for k in ("correct", "total") if k in e[p]} for p in ("explore", "confirm")}
+def figures(e: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """The figures of each half of validation, for the interface."""
+    return {p: summary(e[p]) for p in ("explore", "confirm")}
 
 
 class Late(Exception):
@@ -198,7 +202,8 @@ class Run:
         """Validates the proposal and measures it. The result always has `val`."""
         s = self.spec
         state, excluded = self.w.state(s["base"]), s["excluded"]
-        found = read_proposal(state, out["proposal"], s["protocol"].limits, self.w.drafts, s["max_changes"], self.w.name)
+        found = read_proposal(state, out["proposal"], s["protocol"].limits, self.w.drafts, s["max_changes"], self.w.name,
+                              getattr(self.w.adapter, "locked", ()))
         ops, changes = admit(state, *found, self.fixed_ops, self.fixed, excluded, self.tried)
         e = {"changes": changes, "ops": ops, "excluded": excluded}
         self.tried.append(key_of(state, e))
@@ -222,13 +227,13 @@ class Run:
 
     def result(self, e: dict[str, Any]) -> dict[str, Any]:
         """This round's measurement for the log."""
-        halves = {p: self.w.adapter.brief(e[p]) for p in ("explore", "confirm") if p in e}
-        return measured(e["changes"], {**self.w.adapter.brief(e["val"]), **halves}, e["ops"])
+        halves = {p: summary(e[p]) for p in ("explore", "confirm") if p in e}
+        return measured(e["changes"], {**summary(e["val"]), **halves}, e["ops"])
 
     def measure(self, metric: str, e: dict[str, Any], half: str = "confirm") -> float:
         """With tools, criteria are decided on the half of validation the LLM never sees."""
         key = half if half in e else "val"
-        return self.w.adapter.score(metric, self.ref[key], e[key])
+        return score(metric, self.ref[key], e[key])
 
     def choose(self, e: dict[str, Any]) -> dict[str, Any]:
         """The best after a new round: this one, the previous best or an earlier one."""
