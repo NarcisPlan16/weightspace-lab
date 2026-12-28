@@ -242,6 +242,18 @@ def test_a_wrong_activation_does_not_give_the_known_figure(make, tmp_path, train
         assert found["ok"] is ok and found["value"] == value and found["measured"] is not None, found
 
 
+def test_measuring_again_while_it_runs_gives_the_same_job(make, tmp_path, trained):
+    build(tmp_path, trained, code=True, spec=SPEC + "seconds = 60\n")
+    (tmp_path / "evaluations/rec/evaluation.py").write_text(CODE.replace("    error = ", "    while True:\n        pass\n    error = "), "utf-8")
+    c = make()
+    first, second = (c.post(f"{M}/versions/original/measure", json={}).json() for _ in range(2))
+    assert first["id"] == second["id"] and second["status"] == "running"
+    assert c.post(f"/api/jobs/{first['id']}/cancel").json()["status"] == "cancelled"
+    third = c.post(f"{M}/versions/original/measure", json={}).json()
+    assert third["id"] != first["id"]
+    c.post(f"/api/jobs/{third['id']}/cancel")
+
+
 def test_an_evaluation_with_a_loop_or_an_error(make, tmp_path, trained):
     build(tmp_path, trained, code=True, spec=SPEC + "seconds = 4\n")
     c = make()
