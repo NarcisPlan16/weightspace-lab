@@ -82,13 +82,5 @@ def canonical(spec: str) -> str:
     return _parse(spec)[0]
 
 
-def operations(spec: str) -> int:
-    """Operations per value: one for a named function, and those written out in a formula."""
-    text = canonical(spec)
-    if text in NAMED:
-        return 1
-    return sum(isinstance(n, (ast.BinOp, ast.UnaryOp, ast.Call)) for n in ast.walk(ast.parse(text, mode="eval")))
-
-
 def resolve(spec: str) -> Fn:
     return _parse(spec)[1]
