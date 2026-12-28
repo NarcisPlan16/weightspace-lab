@@ -7,6 +7,7 @@ import torch
 from fastapi.testclient import TestClient
 
 from waiting import settle
+from weightspace.adapters import EXAMPLE
 from weightspace.app import create_app
 from weightspace.llm import DEFAULTS, LLM, is_local
 
@@ -233,3 +234,14 @@ def test_keys_from_secrets(tmp_path, fake, monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "de-l-entorn")
     c.get("/api/llm")
     assert auth() == "Bearer de-l-entorn"
+
+
+def test_the_example_is_copied_and_never_replaced(tmp_path):
+    c, path = TestClient(create_app(tmp_path)), tmp_path / "models/mlp-2d.pt"
+    assert c.post("/api/models/example").json() == {"name": "mlp-2d"}
+    assert path.read_bytes() == EXAMPLE.read_bytes() and [p.name for p in path.parent.iterdir()] == ["mlp-2d.pt"]
+    notes = [c.get("/api/models/mlp-2d", headers={"Accept-Language": x}).json()["structure"]["note"] for x in ("en", "ca")]
+    assert notes[0].startswith("Example MLP") and notes[1].startswith("MLP d'exemple")
+    path.write_bytes(b"mine")
+    c.post("/api/models/example")
+    assert path.read_bytes() == b"mine"

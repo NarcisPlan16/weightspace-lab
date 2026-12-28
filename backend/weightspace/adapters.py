@@ -106,7 +106,8 @@ class MLP2D:
         self.origin: dict[str, Any] | None = blob.get("origin")
         self.state: State = blob["state"]
         self.data: dict[str, tuple[torch.Tensor, torch.Tensor]] = blob["data"]
-        self.note: str = blob.get("note", "")
+        note = blob.get("note", "")
+        self.note: dict[str, str] = note if isinstance(note, dict) else {"en": note, "ca": note}  # The example has both.
         x = torch.cat([self.data["val"][0], self.data["test"][0]])
         lo, hi = x.min(0).values - 0.3, x.max(0).values + 0.3
         self.bounds = [round(v, 3) for v in (*lo.tolist(), *hi.tolist())]
@@ -256,7 +257,7 @@ class MLP2D:
             "tree": outline(layers, "series"),
             "flow": "series",
             "params": sum(x["params"] for x in layers),
-            "note": self.note,
+            "note": tr(self.note["en"], self.note["ca"]),
         }
 
     def view(self) -> dict[str, Any]:
@@ -430,6 +431,9 @@ class MLP2D:
 
 
 FAMILIES: dict[str, type] = {FORMAT: MLP2D, FORMAT_2: MLP2D}  # The `format` of a file says which class opens it.
+
+
+EXAMPLE = Path(__file__).parent / "examples" / "mlp-2d.pt"  # Trained beforehand, with room for improvement on purpose.
 
 
 def load_model(path: Path) -> Adapter:

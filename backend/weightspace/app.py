@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import tempfile
 import threading
 import time
@@ -22,7 +23,7 @@ from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
 from . import __version__, matrices
-from .adapters import Inspectable, Trainable, train_example
+from .adapters import EXAMPLE, Inspectable, Trainable
 from .arch_rounds import ArchRun, accept, arch_brief, arch_measured
 from .architecture import CEILING, Size, check, params, signature
 from .compact import compact, estimate_tokens
@@ -438,9 +439,14 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
 
     @app.post("/api/models/example")
     def make_example():
-        path = models / "mlp-2d.pt"
-        if not path.exists():
-            train_example(path)
+        """Copies the example. One that is already there is never touched: its versions are tied to its content."""
+        path = models / EXAMPLE.name
+        with saving:
+            if not path.exists():
+                models.mkdir(parents=True, exist_ok=True)
+                tmp = path.with_suffix(".tmp")
+                shutil.copyfile(EXAMPLE, tmp)
+                os.replace(tmp, path)
         return {"name": path.stem}
 
     @app.get("/api/models/{name}")
