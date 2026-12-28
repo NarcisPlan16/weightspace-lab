@@ -1,24 +1,27 @@
 """Tools an LLM can use on a model, and the two halves of validation they rest on."""
 import copy
 import re
+import sys
+from pathlib import Path
 
 import pytest
 import torch
 
 from test_families import TinyAE, blob
-from weightspace import adapters
-from weightspace.adapters import MLP2D, Inspectable
+from weightspace.adapters import EXAMPLE, MLP2D, Inspectable
 from weightspace.edits import apply_ops, parse_statement
 from weightspace.tools import MAX_OUTPUT, Tools
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+
+from recipe import initial  # noqa: E402
 
 MARK = 77.777  # No weight, activation or exploration point of the example comes near it.
 
 
 @pytest.fixture(scope="module")
-def model(tmp_path_factory):
-    path = tmp_path_factory.mktemp("m") / "mlp-2d.pt"
-    adapters.train_example(path)
-    return MLP2D.load(path)
+def model():
+    return MLP2D.load(EXAMPLE)
 
 
 def drain(steps):
@@ -168,7 +171,7 @@ def test_influence_is_gradient_times_activation_on_the_wrong_exploration_points(
 
 def test_activations_are_summarised_in_wide_layers(model):
     wide = MLP2D(model.with_network([{"units": 100, "activation": "tanh"}],
-                                    adapters.initial([2, 100, 1], 0), "", None))
+                                    initial([2, 100, 1], 0), "", None))
     out = Tools(wide, wide.state).run("activations", {"layer": "capa1", "points": list(range(8))})
     assert "100 neurons" in out and "largest" in out and len(out) <= MAX_OUTPUT
     assert out.count("neuron ") <= 8 * 8
@@ -246,10 +249,8 @@ def test_a_family_that_cannot_be_inspected_has_no_neuron_tools():
     assert parse_statement("dec.bias[1] = 0.3", ae.state)  # The same language for every family.
 
 
-def test_examples_of_a_half_only_list_its_own_points(tmp_path):
-    from weightspace.adapters import MLP2D, train_example
-    train_example(tmp_path / "m.pt")
-    a = MLP2D.load(tmp_path / "m.pt")
+def test_examples_of_a_half_only_list_its_own_points():
+    a = MLP2D.load(EXAMPLE)
     x, y = a.data["val"]
     confirm = a.part_ids("confirm")
     x[confirm] = 7.777  # Recognisable: none of these may reach the LLM.

@@ -9,17 +9,16 @@ import argparse
 import json
 import random
 import sys
-import tempfile
 from pathlib import Path
 
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from weightspace.adapters import MLP2D, train_example  # noqa: E402
+import recipe  # noqa: E402
+from weightspace.adapters import EXAMPLE, MLP2D  # noqa: E402
 from weightspace.problem import Problem  # noqa: E402
 from weightspace.store import drain  # noqa: E402
-from weightspace.training import Recipe  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 SIZES = [2, 256, 256, 256, 1]
@@ -36,14 +35,12 @@ def correct(net: MLP2D, state: dict, split: str) -> int:
 
 
 def healthy_model(sizes: list[int]) -> MLP2D:
-    """Trained with the app's recipe on the data of the example model."""
-    with tempfile.TemporaryDirectory() as tmp:
-        train_example(Path(tmp) / "data.pt")
-        data = torch.load(Path(tmp) / "data.pt", weights_only=True)["data"]
+    """Trained from scratch on the data of the example model."""
+    data = torch.load(EXAMPLE, weights_only=True)["data"]
     blob = {"format": "weightspace-mlp-2d-2", "sizes": sizes, "activations": ["tanh"] * (len(sizes) - 2),
             "state": {}, "data": data, "note": NOTE}
     net = MLP2D(blob)
-    net.state = drain(net.train(net.layers, Recipe(seeds=1)))["state"]
+    net.state = recipe.train(net)
     return net
 
 
