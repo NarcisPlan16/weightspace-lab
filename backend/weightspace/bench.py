@@ -17,6 +17,7 @@ from .problem import Problem
 
 INPUTS = 256  # Generated to tell how much the output changes.
 MOST = 200  # Numbers of one example that are sent to be shown.
+TOLD, VALUES = 200, 64  # Exploration examples that are described to an LLM at once, and numbers of each.
 
 
 class _Stopped(BaseException):
@@ -95,9 +96,29 @@ class Bench:
         return done["result"]
 
     def exploration(self) -> tuple[Tensor, list[str]]:
-        measurer, dataset = self._measurer(), self._dataset()
-        data = dataset.take("val", "explore" if dataset.halves else None)
+        measurer = self._measurer()
+        data = self._explored()
         return data.x, [measurer.describe(data, i) for i in range(len(data.ids))]
+
+    def shown(self, ids: list[int] | None = None) -> list[dict[str, Any]]:
+        """The exploration examples with these ids (the first ones, if None): {"id", "point" (its place), "line", "x", "target"}."""
+        measurer, data = self._measurer(), self._explored()
+        wanted = None if ids is None else set(ids)
+        return [{"id": id, "point": i, "line": measurer.describe(data, i), "x": _plain(data.x[i].reshape(-1)[:VALUES]),
+                 "target": None if data.y is None else _plain(data.y[i].reshape(-1)[:VALUES] if data.y[i].ndim else data.y[i])}
+                for i, id in enumerate(data.ids) if wanted is None or id in wanted][:TOLD]
+
+    def narrate(self, result: dict[str, Any]) -> str | None:
+        """What the `describe` of the evaluation says of a result on the exploration examples. None if it has none."""
+        measurer = self.measurer
+        if not measurer or not measurer.code or not measurer.code.get("describe"):
+            return None
+        part = "explore" if self.dataset and self.dataset.halves else None
+        return measurer.narrate(self._explored() if self.dataset else None, result, part)
+
+    def _explored(self):
+        dataset = self._dataset()
+        return dataset.take("val", "explore" if dataset.halves else None)
 
     def activations(self, state, layer: str, x: Tensor) -> Tensor:
         net = self._layer(layer)

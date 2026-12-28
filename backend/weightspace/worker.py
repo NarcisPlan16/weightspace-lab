@@ -49,7 +49,8 @@ def run(code: str, hook: str, ctx: Context, answer: str = "") -> tuple[str, dict
         # NumPy does not have every type of 16 bits.
         plain = [t.detach().cpu() for t in ctx.weights.values()]
         np.savez(given, **{f"a{i}": (t.float() if t.is_floating_point() and t.element_size() < 4 else t).numpy() for i, t in enumerate(plain)})
-        job = {"code": code, "hook": hook, "context": ctx.data(), "answer": answer, "weights": str(given),
+        data = ctx.data()
+        job = {"code": code, "hook": hook, "more": data.pop("more"), "context": data, "answer": answer, "weights": str(given),
                "names": list(ctx.weights), "results": str(results)}
         p = processes.start([sys.executable, "-P", str(CHILD)], folder)
         lines, printed, readers = processes.listen(p)

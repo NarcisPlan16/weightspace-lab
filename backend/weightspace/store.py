@@ -117,6 +117,7 @@ class Workspace:
         matrices.register(self.matrices)
         self.drafts = drafts or matrices.Drafts(root.parent / "drafts")
         self.lock, self.top = threading.Lock(), 0
+        self.halves: dict[tuple[str, str, str], Result] = {}  # Of versions, measured for an LLM: see `context.measure_half`.
         self._read: dict[str, tuple[tuple[int, int, int], list[measures.Record]]] = {}  # Of each file of measures, as it was.
         self.versions: dict[str, dict[str, Any]] = {ORIGINAL: {
             "id": ORIGINAL, "name": "Original", "parent": None, "changes": [], "created": None,

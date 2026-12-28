@@ -227,9 +227,16 @@ def auto(c, target, **limits):
     return ask(c, goal="", auto=spec)
 
 
+def measured_base(c):
+    wait(c, c.post(f"{M}/versions/original/measure", json={"splits": ["val"]}))
+
+
 def test_automatic_rounds_without_limits_of_a_metric(api, fake, tmp_path):
-    """The original is measured once, and kept."""
+    """The preview does not wait for a measurement: the original is measured first, once, and kept."""
     fake.reply = PATCH
+    refused = auto(api, -5)
+    assert refused.status_code == 409 and "Mesura-la" in refused.json()["error"] and not Slow.measured
+    measured_base(api)
     pre = auto(api, -5)  # Below any percentage: this metric has no limits.
     assert pre.status_code == 200, pre.text
     assert Slow.measured == ["val"] and set(versions(api)["original"]["evaluation"]) == {"val"}
@@ -246,6 +253,7 @@ def test_a_target_out_of_the_limits_is_explained(api, monkeypatch, low, high, to
 def test_stopping_a_run_stops_its_measurement(api, fake, tmp_path, monkeypatch):
     monkeypatch.setattr(Slow, "described", lambda self: ({}, []), raising=False)
     fake.reply = PATCH
+    measured_base(api)
     pre = auto(api, -5).json()
     Slow.hold, closed = threading.Event(), Slow.closed
     run = api.post(f"/api/previews/{pre['id']}/start").json()
