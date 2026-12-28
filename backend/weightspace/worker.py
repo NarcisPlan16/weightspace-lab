@@ -113,7 +113,7 @@ def _talk(p: subprocess.Popen, lines: queue.Queue, job: dict[str, Any], ctx: Con
                               "Les eines només es poden fer servir a «reply», amb «Pot consultar i provar» marcat.", 422)
             send({"result": result})
         except Problem as e:
-            send({"error": e.message})
+            send({"error": e.told or e.message})
         except TypeError:
             send({"error": f"Wrong options for {message['call']}."})
 

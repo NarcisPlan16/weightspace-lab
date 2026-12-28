@@ -7,6 +7,8 @@ from .i18n import tr
 class Problem(Exception):
     """An error that is shown to the user as it is, in English or Catalan."""
 
+    told: str | None = None  # What an LLM is told instead, when the text may quote data it must not see.
+
     def __init__(self, en: str, ca: str, status: int = 400):
         super().__init__(en)
         self.en, self.ca, self.status = en, ca, status

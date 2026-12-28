@@ -490,6 +490,8 @@ class Measurer:
             examples = self.evaluate(forward, None, "val", part).get("examples") or []
         else:
             examples = self._builtin(forward, data, "val", lambda _: None, False)["examples"]
+        half = set(data.ids)  # The code may number its examples as it likes: none from outside the half counts.
+        examples = [x for x in examples if x["id"] in half]
         if any("ok" in x for x in examples):
             return [x["id"] for x in examples if x.get("ok") is False]
         errors = sorted((x for x in examples if "error" in x), key=lambda x: -x["error"])

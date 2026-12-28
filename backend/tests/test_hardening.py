@@ -1,0 +1,90 @@
+"""Failures found in review: what reaches the LLM, what opening runs, and what hangs."""
+import threading
+import time
+
+import numpy as np
+import pytest
+import torch
+
+from test_end_to_end import M, SPEC, build, endpoint, get, measure, save, trained  # noqa: F401
+from test_app import fake, make, wait  # noqa: F401
+from waiting import settle
+from weightspace.allowed import Allowed
+from weightspace.context import measure_part
+from weightspace.evaluations import Evaluations
+from weightspace.generic import Home
+from weightspace.measuring import Measurer
+from weightspace.datasets import Dataset
+from weightspace.problem import Problem
+from weightspace.remote import Remote
+from weightspace.store import Workspace
+from weightspace.tools import Tools
+
+
+def opened(root):
+    home = Home(Evaluations(root / "evaluations"), Allowed(root / "allowed.json"))
+    folder = root / "models" / "ae"
+    return Workspace(folder / "ae.pt", root / "versions", name="ae", card=folder / "model.toml", home=home)
+
+
+def test_a_server_model_keeps_its_halves_when_its_card_changes(tmp_path, trained, monkeypatch):
+    asked = []
+
+    def info(self):
+        return {"layers": [], "shape": None, "output": None, "halves": True, "metrics": [], "loss": False, "notes": [],
+                "sizes": {"val": 60, "test": 40}, "version": "1"}
+
+    def evaluate(self, state, split, part=None):
+        asked.append(part)
+        yield 0.0
+        return {"metrics": {"mse": 1.0}}
+
+    monkeypatch.setattr(Remote, "info", info)
+    monkeypatch.setattr(Remote, "evaluate", evaluate)
+    build(tmp_path, trained, spec=endpoint("http://127.0.0.1:1"))
+    w = opened(tmp_path)
+    w.adapter.prepare()
+    assert w.adapter.can.halves
+    card = tmp_path / "models/ae/model.toml"
+    card.write_text(card.read_text("utf-8").replace('"tanh"', '"relu"'), "utf-8")
+    Tools(w.adapter, w.state("original")).run("try", {"statements": ["2.bias[0] = 1"]})
+    measure_part(w, w.state("original"), "explore")
+    assert asked and None not in asked, asked
+
+
+LEAKY = '''METRICS = [Metric("mse", "MSE", better="min", min=0)]
+
+
+def evaluate(net, data, ctx):
+    out = net(data.x)
+    if out.abs().max() > 50:
+        print("PRINTED-SECRET")
+        raise ValueError("RAISED-SECRET")
+    return {"mse": (out - data.x).square().mean().item()}
+'''
+
+
+def test_what_the_code_of_the_user_says_does_not_reach_the_llm(tmp_path, trained):
+    build(tmp_path, trained, code=True)
+    (tmp_path / "evaluations/rec/evaluation.py").write_text(LEAKY, "utf-8")
+    w = opened(tmp_path)
+    w.adapter.prepare()
+    said = Tools(w.adapter, w.state("original")).run("try", {"statements": ["2.bias[0] = 100"]})
+    assert said.startswith("Error:") and "SECRET" not in said, said
+    from weightspace.context import Context
+    state = dict(w.state("original"))
+    state["2.bias"] = state["2.bias"] + 100
+    with pytest.raises(Problem) as failed:
+        list(w.adapter.evaluate(state, "val"))
+    assert "RAISED-SECRET" in failed.value.en  # The user is told all of it.
+    ctx = Context(w, "original", "go", error=failed.value)
+    assert "SECRET" not in ctx.field("error") and "SECRET" not in ctx.data()["error"]
+
+
+def test_mistakes_stay_on_the_exploration_half(tmp_path):
+    (tmp_path / "evaluation.py").write_text(
+        'METRICS = [Metric("m")]\ndef evaluate(net, data, ctx):\n'
+        '    return Result({"m": 1}, [{"id": i, "ok": False} for i in range(8)])\n', "utf-8")
+    data = Dataset({"x_val": np.zeros((8, 2)), "x_test": np.zeros((4, 2))})
+    m = Measurer({}, tmp_path, data)
+    assert set(m.mistakes(lambda x: x)) <= set(data.take("val", "explore").ids)
