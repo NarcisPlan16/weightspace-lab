@@ -18,6 +18,7 @@ from .i18n import both, speak, tr
 from .llm import CACHE_WRITE, LLM, MAX_TOKENS, Failure, Reply, Task, check_fits
 from .matrices import refs_of
 from .protocol import Request, converse, read_proposal
+from .remote import Lost
 from .results import score, summary, told
 from .store import Problem, Workspace, drain, resolve
 
@@ -439,6 +440,9 @@ class Run:
                 self.record(s, text, reply.text, summary, tr("Stopped by hand.", "Aturat a mà."), steps=self.steps)
                 raise
             except Problem as x:
+                if isinstance(x, Lost) and x.status in (503, 504):  # Without the server no proposal can be measured: asking again only costs.
+                    self.record(s, text, reply.text, summary, x.message, steps=self.steps)
+                    raise
                 entry["error"], self.error = x.message, x
                 invalid, stalled = invalid + 1, stalled + 1
             entry["proposal"] = self.record(s, text, reply.text, summary, entry["error"], [self.result(e)] if e else [],

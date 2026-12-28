@@ -35,7 +35,7 @@ CANCEL_TIMEOUT = 5.0
 SMALL, LARGE = 1_000_000, 64_000_000  # Bytes that an answer may have.
 
 
-class _Lost(Problem):
+class Lost(Problem):
     """The request or its answer did not get through: asking again may work."""
 
 
@@ -114,13 +114,13 @@ class Jobs:
                 self._check_status(r, path, bytes(body))
                 return bytes(body)
         except httpx.ConnectError:
-            raise _Lost(f"Could not connect to {self.url}. Check that the server is running.",
+            raise Lost(f"Could not connect to {self.url}. Check that the server is running.",
                         f"No s'ha pogut connectar amb {self.url}. Comprova que el servidor estigui en marxa.", 503) from None
         except httpx.TimeoutException:
-            raise _Lost(f"The server at {self.url} took too long to answer. Check that it is working.",
+            raise Lost(f"The server at {self.url} took too long to answer. Check that it is working.",
                         f"El servidor de {self.url} ha trigat massa a respondre. Comprova que funcioni.", 504) from None
         except (httpx.HTTPError, httpx.InvalidURL, UnicodeError):
-            raise _Lost(f"The connection with {self.url} failed. Check the address and that the server is running.",
+            raise Lost(f"The connection with {self.url} failed. Check the address and that the server is running.",
                         f"La connexió amb {self.url} ha fallat. Comprova l'adreça i que el servidor estigui en marxa.", 502) from None
 
     def _check_status(self, r: httpx.Response, path: str, body: bytes) -> None:
@@ -147,7 +147,7 @@ class Jobs:
         en = f"answered with error {code}.{detail} Look at its log."
         ca = f"ha respost amb l'error {code}.{detail} Mira el seu registre."
         if code >= 500 or code in (408, 429):
-            raise _Lost(f"The server at {self.url} {en}", f"El servidor de {self.url} {ca}", 502)
+            raise Lost(f"The server at {self.url} {en}", f"El servidor de {self.url} {ca}", 502)
         raise self.wrong(en, ca)
 
     def read(self, method: str, path: str, most: int = SMALL, **kw) -> dict[str, Any]:
@@ -221,7 +221,7 @@ class Jobs:
                 wait = min(wait * 1.5, POLL_MAX)
                 try:
                     a = yield from during(lambda: self.read("GET", f"/jobs/{jid}", LARGE))
-                except _Lost:
+                except Lost:
                     lost += 1
                     if lost > LOST:
                         raise
