@@ -41,6 +41,8 @@ WeightSpace Lab does not train: models come already trained. The first time, the
 
 If you already have a 2D MLP saved by WeightSpace Lab, copy it to `data/models` and reload the page.
 
+For a network of your own, see [Open your network](/weightspace-lab/docs/open-your-network/).
+
 ## Connect an LLM
 
 Keys go in the `.secrets` file, at the root. Git ignores it and it never reaches the browser.
@@ -66,7 +68,7 @@ Everything is saved in `data/` (not pushed to Git). The `WEIGHTSPACE_DATA` varia
 
 | Folder | Contents |
 |---|---|
-| `data/models` | `.pt` models. |
+| `data/models` | Models: `.pt`, `.pth` or `.safetensors` files, their cards and folders with a `model.toml`. |
 | `data/versions` | Saved versions of each model, as JSON. |
 | `data/proposals` | What was sent to each LLM, what it replied and what was measured. |
 | `data/drafts` | Whole matrices that an LLM proposed and are not in any version. |

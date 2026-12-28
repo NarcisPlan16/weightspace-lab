@@ -9,6 +9,10 @@ title: "Iterate with an LLM"
 
 In automatic mode you confirm the first request and the limits. The others can be inspected.
 
+## Without a measure
+
+With [a network of your own](/weightspace-lab/docs/open-your-network/) nothing is measured. The LLM can still propose changes round by round: they are checked and can be saved, but **nobody has measured their effect**, and the next request cannot say what they fixed or broke. There is no automatic iteration and no trials, so the parts of this page about criteria, stop controls and queries do not apply.
+
 ## Protocols
 
 What the LLM receives and how its reply is read is decided by a [protocol](/weightspace-lab/docs/protocols/), chosen under **Protocol**. The one called **Default** sends the weights as integers and reads statements. You can make your own, for example to get whole matrices back. This page describes the default one where they differ.

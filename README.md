@@ -4,7 +4,7 @@
 
 Explore a model's weights, change them by hand or with an LLM, and measure what gets better and what gets worse. Every edit is a reversible version and the original is never touched.
 
-This first release works with a 2D classification MLP.
+It opens any file of PyTorch weights (`.pt`, `.pth`, `.safetensors`) to explore, edit, compare and export it: see [Open your network](site/src/content/docs/docs/open-your-network.md). Measuring the effect works with its 2D classification MLP; evaluating your own network is not possible yet.
 
 The app and the [website](site/) are available in English and Catalan, with English as the default. In the app, you pick the language in the header: it starts in Catalan if your browser is in Catalan, the choice is remembered and switching keeps your draft. The LLM's explanations come in the selected language.
 
@@ -52,7 +52,7 @@ With an external provider, the app shows the full request and does not send it u
 ## Iterate with the LLM
 
 - **Round by round.** Once the patch is evaluated, the next request tells the LLM what it fixed and what it broke. Every evaluated round is kept in a list and can be restored.
-- **Automatic.** You set a main metric and, if you like, more conditions. The app proposes and evaluates on its own until all of them are met on validation. The best round is left as a draft: saving it is up to you.
+- **Automatic.** You set a main metric and, if you like, more conditions. The app proposes and evaluates on its own until all of them are met on validation. The best round is left as a draft: saving it is up to you. It needs a measure, so it is not available for a network of your own; there the LLM proposes round by round and nobody has measured the effect.
 - **Protocols.** You decide what the LLM gets and how its reply is read, with a text template and, if needed, Python. See [LLM exchange protocols](site/src/content/docs/docs/protocols.md).
 
 **No repeats.** The history the LLM receives says which changes were tried in each round. If the set that would be evaluated (including hand-made changes and excluding unticked ones) was already tried, at the 4 decimals the LLM sees, or changes no weight, the proposal is invalid and is not evaluated. It only compares with the rounds the backend still holds in memory: if it restarts, earlier ones do not count.
@@ -83,6 +83,8 @@ The iteration lives in the backend's memory: it goes on if you close the page, b
 
 ## Export a model
 
+For a network of your own, "Export" downloads a package: a `.zip` with its card and the weights of the version. The rest of this section is about the 2D MLP.
+
 "Export" downloads the chosen version as a complete model (format `weightspace-mlp-2d-2`): sizes, activations, weights and data. To open it again, copy the file to `data/models` and reload the page. The exported version is its "Original".
 
 Models created from an architecture proposal with version 0.3.0 or earlier still open, and the "Proposal" tab shows where they come from (an export keeps it only for the original). Old architecture proposals stay in the log; to ask for architectures, use version 0.3.0.
@@ -107,7 +109,8 @@ cd frontend; npm ci; npm run dev        # interface with hot reload, with the ba
 ```
 
 - `backend/weightspace/store.py`: shared core (patches and versions).
-- `backend/weightspace/adapters.py`: what the core asks of a model, and the 2D MLP. The FDD autoencoder will be another adapter.
+- `backend/weightspace/adapters.py`: what the core asks of a model, the 2D MLP and any file of weights. The FDD autoencoder will be another adapter.
+- `backend/weightspace/weights.py`, `recognise.py` and `package.py`: read and write a file of weights, recognise its layers, and open and make packages.
 - `backend/weightspace/card.py`: the card of a network (`model.toml`). The 2D MLP is converted to one in memory.
 - `backend/weightspace/network.py`: the default network, built from a card.
 - `backend/weightspace/evaluation.py`: the built-in classification evaluation.

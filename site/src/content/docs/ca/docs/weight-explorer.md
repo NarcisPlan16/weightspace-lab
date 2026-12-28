@@ -4,6 +4,8 @@ title: "Explorador de pesos"
 
 ## La pantalla
 
+Aquesta pàgina segueix l'MLP 2D. [Una xarxa pròpia](/weightspace-lab/ca/docs/open-your-network/) s'explora i s'edita igual, però no s'avalua res: els seus canvis es desen com a **sense mesurar**.
+
 - **Capçalera:** el model, la versió oberta i si té un esborrany, **Exporta** i el selector d'idioma.
 - **Esquerra:** capes del model, amb les mides dels pesos, i llista de versions. El nom selecciona la capa i la mida obre la matriu. Amb més de 12 capes, surten plegades dins dels blocs del model.
 - **Centre:** les pestanyes **Estructura**, **Matriu** i **Proposta**.
@@ -28,7 +30,7 @@ Es dibuixen totes les neurones i connexions quan les capes són consecutives (ca
 - Una matriu de fins a 64 × 64 es veu neurona a neurona. Una de més gran es veu com un mapa de com a màxim 32 × 32 zones, acolorit per la mitjana de cada zona; cadascuna diu files, columnes, mitjana i màxim absolut. Obrir una zona mostra fins a 32 × 32 neurones, amb fletxes per passar a les del costat. Una neurona obre la seva fila a la matriu.
 - Un bloc o una zona amb pesos canviats porta una marca amb el nombre de canvis.
 
-**Matriu** mostra els pesos i els biaixos de la capa. Les matrius grans es veuen per fragments de 32 × 32.
+**Matriu** mostra els pesos i els biaixos de la capa. Les matrius grans es veuen per fragments de 32 × 32. Un tensor de més de dues dimensions es veu com la matriu de les dues primeres, a la posició que triïs de les altres. Les memòries internes no es poden editar, i els pesos compartits surten una vegada, amb els altres noms.
 
 ## Editar un pes
 
@@ -38,7 +40,7 @@ Fes doble clic o prem Retorn sobre una cel·la i escriu el valor nou, entre −1
 
 **Canvia a mà** multiplica, suma o posa a zero un bloc sencer, una capa, una neurona o una zona d'un mapa. Surt sota les dades d'un bloc, en una zona i a **Matriu**, i diu quants pesos toca abans d'afegir-ho.
 
-A **Proposta**, cada operació és una fila, amb els pesos que toca, l'autor i una casella per deixar-la fora. A sota hi ha la sentència: `capa2.weight[6, :] = 0`. Les files i columnes d'una sentència comencen a 0, i un rang no inclou el final.
+A **Proposta**, cada operació és una fila, amb els pesos que toca, l'autor i una casella per deixar-la fora. A sota hi ha la sentència: `capa2.weight[6, :] = 0`. Les files i columnes d'una sentència comencen a 0, i un rang no inclou el final. Un tensor de més dimensions demana una posició o un rang a cadascuna: `conv.weight[3, :, 0, 0] *= 0.5`.
 
 Les operacions s'apliquen en ordre sobre els pesos de partida. En un pes que hagis descartat o posat a mà mana la teva decisió. El número que escrius va de −100 a 100; el resultat en pot passar, però ha de ser finit.
 
@@ -59,7 +61,7 @@ A **Proposta**, tria el model i l'effort i escriu l'objectiu. La proposta omple 
 
 ## Exportar
 
-**Exporta** baixa la versió triada com un model complet: mides, activacions, pesos i dades. Per tornar-lo a obrir, copia el fitxer a `data/models` i recarrega la pàgina. La versió exportada n'és l'«Original».
+D'una xarxa pròpia, **Exporta** baixa un paquet: consulta [Exportar i fer servir a PyTorch](/weightspace-lab/ca/docs/open-your-network/#exportar-i-fer-servir-a-pytorch). De l'MLP 2D, **Exporta** baixa la versió triada com un model complet: mides, activacions, pesos i dades. Per tornar-lo a obrir, copia el fitxer a `data/models` i recarrega la pàgina. La versió exportada n'és l'«Original».
 
 Els models creats a partir d'una proposta d'arquitectura amb la versió 0.3.0 o anterior s'obren igual, i la pestanya «Proposta» en mostra l'origen (una exportació només el conserva si és de l'original). Les propostes d'arquitectura antigues continuen al registre. Per demanar arquitectures, fes servir la versió 0.3.0.
 
@@ -76,4 +78,4 @@ model["state"]["capa1.weight"]
 
 ## Què rep l'LLM
 
-Amb un proveïdor extern, l'aplicació ensenya la petició completa i no l'envia fins que ho confirmes. L'LLM rep dades de validació, mai les de prova.
+Amb un proveïdor extern, l'aplicació ensenya la petició completa i no l'envia fins que ho confirmes. L'LLM rep dades de validació, mai les de prova. D'una xarxa pròpia no hi ha dades: se li diu què se suposa de la xarxa i que no hi ha res mesurat.

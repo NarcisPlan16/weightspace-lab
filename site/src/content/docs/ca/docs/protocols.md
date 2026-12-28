@@ -98,6 +98,8 @@ Cada línia és `opció: valor`. Totes són opcionals.
 | `max_list` | El màxim de valors de la llista d'una sentència, o `none`. | 64 |
 | `max_value` | El valor absolut més gran que una sentència pot deixar en un pes, o `none`. | 100 |
 
+Un tensor de més de dues dimensions demana un índex o un rang a cadascuna, com a `conv.weight[3, :, 0, 0] *= 0.5`.
+
 Els tres límits s'apliquen a les sentències. Una matriu sencera només ha de tenir la forma correcta i valors finits. Quan l'aplicació llegeix sentències, també s'aplica **Canvis màxims per proposta**, i compta el nombre més petit.
 
 ## Respostes amb sentències i amb matrius
@@ -119,7 +121,7 @@ Amb `reply: matrices`:
 }
 ```
 
-Cada entrada substitueix un paràmetre sencer. `values` en té les files, amb els nombres finals (no enters amb escala) i la mateixa forma que ara. Un biaix és una sola fila. Un paràmetre només pot sortir una vegada. Una matriu igual a l'actual no compta com a canvi. L'actual té més xifres que les que s'han enviat a l'LLM; per tant, una matriu reescrita a partir de nombres arrodonits compta com a canviada.
+Cada entrada substitueix un paràmetre sencer. Amb més de dues dimensions, `values` són llistes imbricades amb la forma completa. Si no, `values` en té les files, amb els nombres finals (no enters amb escala) i la mateixa forma que ara. Un biaix és una sola fila. Un paràmetre només pot sortir una vegada. Una matriu igual a l'actual no compta com a canvi. L'actual té més xifres que les que s'han enviat a l'LLM; per tant, una matriu reescrita a partir de nombres arrodonits compta com a canviada.
 
 Amb **Pot consultar i provar**, la plantilla demana un JSON per pas, amb `action` (`look`, `try` o `propose`), `tool`, `args`, `summary` i `edits`, i també `matrices` en els protocols de matrius. `{{reply_format}}` ho explica a l'LLM. Les proves sempre s'escriuen com a sentències.
 
@@ -167,9 +169,11 @@ La funció que no defineixis la fa `protocol.md`. `protocol.md` continua sent ne
 
 `reply_format` no es pot demanar amb `ctx.field`.
 
+Amb [una xarxa pròpia](/weightspace-lab/ca/docs/open-your-network/) no es mesura res: `ctx.metrics` és `{}`, `ctx.examples` és `[]`, les `metrics` de `best`, `previous` i `history` són `{}`, i a `ctx.tools` no hi ha res que mesuri. No hi comptis. A `ctx.layers`, `inputs` i `outputs` poden ser `None` i `activation` buida.
+
 ### Exemple: pesos en CSV
 
-Els exemples són en anglès, com les instruccions a l'LLM.
+Els exemples són en anglès, com les instruccions a l'LLM. Aquest està pensat per a vectors i matrius, no per a tensors de més dimensions.
 
 ```markdown title="protocol.md"
 ---
@@ -285,7 +289,7 @@ Faci el que faci el protocol, l'aplicació:
 - Amb un proveïdor extern, només envia una ronda de proposta després que hagis vist la primera petició. En automàtic, confirmes la primera i els límits.
 - Rebutja la proposta sencera si hi ha res que no és vàlid: un paràmetre desconegut, una forma incorrecta, un valor no finit, una sentència fora dels límits o cap canvi.
 - Manté la teva decisió en els pesos que has posat a mà o has descartat, i rebutja les propostes repetides.
-- Mesura ella mateixa el resultat, i no modifica mai l'original.
+- Mesura ella mateixa el resultat quan la xarxa es pot avaluar, diu que no està mesurat quan no es pot, i no modifica mai l'original.
 - Desa una còpia dels fitxers del protocol amb cada proposta i amb les versions que la fan servir.
 
 ## Què no cobreix
