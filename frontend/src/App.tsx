@@ -10,6 +10,7 @@ import Patch from './Patch'
 import { Provenance } from './Provenance'
 import { everyNeuron, LayerList, placeOf, TOP, type At } from './Blocks'
 import SettingsButton from './Settings'
+import { useSlices } from './Slices'
 import Structure from './Structure'
 import { addOp, addRound, addRun, chainOps, counted, differing, editByHand, EMPTY, fromDiff, figuresOf, items, key, makeRound, mergeProposal, opLabel, plural, parentOf, readDrafts, recover, refsOf, signature, writeDrafts, type Draft, type Round } from './model'
 import { caption, delta, evaluated, saved, score } from './views'
@@ -107,7 +108,7 @@ function Explorer({ active, model, names, picker, onModel, onVersion }: { active
   /** The open version may have been deleted in the settings. */
   const sel = model.versions.some(v => v.id === picked) ? picked : 'original'
   const [tab, setTab] = useState<Tab>('structure')
-  const [layerId, setLayerId] = useState(layers[0].id)
+  const [layerId, setLayerId] = useState(layers[0]?.id ?? '')
   const [row, setRow] = useState<number | null>(null)
   const [at, setAt] = useState<At>(TOP)
   const [chosen, setChoice] = useState('auto')
@@ -152,9 +153,10 @@ function Explorer({ active, model, names, picker, onModel, onVersion }: { active
   const keysChanged = useMemo(() => differing(model.versions, sel, against?.id ?? sel, draft.changes), [model.versions, sel, against, draft.changes])
   const onOps = useMemo(() => draft.ops.filter(o => o.on), [draft.ops])
   const ops = useMemo(() => [...chainOps(model.versions, sel, against?.id ?? sel), ...onOps], [model.versions, sel, against, onOps])
-  /** With operations, the changes are counted by the backend. */
+  const slices = useSlices(model)
+  /** With operations, the changes are counted by the backend: the zones, in the slices on screen. */
   const asked = ops.length ? JSON.stringify({ base: sel, against: against?.id ?? sel, ops: onOps.map(plain),
-    changes: draft.changes.filter(c => c.on).map(plain), excluded: draft.changes.filter(c => !c.on).map(plain) }) : ''
+    changes: draft.changes.filter(c => c.on).map(plain), excluded: draft.changes.filter(c => !c.on).map(plain), at: Object.keys(slices).length ? slices : undefined }) : ''
   const [diff, setDiff] = useState<{ of: string; params: Record<string, { count: number; zones: number[][] }> } | null>(null)
   useEffect(() => {
     if (!asked) return
@@ -325,7 +327,7 @@ function Explorer({ active, model, names, picker, onModel, onVersion }: { active
         </div>
         <div id="panel" className="panel" role="tabpanel" aria-labelledby={`tab-${tab}`}>
           {tab === 'structure' && <Structure model={model} version={sel} draft={draft} changed={changed} against={changed.count.size ? against!.name : null} onAdd={addByHand} layer={layerId} onSelect={l => setLayerId(l.id)} onOpen={openLayer} at={at} onAt={setAt} />}
-          {tab === 'matrix' && <Matrix model={model} version={sel} layer={layer} draft={draft} onAdd={addByHand} focusRow={row} onEdit={(c, v) => { setRow(null); setNotice(null); update(sel, d => editByHand(d, c, v)) }} />}
+          {tab === 'matrix' && layer && <Matrix model={model} version={sel} layer={layer} draft={draft} changed={changed} onAdd={addByHand} focusRow={row} onEdit={(c, v) => { setRow(null); setNotice(null); update(sel, d => editByHand(d, c, v)) }} />}
           <div hidden={tab !== 'patch'}>
             <Patch model={model} base={sel} baseName={version.name} draft={draft} fresh={!!ev && !stale && on > 0} run={auto}
               onRun={r => void follow(r)} onError={setError}
