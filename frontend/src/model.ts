@@ -1,4 +1,4 @@
-import { matrixValue, revive, spell, type AutoRound, type Change, type DraftChange, type DraftOp, type Layer, type Metric, type Model, type Op, type Param, type Parts, type Proposal, type Result, type Run, type Summary, type TraceStep, type Version } from './api'
+import { matrixValue, revive, spell, type AutoRound, type Change, type DraftChange, type DraftOp, type Layer, type Metric, type Model, type Op, type OutputChange, type Param, type Parts, type Proposal, type Result, type Run, type Summary, type TraceStep, type Version } from './api'
 import { decimal, t } from './i18n'
 
 export interface Draft {
@@ -12,13 +12,15 @@ export interface Draft {
   evaluation?: Evaluated
 }
 /** `val` is null for a model that is not measured. */
-export interface Evaluated { id: string; sig: string; val: Result | null; parts?: Parts }
+export interface Evaluated { id: string; sig: string; val: Result | null; parts?: Parts; change?: OutputChange }
 /** How a round did against its starting version: what its result allows. */
 export interface Figures { metrics?: Summary['metrics']; examples?: Summary['examples']; fixed?: number; broken?: number; parts?: Parts }
 /** An evaluated patch with at least one LLM proposal behind it. */
 export interface Round extends Figures {
   sig: string; chain: string[]; changes: DraftChange[]; ops: DraftOp[]; auto: boolean
   evaluation?: Evaluated
+  /** The key of what its figures were measured with: they are only shown while it is still the one in use. */
+  with?: string | null
   /** The criteria of the automatic iteration, already written out. */
   criteria?: { text: string; ok: boolean }[]
 }
@@ -35,9 +37,9 @@ export function compare(now: Result, ref: Result) {
   const turned = (ok: boolean) => (now.examples ?? []).filter(x => x.ok === ok && before.get(x.id) === !ok).map(x => x.id)
   return { fixed: turned(true), broken: turned(false) }
 }
-export function figuresOf(val: Result, ref: Result): Figures {
+export function figuresOf(val: Result, ref: Result | undefined): Figures {
   const examples = tally(val)
-  if (!examples || !tally(ref)) return { metrics: val.metrics, examples }
+  if (!examples || !ref || !tally(ref)) return { metrics: val.metrics, examples }
   const { fixed, broken } = compare(val, ref)
   return { metrics: val.metrics, examples, fixed: fixed.length, broken: broken.length }
 }
@@ -327,6 +329,15 @@ export function addRun(d: Draft, run: Run, news: AutoRound[], figures: (val: Res
   }
   return out
 }
+/** After the evaluation or the network changed: the patches stay, and what was measured with the earlier one goes. */
+export function unmeasure(d: Draft, key: string | null): Draft {
+  const rounds = d.rounds.map(r => r.with === undefined || r.with === key ? r
+    : { sig: r.sig, chain: r.chain, changes: r.changes, ops: r.ops, auto: r.auto })
+  return { ...d, evaluation: undefined, rounds: rounds.map(r => ({ ...r, evaluation: undefined })) }
+}
+/** The key of what a result was measured with. Empty for one that does not say it. */
+export const keyOf = (r?: Result) => r?.measured_with ? `${r.measured_with.network}-${r.measured_with.evaluation}` : ''
+
 export const recover = (d: Draft, r: Round): Draft => ({ ...d, changes: r.changes, ops: r.ops, chain: r.chain, evaluation: r.evaluation })
 
 const number = (x: number) => decimal(String(Number(x.toFixed(5))).replace('-', '−'))

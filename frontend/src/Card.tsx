@@ -1,7 +1,8 @@
 import { Check, Info, TriangleAlert, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { call, type Card, type Layer, type LayerCard, type LayerType, type Model, type Note, type Source, type Task } from './api'
-import { grouped, t } from './i18n'
+import { decimal, grouped, t } from './i18n'
+import { KnownResult } from './Measures'
 import { plural } from './model'
 
 const TASKS: [Task, () => string][] = [['classification', () => t('Classification', 'Classificació')], ['regression', () => t('Regression', 'Regressió')],
@@ -38,10 +39,10 @@ function rowsOf(card: Card, layers: Layer[]): Row[] {
 /** Whether something of a model is still a guess. */
 export const assumed = (card: Card, notes: Note[]) => notes.some(n => n.level === 'assumed') || !!card.network.layers?.some(l => l.source === 'assumed')
 
-interface FormProps { card: Card; onChange: (c: Card) => void; structure: Model['structure']; notes: Note[] }
+interface FormProps { card: Card; onChange: (c: Card) => void; structure: Model['structure']; notes: Note[]; open?: Model }
 
 /** What a card says and the user can correct. */
-export function CardForm({ card, onChange, structure, notes }: FormProps) {
+export function CardForm({ card, onChange, structure, notes, open }: FormProps) {
   const rows = rowsOf(card, structure.layers)
   const pending = rows.filter(r => r.c.source === 'assumed')
   // Rows do not move when they stop being a guess.
@@ -96,7 +97,83 @@ export function CardForm({ card, onChange, structure, notes }: FormProps) {
         <textarea rows={3} value={card.description ?? ''} placeholder={t('What the network is for', 'Per a què serveix la xarxa')} onChange={e => onChange({ ...card, description: e.target.value })} /></label>
       {inputs.length > 0 && (inputs.length <= 16 ? <fieldset><legend>{t('Names of the inputs', 'Noms de les entrades')}</legend>{names()}</fieldset>
         : <details className="settings" onToggle={e => setMany(e.currentTarget.open)}><summary>{t(`Names of the ${inputs.length} inputs`, `Noms de les ${inputs.length} entrades`)}</summary>{many && names()}</details>)}
+      <Running card={card} onChange={onChange} rows={rows} open={open} />
+      <KnownFields card={card} onChange={onChange} open={open} />
     </>
+  )
+}
+
+type PartProps = { card: Card; onChange: (c: Card) => void; open?: Model }
+
+/** What the backend needs to run the network, when it cannot tell from the tensors. */
+function Running({ card, onChange, rows, open }: PartProps & { rows: Row[] }) {
+  const { network } = card
+  const set = (patch: Partial<Card['network']>) => {
+    const next = { ...network, ...patch }
+    if (!next.python) delete next.python
+    if (!next.shape?.length) delete next.shape
+    onChange({ ...card, network: next })
+  }
+  const python = network.kind === 'python'
+  const [shape, setShape] = useState(network.shape?.join(', ') ?? '')
+  const needsShape = python || !!network.shape || rows.find(r => !['activation', 'dropout'].includes(r.c.type))?.c.type !== 'linear'
+  const withCode = python || !!network.python || open?.evaluating?.kind === 'python'
+  return (
+    <fieldset>
+      <legend>{t('Running it', 'Com s’executa')}</legend>
+      <label className="stacked">{t('How the network is computed', 'Com es calcula la xarxa')}
+        <select value={network.kind} onChange={e => set({ kind: e.target.value as Card['network']['kind'] })}>
+          <option value="layers">{t('From its layers, in order', 'A partir de les capes, en ordre')}</option>
+          <option value="python">{t('With a Python file', 'Amb un fitxer de Python')}</option>
+          {network.kind === 'unknown' && <option value="unknown">{t('Not known', 'No se sap')}</option>}
+        </select></label>
+      {python && <label className="stacked">{t('Function that builds the network', 'Funció que construeix la xarxa')}
+        <input value={network.entry ?? ''} placeholder="network.py:build" spellCheck={false} required onKeyDown={noSubmit} onChange={e => set({ entry: e.target.value })} />
+        <small className="muted">{t('file.py:function, with the file in the folder of the model.', 'fitxer.py:funció, amb el fitxer a la carpeta del model.')}</small></label>}
+      {needsShape && <label className="stacked">{t('Shape of one input', "Forma d'una entrada")}
+        <input value={shape} placeholder={t('For example: 52, or 3, 32, 32', 'Per exemple: 52, o 3, 32, 32')} inputMode="numeric" pattern={String.raw`\s*(\d+(\s*,\s*\d+)*\s*)?`}
+          title={t('Whole numbers separated by commas', 'Enters separats per comes')} onKeyDown={noSubmit}
+          onChange={e => { setShape(e.target.value); if (e.target.validity.valid) set({ shape: e.target.value.split(',').map(x => Number(x.trim())).filter(Boolean) }) }} />
+        <small className="muted">{t('Without the batch. Only needed if it cannot be worked out from the layers.', 'Sense el lot. Només cal si no es pot deduir de les capes.')}</small></label>}
+      {withCode && <label className="stacked">{t('Python interpreter (optional)', 'Intèrpret de Python (opcional)')}
+        <input value={network.python ?? ''} placeholder={t('The one of the app', "El de l'aplicació")} spellCheck={false} onKeyDown={noSubmit} onChange={e => set({ python: e.target.value })} />
+        <small className="muted">{t('Full path of another Python with torch, if the code needs other libraries.', 'Ruta completa d’un altre Python amb torch, si el codi necessita altres llibreries.')}</small></label>}
+    </fieldset>
+  )
+}
+
+/** A figure the user knows of the original weights: the check that the network is computed well. */
+function KnownFields({ card, onChange, open }: PartProps) {
+  const known = card.known
+  const [metric, setMetric] = useState(known?.metric ?? '')
+  const [value, setValue] = useState(known ? decimal(String(known.value)) : '')
+  const [split, setSplit] = useState(known?.split ?? 'val')
+  const put = (m: string, v: string, s: typeof split) => {
+    setMetric(m); setValue(v); setSplit(s)
+    const n = Number(v.trim().replace('−', '-').replace(',', '.'))
+    const { known: _, ...without } = card
+    if (!m.trim() && !v.trim()) onChange(without)
+    else if (m.trim() && v.trim() && Number.isFinite(n)) onChange({ ...card, known: { ...known, metric: m.trim(), value: n, split: s } })
+  }
+  const metrics = open?.metrics ?? []
+  return (
+    <fieldset>
+      <legend>{t('A figure you know (optional)', 'Una xifra que coneixes (opcional)')}</legend>
+      <p className="muted small">{t('A result of the original weights that you got elsewhere. If the app gives the same, the network is computed well.', 'Un resultat dels pesos originals que has obtingut en un altre lloc. Si l’aplicació dona el mateix, la xarxa es calcula bé.')}</p>
+      <div className="known-fields">
+        <label className="stacked">{t('Metric', 'Mètrica')}
+          {metrics.length ? <select value={metric} required={!!value} onChange={e => put(e.target.value, value, split)}>
+            <option value="">{t('None', 'Cap')}</option>
+            {metric && !metrics.some(m => m.id === metric) && <option value={metric}>{metric}</option>}
+            {metrics.map(m => <option key={m.id} value={m.id}>{m.label}</option>)}
+          </select> : <input value={metric} required={!!value} placeholder={t('For example: accuracy', 'Per exemple: accuracy')} spellCheck={false} onKeyDown={noSubmit} onChange={e => put(e.target.value, value, split)} />}</label>
+        <label className="stacked">{t('Value', 'Valor')}
+          <input value={value} required={!!metric} inputMode="decimal" pattern={String.raw`\s*([\-−]?\d+([.,]\d+)?([eE]-?\d+)?\s*)?`} title={t('A number', 'Un número')} onKeyDown={noSubmit} onChange={e => put(metric, e.target.value, split)} /></label>
+        <label className="stacked">{t('Measured on', 'Mesurat a')}
+          <select value={split} onChange={e => put(metric, value, e.target.value as typeof split)}><option value="val">{t('Validation', 'Validació')}</option><option value="test">{t('Test', 'Prova')}</option></select></label>
+      </div>
+      {open && <KnownResult model={open} />}
+    </fieldset>
   )
 }
 
@@ -158,7 +235,7 @@ export function CardDialog({ model, onSaved, onClose }: { model: Model; onSaved:
         setBusy(true); setError('')
         try { onSaved(await call<Model>(`/models/${model.name}/card`, { card }, 'PUT')); close() } catch (x) { setError((x as Error).message); setBusy(false) }
       }}>
-        <CardForm card={card} onChange={c => { setCard(c); setError('') }} structure={model.structure} notes={model.notes} />
+        <CardForm card={card} onChange={c => { setCard(c); setError('') }} structure={model.structure} notes={model.notes} open={model} />
         <div className="sheet-bar">
           {error && <p className="error" role="alert">{error}</p>}
           <button type="button" className="btn" onClick={close}>{t('Cancel', 'Cancel·la')}</button>
