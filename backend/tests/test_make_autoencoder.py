@@ -70,3 +70,18 @@ def test_it_is_always_the_same_and_never_overwrites(made, tmp_path):
         assert (tmp_path / path).read_bytes() == (made / path).read_bytes()
     with pytest.raises(SystemExit, match="already exists"):
         make_autoencoder.build(tmp_path)
+
+
+def test_the_example_server_measures_it(tmp_path):
+    """Its `y` are labels of faults, not what the network has to give."""
+    import evaluation_server
+    import make_autoencoder
+
+    made = make_autoencoder.build(tmp_path)
+    server = evaluation_server.Server(("127.0.0.1", 0), str(made["evaluation"] / "data.npz"), "tanh,tanh,tanh,identity",
+                                      str(made["model"] / "weights.pt"))
+    try:
+        got = evaluation_server.measure(server, server.original, "val", {"cancelled": False})
+        assert got["metrics"]["mse"] == pytest.approx(0.0164787, rel=1e-3)
+    finally:
+        server.server_close()
