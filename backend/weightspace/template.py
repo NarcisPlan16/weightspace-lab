@@ -41,6 +41,14 @@ Tools for "look":
 TOOLS
 "try" reports: DESCRIPTION"""
 
+# What the text of the tools says of measuring, for a model that cannot be measured.
+UNMEASURED = (
+    ("applied to the starting weights and measured, without keeping them.",
+     "applied to the starting weights, without keeping them, to show what they change."),
+    ("""- You only see the exploration half of validation. The other half confirms your proposal and you never see it, so do not
+  fit single points: prefer changes that should work on points you have not seen.""",
+     "- Nothing is measured: nothing tells whether a change is better, neither in a trial nor after your proposal."))
+
 STATEMENTS_FORMAT = 'Reply only with a JSON: {"summary": text, "edits": [{"statement": text, "reason": text}]}.'
 
 MATRICES = {"type": "array", "items": {
@@ -184,7 +192,10 @@ class Template(Protocol):
         tools = ctx.tools.available()
         looks = "\n".join(f"- {t['name']}: {t['description']} Arguments: {json.dumps(t['args'])}" for t in tools if t["name"] != "try")
         trial = next((t["description"] for t in tools if t["name"] == "try"), "")
-        return ((MATRICES_TOOL_REPLY if matrices else TOOL_REPLY).replace("QUERIES", str(ctx.left["queries"]))
+        text = MATRICES_TOOL_REPLY if matrices else TOOL_REPLY
+        for old, new in () if ctx.w.adapter.can.measure else UNMEASURED:
+            text = text.replace(old, new)
+        return (text.replace("QUERIES", str(ctx.left["queries"]))
                 .replace("TRIALS", str(ctx.left["trials"])).replace("TOOLS", looks).replace("DESCRIPTION", trial))
 
     def _fill(self, ctx: Context, blocks: list[str]) -> str:
