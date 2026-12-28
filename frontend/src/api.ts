@@ -38,9 +38,11 @@ export interface Version {
   trace?: TraceStep[]
 }
 export type TraceStep = Pick<Version, 'id' | 'name' | 'created' | 'changes' | 'ops'>
+/** A tensor of a layer. `role` is "weight", "bias" or another word; a matrix "weight" is [outputs, inputs]. */
+export interface Param { name: string; role: string; shape: number[] }
 export interface Layer {
   id: string; name: string; type: string; inputs: number; outputs: number
-  activation: string; params: number; weight: string; bias: string
+  activation: string; size: number; params: Param[]
 }
 /** The model in nested blocks. A `repeat` stands for as many identical blocks as children it has. */
 export type Block =

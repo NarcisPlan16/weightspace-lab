@@ -1,9 +1,9 @@
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { call, matrixSlice, type DraftOp, type Layer, type Model, type Slice } from './api'
-import ByHand, { layerTargets } from './ByHand'
+import ByHand, { layerTargets, neuronsOf } from './ByHand'
 import { decimal, t } from './i18n'
-import { fmt, inputName, key, matrixOf, parseNumber, valueAt, type Draft } from './model'
+import { fmt, inputName, key, mainParam, matrixOf, paramTitle, parseNumber, valueAt, valueName, type Draft } from './model'
 import { range } from './Network'
 
 interface Props {
@@ -22,17 +22,18 @@ export default function Matrix(p: Props) {
           <p className="muted">{layer.type}, {layer.inputs} → {layer.outputs}, {t('activation', 'activació')} {layer.activation}. {t('Double-click or press Enter to edit a weight.', 'Fes doble clic o prem Retorn per editar un pes.')}</p>
         </div>
       </div>
-      <ByHand key={layer.id} name={layer.name} targets={layerTargets(layer)} neurons={layer.outputs} onAdd={p.onAdd} />
+      <ByHand key={layer.id} name={layer.name} targets={layerTargets(layer)} neurons={neuronsOf(layer)} onAdd={p.onAdd} />
       <div className="matrices">
-        <Grid key={model.name + p.version + layer.weight} {...p} param={layer.weight} title={t('Weights', 'Pesos')} cols={j => inputName(model, layer, j)} />
-        <Grid key={model.name + p.version + layer.bias} {...p} param={layer.bias} title={t('Biases', 'Biaixos')} cols={() => t('bias', 'biaix')} />
+        {layer.params.map(x => <Grid key={model.name + p.version + x.name} {...p} param={x.name} title={paramTitle(x.role)} vector={x.shape.length === 1} main={x === mainParam(layer)}
+          cols={x.shape.length === 1 ? () => valueName(x.role) : x.role === 'weight' ? j => inputName(model, layer, j) : j => `${j + 1}`} />)}
       </div>
     </div>
   )
 }
 
-function Grid({ model, version, layer, draft, focusRow, onEdit, param, title, cols }: Props & { param: string; title: string; cols: (j: number) => string }) {
-  const bias = param === layer.bias
+type GridProps = Props & { param: string; title: string; vector: boolean; main: boolean; cols: (j: number) => string }
+
+function Grid({ model, version, layer, draft, focusRow, onEdit, param, title, vector, main, cols }: GridProps) {
   const [at, setAt] = useState<[number, number]>([0, 0])
   const [s, setS] = useState<Slice | null>(null)
   const [error, setError] = useState('')
@@ -64,8 +65,8 @@ function Grid({ model, version, layer, draft, focusRow, onEdit, param, title, co
     if (focusRow === null || !s) return
     if (focusRow < s.row || focusRow >= s.row + s.window) { setAt([Math.floor(focusRow / s.window) * s.window, 0]); return }
     setCur([focusRow - s.row, 0])
-    if (!bias) refocus.current = true
-  }, [focusRow, s, bias])
+    if (main) refocus.current = true
+  }, [focusRow, s, main])
   useEffect(() => {
     if (!refocus.current || edit !== null) return
     refocus.current = false
@@ -81,7 +82,7 @@ function Grid({ model, version, layer, draft, focusRow, onEdit, param, title, co
     const c = byKey.get(key({ param, index: index(i, j) }))
     return c ? (c.on ? c.after : s.values[i][j]) : valueAt(draft.ops, param, index(i, j), s.values[i][j])
   }
-  const index = (i: number, j: number) => bias ? [s.row + i] : [s.row + i, s.col + j]
+  const index = (i: number, j: number) => vector ? [s.row + i] : [s.row + i, s.col + j]
   const move = (i: number, j: number) => { refocus.current = true; setCur([Math.max(0, Math.min(nr - 1, i)), Math.max(0, Math.min(nc - 1, j))]) }
   const begin = (i: number, j: number, text?: string) => {
     if (Number.isNaN(patched(i, j))) return
@@ -102,7 +103,7 @@ function Grid({ model, version, layer, draft, focusRow, onEdit, param, title, co
   const errId = `err-${param}`
   return (
     <section className="matrix">
-      <h3>{title} <span className="muted">{bias ? R : `${R} × ${C}`}</span></h3>
+      <h3>{title} <span className="muted">{vector ? R : `${R} × ${C}`}</span></h3>
       {(R > s.window || C > s.window) && (
         <div className="window">
           <span>{range('row', s.row, s.row + nr)} {t('of', 'de')} {R}, {range('col', s.col, s.col + nc).toLowerCase()} {t('of', 'de')} {C}</span>
