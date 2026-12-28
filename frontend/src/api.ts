@@ -122,6 +122,8 @@ export interface Model {
   /** Null for the 2D MLP, which is all code. */
   card: Card | null
   notes: Note[]
+  /** The measurements running now, so that a reloaded page follows them. */
+  measuring?: { version: string; job: string; splits: Split[] }[]
 }
 export type Task = 'classification' | 'regression' | 'reconstruction' | 'other'
 export type LayerType = 'linear' | 'convolution' | 'embedding' | 'normalization' | 'activation' | 'dropout' | 'other'
@@ -250,8 +252,14 @@ export const upload = (path: string, file: File, signal: AbortSignal, onProgress
 
 /** Starts a job and waits for it. Returns null if it is cancelled. */
 export async function run<T>(path: string, body: unknown, onStart: (id: string) => void, onProgress?: (p: number) => void, onData?: (d: unknown) => void): Promise<T | null> {
-  let job = await call<Job<T>>(path, body, 'POST')
+  const job = await call<Job<T>>(path, body, 'POST')
   onStart(job.id)
+  return finish(job, onProgress, onData)
+}
+/** Waits for a job that was already running. */
+export const watch = async <T>(id: string, onProgress?: (p: number) => void) => finish(await call<Job<T>>(`/jobs/${id}`), onProgress)
+
+async function finish<T>(job: Job<T>, onProgress?: (p: number) => void, onData?: (d: unknown) => void) {
   while (job.status === 'running') {
     await new Promise(r => setTimeout(r, 150))
     job = await call<Job<T>>(`/jobs/${job.id}`)

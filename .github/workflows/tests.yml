@@ -73,7 +73,9 @@ jobs:
           python frontend/tests/check_measures.py http://localhost:8000
           python frontend/tests/check_views.py
       - name: Check measuring against the real application
-        run: python frontend/tests/check_real.py
+        run: |
+          python frontend/tests/check_real.py
+          python frontend/tests/check_iterate.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:

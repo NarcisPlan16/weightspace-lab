@@ -326,6 +326,7 @@ export function addRun(d: Draft, run: Run, news: AutoRound[], figures: (val: Res
       ...makeRound([...r.changes.map(c => ({ ...c, on: true })), ...(r.ops.length ? (run.excluded ?? []).map(c => ({ ...c, on: false })) : [])],
         r.ops.map(o => ({ ...o, on: true })), chain, r.evaluation, r.val, { ...figures(r.val), parts: r.parts }, true),
       criteria: run.criteria.map((c, i) => ({ text: `${c.label}: ${amount(c, r.scores![i].value)}`, ok: r.scores![i].ok })),
+      ...(r.val.measured_with && { with: keyOf(r.val) }),
     })
   }
   return out
@@ -388,7 +389,19 @@ export const reading = (m: Metric, v: number) => `${digits(m, v)} ${say(m.unit)}
 /** A value with the unit and decimals its metric needs. */
 export const amount = (m: Metric, v: number) => {
   const unit = say(m.unit)
-  return `${m.integer ? v : fmt(v, unit === '%' ? 1 : 4)} ${v === 1 && (unit === 'punts' || unit === 'points') ? unit.slice(0, -1) : unit}`.trim()
+  return `${m.integer ? v : digits(m, v)} ${v === 1 && (unit === 'punts' || unit === 'points') ? unit.slice(0, -1) : unit}`.trim()
+}
+/** A target a little better than the present figure, to start a criterion with. Null if it cannot be better. */
+export function aim(m: Metric, now: number) {
+  const up = m.better === 'max', bound = up ? m.max : m.min
+  if (bound !== null && (up ? now >= bound : now <= bound)) return null
+  // A tenth of what is left up to the limit, or a twentieth of the figure where there is no limit or it is zero.
+  const step = bound !== null && (up || bound !== 0) ? Math.abs(bound - now) / 10 : Math.abs(now) / 20 || 0.01
+  const value = up ? now + step : now - step
+  if (m.integer) return up ? Math.ceil(value) : Math.floor(value)
+  const beats = (x: number) => up ? x > now : x < now
+  const rounded = say(m.unit) === '%' ? [Number(value.toFixed(1))] : []
+  return [...rounded, ...[3, 4, 6, 9].map(p => Number(value.toPrecision(p))), value].find(beats)!
 }
 export const sign = (m: Metric) => m.better === 'max' ? '≥' : '≤'
 export const usd = (n: number) => { const v = fmt(n, n < 0.1 ? 4 : 2); return t(`$${v}`, `${v} $`) }
