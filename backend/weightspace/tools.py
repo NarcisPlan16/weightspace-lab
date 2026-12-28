@@ -72,9 +72,11 @@ class Tools:
                 self._activations, "Values of the neurons of a layer on some exploration points. "
                 f"Layers of more than {MAX_DETAIL} neurons are summarised.",
                 {"layer": "Layer identifier.", "points": f"Up to {MAX_POINTS} indices of exploration points, from 0."})
+        tried = ("and measures the result on the exploration points: weights changed, a sample of values before and after, "
+                 "metrics, points fixed and broken." if adapter.can.measure else
+                 "to tell what they change: how many weights and a sample of values before and after. Nothing is measured.")
         self._tools["try"] = (
-            self._try, "Applies statements to the current weights without keeping them, and measures the result on the "
-            "exploration points: weights changed, a sample of values before and after, metrics, points fixed and broken. "
+            self._try, f"Applies statements to the current weights without keeping them, {tried} "
             "Check that the values have the order of magnitude you meant.",
             {"statements": "List of statements such as `name[0:3, 2] *= 0.5`, `name[1] = -35` or `name[0:2] += [1, 2]`. "
                            "Each call starts again from the current weights."})
@@ -284,6 +286,8 @@ class Tools:
             lines.append("Sample, largest changes first:")
             lines += [text for _, text in sorted(changed, key=lambda c: -c[0])[:SAMPLE]]
 
+        if not self.adapter.can.measure:
+            return "\n".join([*lines, "Nothing is measured: the effect of these statements on the network is not known."])
         if self._before is None:
             self._before = self._measure(self.state)
         before, result = self._before, self._measure(after)

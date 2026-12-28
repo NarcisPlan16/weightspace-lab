@@ -310,11 +310,15 @@ def check_fits(task: Task, text: str, context: int) -> None:
     """Rejects a request that the model cannot read whole."""
     need = estimate_tokens(task.system + text)
     if need > context:
-        raise Problem(*both(lambda: tr(
-            f"The request is about {num(need)} tokens and the model's context is {num(context)}. "
-            "Choose a model with a larger context or a smaller network.",
-            f"La petició fa uns {num(need)} tokens i el context del model és de {num(context)}. "
-            "Tria un model amb més context o una xarxa més petita.")), 422)
+        raise too_large(need, context)
+
+
+def too_large(need: int, context: int) -> Problem:
+    return Problem(*both(lambda: tr(
+        f"The request is about {num(need)} tokens and the model's context is {num(context)}. "
+        "Choose a model with a larger context or a smaller network.",
+        f"La petició fa uns {num(need)} tokens i el context del model és de {num(context)}. "
+        "Tria un model amb més context o una xarxa més petita.")), 422)
 
 
 def clean(value: Any, most: int) -> str:
