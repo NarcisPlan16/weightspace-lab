@@ -18,6 +18,7 @@ from .i18n import both, speak, tr
 from .llm import CACHE_WRITE, LLM, MAX_TOKENS, Failure, Reply, Task, check_fits
 from .matrices import refs_of
 from .protocol import Request, converse, read_proposal
+from .results import score, summary
 from .store import Problem, Workspace, drain, resolve
 
 PAUSE = 5  # Seconds before retrying a failed request. Doubles with each consecutive error, up to a minute.
@@ -76,9 +77,9 @@ def parts_of(w: Workspace, state: State) -> dict[str, dict[str, Any]]:
     return {part: measure_part(w, state, part) for part in ("explore", "confirm")}
 
 
-def figures(e: dict[str, Any]) -> dict[str, dict[str, int]]:
-    """Correct points on each half of validation, for the interface."""
-    return {p: {k: e[p][k] for k in ("correct", "total") if k in e[p]} for p in ("explore", "confirm")}
+def figures(e: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """The figures of each half of validation, for the interface."""
+    return {p: summary(e[p]) for p in ("explore", "confirm")}
 
 
 class Late(Exception):
@@ -222,13 +223,13 @@ class Run:
 
     def result(self, e: dict[str, Any]) -> dict[str, Any]:
         """This round's measurement for the log."""
-        halves = {p: self.w.adapter.brief(e[p]) for p in ("explore", "confirm") if p in e}
-        return measured(e["changes"], {**self.w.adapter.brief(e["val"]), **halves}, e["ops"])
+        halves = {p: summary(e[p]) for p in ("explore", "confirm") if p in e}
+        return measured(e["changes"], {**summary(e["val"]), **halves}, e["ops"])
 
     def measure(self, metric: str, e: dict[str, Any], half: str = "confirm") -> float:
         """With tools, criteria are decided on the half of validation the LLM never sees."""
         key = half if half in e else "val"
-        return self.w.adapter.score(metric, self.ref[key], e[key])
+        return score(metric, self.ref[key], e[key])
 
     def choose(self, e: dict[str, Any]) -> dict[str, Any]:
         """The best after a new round: this one, the previous best or an earlier one."""

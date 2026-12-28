@@ -84,7 +84,7 @@ def propose(c, provider="claude"):
 def test_the_original_has_room_and_is_untouched(api, tmp_path):
     m = api.get("/api/models/mlp-2d").json()
     val = m["versions"][0]["evaluation"]["val"]
-    assert 0.6 < val["correct"] / val["total"] < 0.97
+    assert 0.6 < val["metrics"]["accuracy"] / 100 < 0.97
     before = (tmp_path / "models/mlp-2d.pt").read_bytes()
     e = evaluate(api)
     api.post("/api/models/mlp-2d/versions", json={"evaluation": e["result"]["evaluation"]})
@@ -114,7 +114,7 @@ def test_an_exported_model_opens_again(api, tmp_path):
     assert v["id"] == "v2"
     (tmp_path / "models/copia.pt").write_bytes(api.get("/api/models/mlp-2d/versions/v2/export").content)
     old, new = api.get("/api/models/mlp-2d").json(), api.get("/api/models/copia").json()
-    assert new["structure"]["layers"] == old["structure"]["layers"] and new["points"] == old["points"]
+    assert new["structure"]["layers"] == old["structure"]["layers"] and new["view"] == old["view"]
     assert new["versions"][0]["evaluation"] == v["evaluation"]
     assert new["structure"]["note"] == "Exportat de «mlp-2d», Versió 2."
     x = torch.load(tmp_path / "models/copia.pt", weights_only=True)["exported"]
@@ -184,7 +184,7 @@ def test_the_llm_does_not_see_the_test_set(api):
     m = api.get("/api/models/mlp-2d").json()
     pre = api.post("/api/models/mlp-2d/preview", json={"provider": "claude", "model": "m", "base": "original", "goal": "g"}).json()
     text = json.dumps(pre["request"])
-    shown = lambda s: sum(f"({x:.3f}, {y:.3f}," in text for x, y in m["points"][s]["x"])
+    shown = lambda s: sum(f"({x:.3f}, {y:.3f}," in text for x, y in m["view"]["boundary"]["points"][s]["x"])
     assert shown("val") > 0 and shown("test") == 0
 
 

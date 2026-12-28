@@ -11,6 +11,7 @@ from waiting import settle
 from weightspace import rounds
 from weightspace.app import create_app
 from weightspace.llm import DEFAULTS, LLM, price_of
+from weightspace.results import compare, summary
 
 M = "/api/models/mlp-2d"
 
@@ -95,8 +96,8 @@ def manual(value, param="capa3.bias", index=(0,), author="llm"):
 
 def values(c):
     """Finds a bias that improves the original and one that makes it worse."""
-    base = c.get(M).json()["versions"][0]["evaluation"]["val"]["correct"]
-    scored = {v / 20: evaluate(c, manual(v / 20))["val"]["correct"] for v in range(-40, 41)}
+    base = summary(c.get(M).json()["versions"][0]["evaluation"]["val"])["examples"]["ok"]
+    scored = {v / 20: summary(evaluate(c, manual(v / 20))["val"])["examples"]["ok"] for v in range(-40, 41)}
     best, worst = max(scored, key=scored.get), min(scored, key=scored.get)
     assert scored[worst] < base < scored[best]
     return best, worst, scored, base
@@ -111,9 +112,10 @@ def test_the_second_round_explains_the_effect(api):
     text = ask(api, evaluation=e["evaluation"], history=[first["evaluation"], "caducada"],
                excluded=[manual(0.9, "capa2.bias", (4,))]).json()["request"]["messages"][0]["content"]
     m = api.get(M).json()
-    y, xs, old = m["points"]["val"]["y"], m["points"]["val"]["x"], m["versions"][0]["evaluation"]["val"]["pred"]
-    broken = [i for i, p in enumerate(e["val"]["pred"]) if p != y[i] and old[i] == y[i]]
-    assert broken and f"Broken ({len(broken)})" in text and f"{e['val']['correct']} correct out of 200" in text
+    points = m["view"]["boundary"]["points"]["val"]
+    y, xs = points["y"], points["x"]
+    broken = compare(m["versions"][0]["evaluation"]["val"], e["val"])[1]
+    assert broken and f"Broken ({len(broken)})" in text and f"{summary(e['val'])['examples']['ok']} correct out of 200" in text
     x = xs[broken[0]]
     assert f"({x[0]:.3f}, {x[1]:.3f}, {y[broken[0]]})" in text.split("Broken (")[1]
     assert "capa1.bias[1]" in text and "made by hand" in text and "capa2.bias[4]" in text
@@ -123,7 +125,7 @@ def test_the_second_round_explains_the_effect(api):
 def test_no_round_shows_the_test_set(api):
     e = evaluate(api, manual(2.0))
     text = ask(api, evaluation=e["evaluation"]).json()["request"]["messages"][0]["content"]
-    test = api.get(M).json()["points"]["test"]["x"]
+    test = api.get(M).json()["view"]["boundary"]["points"]["test"]["x"]
     assert not any(f"({a:.3f}, {b:.3f}," in text for a, b in test)
 
 
@@ -266,14 +268,14 @@ def test_measures_each_criterion(api, fake):
             {"metric": "broken", "target": 0}]
     run = finish(api, go(api, auto(api, also=also, limits={"rounds": 1})))
     m = api.get(M).json()
-    y, old = m["points"]["val"]["y"], m["versions"][0]["evaluation"]["val"]["pred"]
+    y, old = m["view"]["boundary"]["points"]["val"]["y"], [x["output"] for x in m["versions"][0]["evaluation"]["val"]["examples"]]
     e = run["rounds"][0]
-    pred, got = e["val"]["pred"], {s["id"]: s["value"] for s in e["scores"]}
+    pred, got = [x["output"] for x in e["val"]["examples"]], {s["id"]: s["value"] for s in e["scores"]}
     for k in (0, 1):
         side = [p == k for p, t in zip(pred, y) if t == k]
         assert got[f"recall{k}"] == pytest.approx(100 * sum(side) / len(side))
     assert got["broken"] == sum(p != t and o == t for p, o, t in zip(pred, old, y)) > 0
-    assert got["loss"] == e["val"]["loss"] > 0
+    assert got["loss"] == e["val"]["metrics"]["loss"] > 0
     text = fake.text(0)
     assert "Broken points ≤ 0 points" in text and "Loss (cross-entropy) ≤ 0.001" in text and "not met" in text
 
@@ -282,7 +284,7 @@ def test_does_not_stop_until_all_are_met(api, fake):
     good, bad, scored, base = values(api)
     n = evaluate(api, manual(good))["val"]
     fake.replies = [patch(good)]
-    ok = finish(api, go(api, auto(api, target=scored[good] / 2, also=[{"metric": "loss", "target": n["loss"]}], limits={"rounds": 2})))
+    ok = finish(api, go(api, auto(api, target=scored[good] / 2, also=[{"metric": "loss", "target": n["metrics"]["loss"]}], limits={"rounds": 2})))
     assert ok["reason"] == "target" and all(c["ok"] for c in ok["criteria"])
     no = finish(api, go(api, auto(api, target=scored[good] / 2, also=[{"metric": "loss", "target": 0.0001}], limits={"rounds": 2})))
     assert no["reason"] == "rounds" and by_id(no)["accuracy"]["ok"] and not by_id(no)["loss"]["ok"]
@@ -303,8 +305,8 @@ def test_main_metric_to_minimize(api, fake):
     good, bad, *_ = values(api)
     fake.replies = [patch(good), patch(bad)]
     run = finish(api, go(api, auto(api, auto={"criteria": [{"metric": "loss", "target": 0}]}, limits={"rounds": 2})))
-    a, b = (r["val"]["loss"] for r in run["rounds"])
-    assert run["criteria"][0]["value"] == min(a, b, api.get(M).json()["versions"][0]["evaluation"]["val"]["loss"])
+    a, b = (r["val"]["metrics"]["loss"] for r in run["rounds"])
+    assert run["criteria"][0]["value"] == min(a, b, api.get(M).json()["versions"][0]["evaluation"]["val"]["metrics"]["loss"])
 
 
 # Reply size

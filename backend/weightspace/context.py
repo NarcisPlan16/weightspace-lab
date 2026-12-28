@@ -8,11 +8,12 @@ from collections.abc import Callable
 from functools import cached_property
 from typing import Any
 
-from .adapters import Inspectable, State
+from .adapters import State
 from .compact import compact, estimate_tokens
 from .edits import LIMITS, Limits, covers, split, statement
 from .i18n import LANGUAGES, lang, speak
 from .problem import Problem
+from .results import score
 from .store import Workspace, drain, resolve
 from .tools import Tools
 
@@ -41,10 +42,14 @@ def listed(changes: Changes, ops: Changes = (), state: State | None = None) -> s
     return ", ".join(items[:LISTED]) + (f" and {more} more" if more > 0 else "")
 
 
+def as_told(layer: dict[str, Any]) -> dict[str, Any]:
+    """A layer as protocols in Python have always read it: the number of weights, and its weight and bias by name."""
+    return {**{k: v for k, v in layer.items() if k != "size"}, "params": layer["size"], **{p["role"]: p["name"] for p in layer["params"]}}
+
+
 def measure_part(w: Workspace, state: State, part: str) -> dict[str, Any]:
-    """The result on one half of validation. A family that does not split it is measured on all of it."""
-    split = "part" in inspect.signature(w.adapter.evaluate).parameters
-    return drain(w.adapter.evaluate(state, "val", **({"part": part} if split else {})))
+    """The result on one half of validation. A model that does not split it is measured on all of it."""
+    return drain(w.adapter.evaluate(state, "val", **({"part": part} if w.adapter.can.halves else {})))
 
 
 def with_hand(state: State, ops: Changes, fixed_ops: Changes, fixed: Changes, excluded: Changes) -> State:
@@ -88,7 +93,7 @@ class Context:
 
     @cached_property
     def _ref(self) -> dict[str, Any]:
-        return measure_part(self.w, self.weights, "explore") if self.budget else self.w.version(self.base)["evaluation"]["val"]
+        return measure_part(self.w, self.weights, "explore") if self.budget else self.w.evaluation(self.base)["val"]
 
     @cached_property
     def _seen(self) -> tuple[dict[str, Any] | None, dict[str, Any] | None, list[dict[str, Any]]]:
@@ -173,8 +178,8 @@ class Context:
         return "\n".join(["Each parameter:", *(tools.run("stats", {"target": n}) for n in self.weights)])
 
     def _influential(self, n: int = INFLUENTIAL) -> str:
-        """Always over the exploration points. Empty in a family that cannot tell."""
-        if not isinstance(self.w.adapter, Inspectable):
+        """Always over the exploration points. Empty in a model that cannot tell."""
+        if not self.w.adapter.can.inspect:
             return ""
         found = []
         for x in self.w.adapter.structure()["layers"][:-1]:
@@ -244,7 +249,7 @@ class Context:
             out = {}
             for m in a.metrics():
                 try:
-                    out[m["id"]] = a.score(m["id"], self._ref, e)
+                    out[m["id"]] = score(m["id"], self._ref, e)
                 except KeyError:
                     continue
             return out
@@ -260,7 +265,7 @@ class Context:
 
             examples = getattr(a, "llm_data", None)
             return {"goal": self.goal, "language": self.language, "criteria": self._criteria, "error": self._error.message if self._error else "",
-                    "layers": a.structure()["layers"], "metrics": scores(self._ref),
+                    "layers": [as_told(x) for x in a.structure()["layers"]], "metrics": scores(self._ref),
                     "examples": examples(self._ref) if examples else [], "best": told(best), "previous": told(last),
                     "history": [told(e) for e in history], "discarded": [{"param": c["param"], "index": c["index"]} for c in self.excluded],
                     "max_statements": self.max_statements, "tools": self.tools.available() if self.tools_on else [],

@@ -3,7 +3,6 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent }
 import { LANGUAGES, lang, setLang, t, type Lang } from './i18n'
 import { call, run, type Author, type DraftOp, type Layer, type Model, type AutoRound, type Parts, type Result, type Run, type Version } from './api'
 import Evaluation from './Evaluation'
-import { familyOf } from './families'
 import { hold } from './hold'
 import Matrix from './Matrix'
 import OriginPanel from './Origin'
@@ -12,7 +11,8 @@ import { Provenance } from './Provenance'
 import { everyNeuron, LayerList, placeOf, TOP, type At } from './Blocks'
 import SettingsButton from './Settings'
 import Structure from './Structure'
-import { addOp, addRound, addRun, chainOps, counted, differing, editByHand, EMPTY, fromDiff, items, key, makeRound, mergeProposal, opLabel, plural, parentOf, readDrafts, recover, refsOf, signature, writeDrafts, type Draft, type Round } from './model'
+import { addOp, addRound, addRun, chainOps, counted, differing, editByHand, EMPTY, fromDiff, figuresOf, items, key, makeRound, mergeProposal, opLabel, plural, parentOf, readDrafts, recover, refsOf, signature, writeDrafts, type Draft, type Round } from './model'
+import { caption, delta, evaluated, saved, score } from './views'
 
 const MOD = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl'
 
@@ -103,7 +103,6 @@ export default function App() {
 function Explorer({ active, model, names, picker, onModel, onVersion }: { active: boolean; model: Model; names: string[]; picker: React.ReactNode; onModel: (n: string) => void; onVersion: (v: Version) => void }) {
   const store = `weightspace-drafts-${model.sha256}`
   const { layers } = model.structure
-  const family = familyOf(model)
   const [picked, setSel] = useState('original')
   /** The open version may have been deleted in the settings. */
   const sel = model.versions.some(v => v.id === picked) ? picked : 'original'
@@ -174,7 +173,7 @@ function Explorer({ active, model, names, picker, onModel, onVersion }: { active
     const seen = `weightspace-run-${first.id}`
     const base = model.versions.find(v => v.id === first.base)
     if (!base) return  // Deleted after the iteration ended.
-    const figures = (val: Result) => familyOf(model).round?.(val, base.evaluation.val, model) ?? {}
+    const figures = (val: Result) => figuresOf(val, base.evaluation.val)
     let all: AutoRound[] = [], now = first, before = ''
     setDrafts(ds => { before = signature(ds[first.base] ?? EMPTY); return ds })
     for (;;) {
@@ -201,7 +200,7 @@ function Explorer({ active, model, names, picker, onModel, onVersion }: { active
         return
       }
     }
-  }, [model.versions, model.points])
+  }, [model.versions])
   useEffect(() => { void call<Run | null>(`/models/${model.name}/run`).then(r => { if (r) void follow(r) }, () => { /* the next action will show it */ }) }, [model.name, follow])
 
   const pick = (id: string) => { setSel(id); setChoice('auto'); setError(''); setNotice(null); setName('') }
@@ -221,7 +220,7 @@ function Explorer({ active, model, names, picker, onModel, onVersion }: { active
       if (r) { update(base, d => addRound(
         // If an already evaluated round was restored meanwhile, its result is not overwritten.
         d.evaluation && signature(d) !== sig && d.evaluation.sig === signature(d) ? d : { ...d, evaluation: { id: r.evaluation, sig, val: r.val, parts } },
-        makeRound(changes, ops, chain, r.evaluation, r.val, { ...family.round?.(r.val, version.evaluation.val, model), parts }, false))); setNotice({ text: family.evaluated(r.val) }) }
+        makeRound(changes, ops, chain, r.evaluation, r.val, { ...figuresOf(r.val, version.evaluation.val), parts }, false))); setNotice({ text: evaluated(model, r.val) }) }
       else setNotice({ text: t('Evaluation cancelled. The patch is kept.', 'Avaluació cancel·lada. La millora es conserva.') })
     } catch (e) { setError((e as Error).message) }
     setJob(null)
@@ -234,7 +233,7 @@ function Explorer({ active, model, names, picker, onModel, onVersion }: { active
       onVersion(v)
       setDrafts(ds => { const { [sel]: _, ...rest } = ds; return rest })
       pick(v.id)
-      setNotice({ text: family.saved(v) })
+      setNotice({ text: saved(model, v) })
     } catch (e) {
       // Without a valid evaluation in the backend, it must be possible to evaluate again.
       update(sel, d => ({ ...d, evaluation: undefined }))
@@ -307,16 +306,16 @@ function Explorer({ active, model, names, picker, onModel, onVersion }: { active
           <ul className="versions">
             {[...model.versions].reverse().map(v => {
               const from = v.parent ? parentOf(model.versions, v) : null, parent = from?.there
-              const score = family.score(v.evaluation.val)
+              const figure = score(model, v.evaluation.val)
               return <li key={v.id}><button aria-current={sel === v.id || undefined} onClick={() => pick(v.id)}>
                 <span className="vname">{v.name}</span>
                 <span className="vmeta">{from ? t(`${plural(size(v), 'change', 'changes')} on ${from.name}`, `${plural(size(v), 'canvi', 'canvis')} sobre ${from.name}`) : t('Never modified', 'No es modifica mai')}</span>
-                {score && <span className="vscore">{score}{parent && family.delta(v.evaluation.val, parent.evaluation.val)}</span>}
+                {figure && <span className="vscore">{figure}{parent && delta(model, v.evaluation.val, parent.evaluation.val)}</span>}
                 {!!drafts[v.id] && items(drafts[v.id]).length > 0 && <span className="vdraft">{t('Patch in draft', 'Millora en esborrany')}</span>}
               </button></li>
             })}
           </ul>
-          {family.caption() && <p className="muted small">{family.caption()}</p>}
+          {caption(model) && <p className="muted small">{caption(model)}</p>}
         </nav>
       </Sidebar>
 

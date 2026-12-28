@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import recipe  # noqa: E402
 from weightspace.adapters import EXAMPLE, MLP2D  # noqa: E402
 from weightspace.problem import Problem  # noqa: E402
+from weightspace.results import summary  # noqa: E402
 from weightspace.store import drain  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -29,7 +30,7 @@ SEED = 11
 
 def correct(net: MLP2D, state: dict, split: str) -> int:
     try:
-        return drain(net.evaluate(state, split))["correct"]
+        return summary(drain(net.evaluate(state, split)))["examples"]["ok"]
     except Problem:  # Values that are not finite: not a usable fault.
         return -1
 

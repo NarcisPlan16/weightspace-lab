@@ -9,11 +9,12 @@ from typing import Any
 import numpy as np
 import torch
 
-from .adapters import Adapter, Inspectable
+from .adapters import Adapter
 from .compact import compact
 from .edits import LIMITS, Limits, Op, State, apply_ops, parse_statement, size, statement
 from .i18n import speak
 from .problem import Problem
+from .results import score
 
 MAX_OUTPUT = 8000
 MAX_VALUES = 2048
@@ -46,8 +47,8 @@ class Tools:
         self.adapter, self.base, self.limits = adapter, base, limits
         self.finalize = finalize or (lambda ops: apply_ops(base, ops))
         self.state = self.finalize([])
-        # A family without halves of validation has no confirmation points to hide.
-        self._part = {"part": "explore"} if "part" in inspect.signature(adapter.evaluate).parameters else {}
+        # A model without halves of validation has no confirmation points to hide.
+        self._part = {"part": "explore"} if adapter.can.halves else {}
         self._before: dict[str, Any] | None = None
         span = "[first, end], end left out, from 0. All if omitted."
         self._tools: dict[str, tuple[Callable[..., str], str, dict[str, str]]] = {
@@ -57,7 +58,7 @@ class Tools:
             "stats": (self._stats, "Mean, standard deviation, percentiles and largest row norms.",
                       {"target": "A parameter name, or the identifier of a layer or block of the model."}),
         }
-        if isinstance(adapter, Inspectable):
+        if adapter.can.inspect:
             self._tools["top_neurons"] = (
                 self._top, "The neurons of a layer that stand out. `error_influence` is the gradient of the loss with respect "
                 "to each activation times the activation, summed over the misclassified exploration points: a first-order "
@@ -158,7 +159,7 @@ class Tools:
 
             def inside(n: dict[str, Any]) -> list[str]:
                 if "layer" in n:
-                    return [p for p in (layers[n["layer"]].get(k) for k in ("weight", "bias")) if p in self.state]
+                    return [p["name"] for p in layers[n["layer"]]["params"]]
                 return [p for c in n["children"] for p in inside(c)]
 
             node = find(self.adapter.structure()["tree"])
@@ -190,7 +191,10 @@ class Tools:
         if not (_whole(n) and 1 <= n <= MAX_NEURONS):
             raise _bad(f"n goes from 1 to {MAX_NEURONS}.")
         if by == "norm":
-            values = self.state[info["weight"]].detach().double().norm(dim=1)
+            incoming = next((p["name"] for p in info["params"] if p["role"] == "weight" and len(p["shape"]) == 2), None)
+            if not incoming:
+                raise _bad(f"{layer} has no matrix of incoming weights.")
+            values = self.state[incoming].detach().double().norm(dim=1)
             title = f"Neurons of {layer} with the largest norm of incoming weights:"
         elif by == "error_influence":
             values = self.adapter.influence(self.state, layer)
@@ -269,7 +273,7 @@ class Tools:
             self._before = self._measure(self.state)
         before, result = self._before, self._measure(after)
         lines.append("Exploration metrics, before -> after:" if self._part else "Validation metrics, before -> after:")
-        lines += [f"{m['id']}: {_num(self.adapter.score(m['id'], before, before))} -> "
-                  f"{_num(self.adapter.score(m['id'], before, result))}" for m in self.adapter.metrics()]
+        lines += [f"{m['id']}: {_num(score(m['id'], before, before))} -> "
+                  f"{_num(score(m['id'], before, result))}" for m in self.adapter.metrics()]
         lines.append(self.adapter.llm_effect(before, result))
         return "\n".join(lines)

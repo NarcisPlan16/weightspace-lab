@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { type DraftOp, type Layer, type Model } from './api'
 import Blocks, { everyNeuron, type At } from './Blocks'
 import { grouped, t } from './i18n'
-import { de, plural, type Changed, type Draft } from './model'
+import { changedIn, de, plural, type Changed, type Draft } from './model'
 import Network, { WeightLegend, whole } from './Network'
 
 
@@ -13,8 +13,6 @@ interface Props {
   layer: string; onSelect: (l: Layer) => void; onOpen: (l: Layer, row?: number) => void
   at: At; onAt: (a: At) => void
 }
-
-const changedIn = (l: Layer, changed: Changed) => (changed.count.get(l.weight) ?? 0) + (changed.count.get(l.bias) ?? 0)
 
 export default function Structure({ model, version, draft, changed, against, layer, onSelect, onOpen, at, onAt, onAdd }: Props) {
   const { layers, inputs, params, note } = model.structure
@@ -44,7 +42,7 @@ export default function Structure({ model, version, draft, changed, against, lay
                 <button className="layer-main" aria-pressed={layer === l.id} onClick={() => onSelect(l)} onDoubleClick={() => onOpen(l)}>
                   <strong>{l.name}</strong>
                   <span>{l.type}, {l.inputs} → {l.outputs}</span>
-                  <span>{l.params} {t('parameters', 'paràmetres')}</span>
+                  <span>{l.size} {t('parameters', 'paràmetres')}</span>
                   <span>{t('Activation', 'Activació')} {l.activation}</span>
                 </button>
                 {n > 0 && <span className="badge"><Pencil size={12} aria-hidden />{t(plural(n, 'weight changed', 'weights changed'), plural(n, 'pes canviat', 'pesos canviats'))}</span>}

@@ -1,0 +1,279 @@
+[
+ {
+  "model": "m",
+  "max_tokens": 64000,
+  "stream": true,
+  "system": {
+   "⏎": [
+    "You are the weight editor of WeightSpace Lab. You propose a patch for a neural network: a list of statements that change its weights.",
+    "Reply only with a JSON: {\"summary\": text, \"edits\": [{\"statement\": text, \"reason\": text}]}.",
+    "A statement is a parameter name, a range in brackets, one of =, *=, += or -=, and a number or a list of numbers:",
+    "  capa2.weight[6:9, :] = 0",
+    "  capa2.weight[:, 3] *= 0.5",
+    "  capa2.bias[0:3] = [0.5, 2, -1]",
+    "  capa1.weight[0, 1] += 0.25",
+    "- A matrix takes two ranges, [rows, columns], and a bias takes one. Ranges start at 0 and leave out the end.",
+    "- = sets the new value, *= multiplies the current one, += and -= add to it or subtract from it.",
+    "- A list fits only part of one row, one column or a bias, with one value per weight and at most 64.",
+    "- Every resulting value must be between -100 and 100.",
+    "- Statements are applied in order. At most 64 statements. Prefer a few well-justified ones.",
+    "- The current weights are written as integers with one scale per matrix: value = integer × scale.",
+    "- reason explains in one short sentence what the statement is meant to do.",
+    "- summary and reason are read by the user: write them in English.",
+    "- If you get the result of an earlier patch, learn from what it fixed and what it broke. Always return the whole patch",
+    "  on top of the starting weights: whatever is not in it goes back to its starting value.",
+    "- Do not claim that the proposal works: the evaluation will measure that."
+   ]
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": {
+     "⏎": [
+      "Network: MLP 2-8-8-1, tanh activation, sigmoid output.",
+      "Task: classify points (x, y) into classes 0 and 1. The output is P(class 1), with a 0.5 threshold.",
+      "weight[i, j] connects input j to neuron i. bias[i] is the bias of neuron i.",
+      "",
+      "Current weights, as integers with one scale per matrix (value = integer × scale):",
+      "capa1.weight (8 x 2), scale 1e-2: one line per row (neuron)",
+      "-52 19",
+      "42 -124",
+      "-34 65",
+      "-57 -52",
+      "49 -51",
+      "-81 -19",
+      "39 93",
+      "1 92",
+      "capa1.bias (8), scale 1e-3: all values in one line",
+      "-10 90 -93 -21 6 -55 -155 -106",
+      "capa2.weight (8 x 8), scale 1e-2: one line per row (neuron)",
+      "-36 -63 93 -25 -20 27 59 5",
+      "-23 23 -82 -11 -53 16 -56 -64",
+      "1 -7 9 82 29 -20 -29 -19",
+      "-57 77 42 -22 5 -2 -5 -16",
+      "-2 -26 9 -19 -113 -40 -1 45",
+      "50 18 -25 -70 50 -15 -21 16",
+      "-3 27 -30 32 -32 -62 -29 -34",
+      "-21 21 28 -8 -42 -10 -30 32",
+      "capa2.bias (8), scale 1e-4: all values in one line",
+      "-706 828 -78 -104 -374 139 146 -2",
+      "capa3.weight (1 x 8), scale 1e-2: one line per row (neuron)",
+      "-135 79 11 72 -73 29 47 -24",
+      "capa3.bias (1), scale 1e-6: all values in one line",
+      "244",
+      "",
+      "Validation: 177 correct out of 200.",
+      "Misclassified points, as (x, y, true class): (0.065, 0.163, 1), (-1.035, -0.427, 0), (1.965, 0.723, 1), (-0.107, 0.286, 1), (0.614, 0.196, 0), (0.796, 0.177, 0), (1.393, 0.714, 1), (1.242, 0.171, 0), (1.008, -0.140, 0), (-0.075, 0.168, 1), (1.055, 0.033, 0), (-0.851, -0.047, 0), (0.019, 0.319, 1), (0.842, 0.074, 0), (0.437, 0.363, 1), (0.069, 0.560, 1), (-0.377, 0.352, 1), (-0.113, 0.183, 1), (-1.345, -0.215, 0), (-0.331, 0.172, 1), (2.245, 0.699, 1), (0.522, 0.204, 0), (0.927, 0.002, 0)",
+      "Sample of correctly classified points: (-0.754, 0.334, 0), (1.094, 0.670, 0), (1.473, 0.038, 1), (1.227, 0.728, 0), (0.640, -0.675, 1), (0.846, -0.464, 1), (-0.267, 0.965, 0), (0.887, 0.770, 0), (2.242, 0.342, 1), (-1.029, 0.455, 0), (0.337, -0.466, 1), (0.252, 0.880, 0), (0.405, -0.038, 1), (-0.920, 0.082, 0), (-0.064, -0.298, 1), (1.291, 0.501, 0), (2.038, 0.018, 1), (-0.162, 0.886, 0), (1.674, -0.300, 1), (-0.613, 0.865, 0), (0.715, -0.529, 1), (1.104, -0.784, 1), (-0.839, 0.548, 0), (1.624, -0.039, 1), (-0.188, 0.864, 0), (0.304, 0.052, 1), (1.036, 0.546, 0), (1.138, -0.537, 1), (1.846, 0.404, 1), (0.903, 0.753, 0), (0.737, 0.010, 1), (-0.290, 1.041, 0), (1.251, -0.524, 1), (-0.715, 0.007, 0), (1.782, -0.249, 1), (0.252, 0.818, 0), (-0.456, 0.926, 0), (1.881, 0.232, 1), (1.965, 0.381, 1), (1.019, 0.519, 0)",
+      "",
+      "Evaluated patch you must start from, on top of the weights above:",
+      "capa1.weight[0:2, :] *= 1.1",
+      "capa2.weight[3, 0:3] = [0.5, -0.25, 1]",
+      "capa2.bias[:] += 0.05",
+      "capa3.bias[0]: 0.000244116 -> -0.5",
+      "capa3.weight[0, 1]: 0.788399 -> -0.75",
+      "capa1.bias[1]: 0.0895386 -> 0.3 (made by hand)",
+      "Result: 173 correct out of 200 (with the starting weights, 177); 5 points fixed and 9 broken.",
+      "Points as (x, y, true class).",
+      "Fixed (5): (0.614, 0.196, 0), (0.796, 0.177, 0), (-0.851, -0.047, 0), (-1.345, -0.215, 0), (0.522, 0.204, 0)",
+      "Broken (9): (0.304, 0.052, 1), (1.846, 0.404, 1), (1.965, 0.381, 1), (1.581, 0.415, 1), (1.609, 0.350, 1), (0.007, 0.102, 1), (1.892, 0.423, 1), (0.196, -0.006, 1), (0.028, 0.066, 1)",
+      "Still wrong (18): (0.065, 0.163, 1), (-1.035, -0.427, 0), (1.965, 0.723, 1), (-0.107, 0.286, 1), (1.393, 0.714, 1), (1.242, 0.171, 0), (1.008, -0.140, 0), (-0.075, 0.168, 1), (1.055, 0.033, 0), (0.019, 0.319, 1), (0.842, 0.074, 0), (0.437, 0.363, 1), (0.069, 0.560, 1), (-0.377, 0.352, 1), (-0.113, 0.183, 1), (-0.331, 0.172, 1), (2.245, 0.699, 1), (0.927, 0.002, 0)",
+      "Criteria: Validation accuracy: 86.5 % (not met); Broken points: 9 points (not met); Class 1 hits: 79 % (not met).",
+      "",
+      "Changes made by hand are kept as they are. Do not propose another value for those weights.",
+      "",
+      "The user discarded changes to these weights. Do not touch them: capa2.bias[4]",
+      "",
+      "Results of earlier rounds:",
+      "- 136 correct out of 200 (with the starting weights, 177); 11 points fixed and 52 broken; Validation accuracy: 68 % (not met); Broken points: 52 points (not met); Class 1 hits: 36 % (not met); changes: capa3.bias[0] = -3",
+      "- 177 correct out of 200 (with the starting weights, 177); 0 points fixed and 0 broken; Validation accuracy: 88.5 % (not met); Broken points: 0 points (met); Class 1 hits: 88 % (not met); changes: capa3.weight[0, :] *= 0.5",
+      "- 171 correct out of 200 (with the starting weights, 177); 9 points fixed and 15 broken; Validation accuracy: 85.5 % (not met); Broken points: 15 points (not met); Class 1 hits: 97 % (not met); changes: capa3.bias[0] = 1, capa1.bias[1] = 0.3",
+      "",
+      "User's goal: reach Validation accuracy ≥ 100 %, while also meeting: Broken points ≤ 5 points; Class 1 hits ≥ 100 %. Do not rely on any single point. So far, the best one has Validation accuracy: 86.5 % (not met); Broken points: 9 points (not met); Class 1 hits: 79 % (not met). Hint: Keep class 0"
+     ]
+    }
+   }
+  ],
+  "output_config": {
+   "format": {
+    "type": "json_schema",
+    "schema": {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "summary",
+      "edits"
+     ],
+     "properties": {
+      "summary": {
+       "type": "string"
+      },
+      "edits": {
+       "type": "array",
+       "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "statement",
+         "reason"
+        ],
+        "properties": {
+         "statement": {
+          "type": "string"
+         },
+         "reason": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "model": "m",
+  "max_tokens": 64000,
+  "stream": true,
+  "system": {
+   "⏎": [
+    "You are the weight editor of WeightSpace Lab. You propose a patch for a neural network: a list of statements that change its weights.",
+    "Reply only with a JSON: {\"summary\": text, \"edits\": [{\"statement\": text, \"reason\": text}]}.",
+    "A statement is a parameter name, a range in brackets, one of =, *=, += or -=, and a number or a list of numbers:",
+    "  capa2.weight[6:9, :] = 0",
+    "  capa2.weight[:, 3] *= 0.5",
+    "  capa2.bias[0:3] = [0.5, 2, -1]",
+    "  capa1.weight[0, 1] += 0.25",
+    "- A matrix takes two ranges, [rows, columns], and a bias takes one. Ranges start at 0 and leave out the end.",
+    "- = sets the new value, *= multiplies the current one, += and -= add to it or subtract from it.",
+    "- A list fits only part of one row, one column or a bias, with one value per weight and at most 64.",
+    "- Every resulting value must be between -100 and 100.",
+    "- Statements are applied in order. At most 64 statements. Prefer a few well-justified ones.",
+    "- The current weights are written as integers with one scale per matrix: value = integer × scale.",
+    "- reason explains in one short sentence what the statement is meant to do.",
+    "- summary and reason are read by the user: write them in English.",
+    "- If you get the result of an earlier patch, learn from what it fixed and what it broke. Always return the whole patch",
+    "  on top of the starting weights: whatever is not in it goes back to its starting value.",
+    "- Do not claim that the proposal works: the evaluation will measure that."
+   ]
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": {
+     "⏎": [
+      "Network: MLP 2-8-8-1, tanh activation, sigmoid output.",
+      "Task: classify points (x, y) into classes 0 and 1. The output is P(class 1), with a 0.5 threshold.",
+      "weight[i, j] connects input j to neuron i. bias[i] is the bias of neuron i.",
+      "",
+      "Current weights, as integers with one scale per matrix (value = integer × scale):",
+      "capa1.weight (8 x 2), scale 1e-2: one line per row (neuron)",
+      "-52 19",
+      "42 -124",
+      "-34 65",
+      "-57 -52",
+      "49 -51",
+      "-81 -19",
+      "39 93",
+      "1 92",
+      "capa1.bias (8), scale 1e-3: all values in one line",
+      "-10 90 -93 -21 6 -55 -155 -106",
+      "capa2.weight (8 x 8), scale 1e-2: one line per row (neuron)",
+      "-36 -63 93 -25 -20 27 59 5",
+      "-23 23 -82 -11 -53 16 -56 -64",
+      "1 -7 9 82 29 -20 -29 -19",
+      "-57 77 42 -22 5 -2 -5 -16",
+      "-2 -26 9 -19 -113 -40 -1 45",
+      "50 18 -25 -70 50 -15 -21 16",
+      "-3 27 -30 32 -32 -62 -29 -34",
+      "-21 21 28 -8 -42 -10 -30 32",
+      "capa2.bias (8), scale 1e-4: all values in one line",
+      "-706 828 -78 -104 -374 139 146 -2",
+      "capa3.weight (1 x 8), scale 1e-2: one line per row (neuron)",
+      "-135 79 11 72 -73 29 47 -24",
+      "capa3.bias (1), scale 1e-6: all values in one line",
+      "244",
+      "",
+      "Validation: 177 correct out of 200.",
+      "Misclassified points, as (x, y, true class): (0.065, 0.163, 1), (-1.035, -0.427, 0), (1.965, 0.723, 1), (-0.107, 0.286, 1), (0.614, 0.196, 0), (0.796, 0.177, 0), (1.393, 0.714, 1), (1.242, 0.171, 0), (1.008, -0.140, 0), (-0.075, 0.168, 1), (1.055, 0.033, 0), (-0.851, -0.047, 0), (0.019, 0.319, 1), (0.842, 0.074, 0), (0.437, 0.363, 1), (0.069, 0.560, 1), (-0.377, 0.352, 1), (-0.113, 0.183, 1), (-1.345, -0.215, 0), (-0.331, 0.172, 1), (2.245, 0.699, 1), (0.522, 0.204, 0), (0.927, 0.002, 0)",
+      "Sample of correctly classified points: (-0.754, 0.334, 0), (1.094, 0.670, 0), (1.473, 0.038, 1), (1.227, 0.728, 0), (0.640, -0.675, 1), (0.846, -0.464, 1), (-0.267, 0.965, 0), (0.887, 0.770, 0), (2.242, 0.342, 1), (-1.029, 0.455, 0), (0.337, -0.466, 1), (0.252, 0.880, 0), (0.405, -0.038, 1), (-0.920, 0.082, 0), (-0.064, -0.298, 1), (1.291, 0.501, 0), (2.038, 0.018, 1), (-0.162, 0.886, 0), (1.674, -0.300, 1), (-0.613, 0.865, 0), (0.715, -0.529, 1), (1.104, -0.784, 1), (-0.839, 0.548, 0), (1.624, -0.039, 1), (-0.188, 0.864, 0), (0.304, 0.052, 1), (1.036, 0.546, 0), (1.138, -0.537, 1), (1.846, 0.404, 1), (0.903, 0.753, 0), (0.737, 0.010, 1), (-0.290, 1.041, 0), (1.251, -0.524, 1), (-0.715, 0.007, 0), (1.782, -0.249, 1), (0.252, 0.818, 0), (-0.456, 0.926, 0), (1.881, 0.232, 1), (1.965, 0.381, 1), (1.019, 0.519, 0)",
+      "",
+      "Evaluated patch you must start from, on top of the weights above:",
+      "capa1.weight[0:2, :] *= 1.1",
+      "capa2.weight[3, 0:3] = [0.5, -0.25, 1]",
+      "capa2.bias[:] += 0.05",
+      "capa3.bias[0]: 0.000244116 -> -0.5",
+      "capa3.weight[0, 1]: 0.788399 -> -0.75",
+      "capa1.bias[1]: 0.0895386 -> 0.3 (made by hand)",
+      "Result: 173 correct out of 200 (with the starting weights, 177); 5 points fixed and 9 broken.",
+      "Points as (x, y, true class).",
+      "Fixed (5): (0.614, 0.196, 0), (0.796, 0.177, 0), (-0.851, -0.047, 0), (-1.345, -0.215, 0), (0.522, 0.204, 0)",
+      "Broken (9): (0.304, 0.052, 1), (1.846, 0.404, 1), (1.965, 0.381, 1), (1.581, 0.415, 1), (1.609, 0.350, 1), (0.007, 0.102, 1), (1.892, 0.423, 1), (0.196, -0.006, 1), (0.028, 0.066, 1)",
+      "Still wrong (18): (0.065, 0.163, 1), (-1.035, -0.427, 0), (1.965, 0.723, 1), (-0.107, 0.286, 1), (1.393, 0.714, 1), (1.242, 0.171, 0), (1.008, -0.140, 0), (-0.075, 0.168, 1), (1.055, 0.033, 0), (0.019, 0.319, 1), (0.842, 0.074, 0), (0.437, 0.363, 1), (0.069, 0.560, 1), (-0.377, 0.352, 1), (-0.113, 0.183, 1), (-0.331, 0.172, 1), (2.245, 0.699, 1), (0.927, 0.002, 0)",
+      "Criteria: Validation accuracy: 86.5 % (not met); Broken points: 9 points (not met); Class 1 hits: 79 % (not met).",
+      "",
+      "Changes made by hand are kept as they are. Do not propose another value for those weights.",
+      "",
+      "Last attempt, which did not improve the result:",
+      "capa3.bias[0] += -3",
+      "capa1.bias[1]: 0.0895386 -> 0.3 (made by hand)",
+      "Result: 138 correct out of 200 (with the starting weights, 177); 11 points fixed and 50 broken.",
+      "Points as (x, y, true class).",
+      "Fixed (11): (-1.035, -0.427, 0), (0.614, 0.196, 0), (0.796, 0.177, 0), (1.242, 0.171, 0), (1.008, -0.140, 0), (1.055, 0.033, 0), (-0.851, -0.047, 0), (0.842, 0.074, 0), (-1.345, -0.215, 0), (0.522, 0.204, 0), (0.927, 0.002, 0)",
+      "Broken (50): (1.473, 0.038, 1), (2.242, 0.342, 1), (0.405, -0.038, 1), (-0.064, -0.298, 1), (2.038, 0.018, 1), (1.624, -0.039, 1), (0.304, 0.052, 1), (1.846, 0.404, 1), (0.737, 0.010, 1), (1.782, -0.249, 1), (1.881, 0.232, 1), (1.965, 0.381, 1), (1.983, -0.121, 1), (0.874, 0.078, 1), (0.142, -0.106, 1), (1.581, 0.415, 1), (1.609, 0.350, 1), (0.007, 0.102, 1), (1.311, -0.188, 1), (0.389, -0.038, 1), (0.621, -0.214, 1), (2.222, -0.063, 1), (0.617, -0.215, 1), (0.039, -0.105, 1), (0.838, -0.049, 1), (1.802, -0.175, 1), (-0.052, -0.111, 1), (1.892, 0.423, 1), (1.975, -0.236, 1), (1.447, -0.072, 1), (0.196, -0.006, 1), (1.656, 0.146, 1), (0.028, 0.066, 1), (0.249, -0.038, 1), (1.845, 0.087, 1), (-0.071, -0.093, 1), (2.091, -0.134, 1), (2.029, -0.170, 1), (1.447, -0.141, 1), (1.757, 0.068, 1), (0.684, -0.256, 1), (0.354, -0.219, 1), (0.403, -0.233, 1), (0.600, -0.297, 1), (1.825, -0.214, 1), (2.082, 0.086, 1), (1.629, -0.104, 1), (1.722, 0.016, 1), (1.942, 0.170, 1), (0.080, -0.168, 1)",
+      "Still wrong (12): (0.065, 0.163, 1), (1.965, 0.723, 1), (-0.107, 0.286, 1), (1.393, 0.714, 1), (-0.075, 0.168, 1), (0.019, 0.319, 1), (0.437, 0.363, 1), (0.069, 0.560, 1), (-0.377, 0.352, 1), (-0.113, 0.183, 1), (-0.331, 0.172, 1), (2.245, 0.699, 1)",
+      "Criteria: Validation accuracy: 69 % (not met); Broken points: 50 points (not met); Class 1 hits: 38 % (not met).",
+      "",
+      "The user discarded changes to these weights. Do not touch them: capa2.bias[4]",
+      "",
+      "Results of earlier rounds:",
+      "- 136 correct out of 200 (with the starting weights, 177); 11 points fixed and 52 broken; Validation accuracy: 68 % (not met); Broken points: 52 points (not met); Class 1 hits: 36 % (not met); changes: capa3.bias[0] = -3",
+      "- 177 correct out of 200 (with the starting weights, 177); 0 points fixed and 0 broken; Validation accuracy: 88.5 % (not met); Broken points: 0 points (met); Class 1 hits: 88 % (not met); changes: capa3.weight[0, :] *= 0.5",
+      "- 171 correct out of 200 (with the starting weights, 177); 9 points fixed and 15 broken; Validation accuracy: 85.5 % (not met); Broken points: 15 points (not met); Class 1 hits: 97 % (not met); changes: capa3.bias[0] = 1, capa1.bias[1] = 0.3",
+      "- 138 correct out of 200 (with the starting weights, 177); 11 points fixed and 50 broken; Validation accuracy: 69 % (not met); Broken points: 50 points (not met); Class 1 hits: 38 % (not met); changes: capa3.bias[0] += -3, capa1.bias[1] = 0.3",
+      "",
+      "User's goal: reach Validation accuracy ≥ 100 %, while also meeting: Broken points ≤ 5 points; Class 1 hits ≥ 100 %. Do not rely on any single point. So far, the best one has Validation accuracy: 86.5 % (not met); Broken points: 9 points (not met); Class 1 hits: 79 % (not met). Hint: Keep class 0"
+     ]
+    }
+   }
+  ],
+  "output_config": {
+   "format": {
+    "type": "json_schema",
+    "schema": {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "summary",
+      "edits"
+     ],
+     "properties": {
+      "summary": {
+       "type": "string"
+      },
+      "edits": {
+       "type": "array",
+       "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "statement",
+         "reason"
+        ],
+        "properties": {
+         "statement": {
+          "type": "string"
+         },
+         "reason": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  }
+ }
+]

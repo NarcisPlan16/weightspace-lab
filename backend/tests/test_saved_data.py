@@ -15,6 +15,7 @@ from waiting import settle
 
 from weightspace.app import create_app
 from weightspace.llm import DEFAULTS, LLM
+from weightspace.results import summary
 
 SAMPLES = Path(__file__).parent / "samples" / "v0.3.0"
 EXPECTED = json.loads((SAMPLES / "expected.json").read_text("utf-8"))
@@ -50,8 +51,8 @@ def get(c, url):
 def check_figures(evaluation, expected, splits=("val", "test")):
     for split in splits:
         e, x = evaluation[split], expected[split]
-        assert (e["correct"], e["total"]) == (x["correct"], x["total"])
-        assert e["loss"] == pytest.approx(x["loss"], abs=1e-5)
+        assert summary(e)["examples"] == {"ok": x["correct"], "total": x["total"]}
+        assert e["metrics"]["loss"] == pytest.approx(x["loss"], abs=1e-5)
 
 
 def check_weights(c, name, vid, params):
@@ -125,6 +126,24 @@ def test_the_samples_hold_what_they_should(api):
 def test_a_version_is_evaluated_and_exported(api, data, name, vid):
     check_evaluate(api, name, vid)
     check_export(api, data, name, vid)
+
+
+def test_a_rewritten_trace_keeps_the_old_evaluation(api, data):
+    """Without its trace, as before 0.3.0, a child gets one when its parent is deleted, and nothing else in its file changes."""
+    path = data / "versions/mlp-2d/v2.json"
+    old = {k: v for k, v in json.loads(path.read_text("utf-8")).items() if k != "trace"} | {"format": 3}
+    path.write_text(json.dumps(old, ensure_ascii=False), "utf-8")
+    assert list(old["evaluation"]["val"]) == ["split", "total", "correct", "loss", "pred", "grid"]
+    r = api.post("/api/storage/versions/delete", json={"ids": ["mlp-2d/v1"]})
+    assert r.status_code == 200 and r.json()["failed"] == [], r.text
+    new = json.loads(path.read_text("utf-8"))
+    assert new["format"] == 4 and [s["id"] for s in new["trace"]] == ["v1"]
+    assert {k: v for k, v in new.items() if k not in ("trace", "format")} == {k: v for k, v in old.items() if k != "format"}
+    before = path.read_bytes()
+    v = get(api, "/api/models/mlp-2d")["versions"][-1]
+    check_figures(v["evaluation"], MODELS["mlp-2d"]["versions"]["v2"])
+    check_weights(api, "mlp-2d", "v2", MODELS["mlp-2d"]["versions"]["v2"]["params"])
+    assert path.read_bytes() == before
 
 
 def test_the_origin_of_an_architecture_is_complete(api):
