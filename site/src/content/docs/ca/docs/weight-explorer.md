@@ -4,7 +4,7 @@ title: "Explorador de pesos"
 
 ## La pantalla
 
-Aquesta pàgina segueix l'MLP 2D. [Una xarxa pròpia](/weightspace-lab/ca/docs/open-your-network/) s'explora i s'edita igual, però no s'avalua res: els seus canvis es desen com a **sense mesurar**.
+Aquesta pàgina segueix l'MLP 2D. [Una xarxa pròpia](/weightspace-lab/ca/docs/open-your-network/) s'explora i s'edita igual. Es [mesura](/weightspace-lab/ca/docs/measure-your-network/) si es pot calcular i té una avaluació; si no, els canvis es desen com a **sense mesurar**.
 
 - **Capçalera:** el model, la versió oberta i si té un esborrany, **Exporta** i el selector d'idioma.
 - **Esquerra:** capes del model, amb les mides dels pesos, i llista de versions. El nom selecciona la capa i la mida obre la matriu. Amb més de 12 capes, surten plegades dins dels blocs del model.
@@ -78,4 +78,4 @@ model["state"]["capa1.weight"]
 
 ## Què rep l'LLM
 
-Amb un proveïdor extern, l'aplicació ensenya la petició completa i no l'envia fins que ho confirmes. L'LLM rep dades de validació, mai les de prova. D'una xarxa pròpia no hi ha dades: se li diu què se suposa de la xarxa i que no hi ha res mesurat.
+Amb un proveïdor extern, l'aplicació ensenya la petició completa i no l'envia fins que ho confirmes. L'LLM rep dades de validació, mai les de prova. D'una xarxa pròpia que no es mesura no hi ha dades: se li diu què se suposa de la xarxa i que no hi ha res mesurat.

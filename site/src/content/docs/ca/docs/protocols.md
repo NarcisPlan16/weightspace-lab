@@ -169,7 +169,7 @@ La funció que no defineixis la fa `protocol.md`. `protocol.md` continua sent ne
 
 `reply_format` no es pot demanar amb `ctx.field`.
 
-Amb [una xarxa pròpia](/weightspace-lab/ca/docs/open-your-network/) no es mesura res: `ctx.metrics` és `{}`, `ctx.examples` és `[]`, les `metrics` de `best`, `previous` i `history` són `{}`, i a `ctx.tools` no hi ha res que mesuri. No hi comptis. A `ctx.layers`, `inputs` i `outputs` poden ser `None` i `activation` buida.
+Amb una xarxa que no es [mesura](/weightspace-lab/ca/docs/measure-your-network/), `ctx.metrics` és `{}`, `ctx.examples` és `[]`, les `metrics` de `best`, `previous` i `history` són `{}`, i a `ctx.tools` no hi ha res que mesuri. No hi comptis. A `ctx.layers`, `inputs` i `outputs` poden ser `None` i `activation` buida.
 
 ### Exemple: pesos en CSV
 

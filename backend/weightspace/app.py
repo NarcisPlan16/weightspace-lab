@@ -11,6 +11,7 @@ import time
 import uuid
 from collections import OrderedDict
 from collections.abc import Callable
+from contextlib import asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Literal
@@ -24,11 +25,14 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
-from . import __version__, matrices
+from . import __version__, matrices, measures
+from . import card as cards
 from .adapters import EXAMPLE
-from .card import from_dict
+from .allowed import Allowed
 from .compact import estimate_tokens, weight_tokens
 from .context import Context
+from .evaluations import Evaluations
+from .generic import Home
 from .i18n import Localize, speak, tr
 from .imports import Imports
 from .i18n import lang as current
@@ -38,7 +42,8 @@ from .package import scan
 from .llm import CONTEXT, LLM, MAX_CHANGES, MAX_PARAMS, check_fits, clean, is_local, load_providers
 from .maps import differences, differs, largest, plane, summarise
 from .protocol import Answer, Ask, converse, read_proposal
-from .results import summary
+from .results import check_metrics, check_result, summary
+from .routes_evaluations import router as evaluation_routes
 from .rounds import Run, admit, figures, key_of, manual, measured
 from .settings import Settings, Store
 from .storage import DRAFT, RUNNING, Log, seal
@@ -86,6 +91,17 @@ class EvaluateIn(Patch):
 class DiffIn(Patch):
     against: str
     at: dict[str, list[int]] = Field(default_factory=dict)  # The matrix of each tensor of more than two dimensions to tell by zones.
+
+
+class MeasureIn(BaseModel):
+    splits: list[Literal["val", "test"]] = Field(["val", "test"], min_length=1, max_length=2)
+    again: bool = False  # Also what is already measured with the same.
+
+
+class OutsideIn(BaseModel):
+    name: str = Field(max_length=80)
+    results: dict[Literal["val", "test"], Any]
+    metrics: Any = None
 
 
 class SaveIn(BaseModel):
@@ -176,6 +192,11 @@ class HeldIn(BaseModel):
 class ImportIn(BaseModel):
     name: str = Field(max_length=200)
     card: dict[str, Any] | None = None  # As the user left it. None: as inspecting found it.
+    allow_code: bool = False
+
+
+class AllowIn(BaseModel):
+    url: str = Field(max_length=2000)
 
 
 class CardIn(BaseModel):
@@ -236,17 +257,31 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
     data = data or Path(os.environ.get("WEIGHTSPACE_DATA", ROOT / "data"))
     models = data / "models"
     llm = llm or LLM(load_providers(ROOT / "llm.json"), secrets=ROOT / ".secrets")
-    app = FastAPI(title="WeightSpace Lab", version=__version__, default_response_class=Json)
+    spaces: dict[str, Workspace] = {}
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI):
+        try:
+            yield
+        finally:  # The processes that run models end with the application.
+            for w in list(spaces.values()):
+                if hasattr(w.adapter, "close"):
+                    w.adapter.close()
+
+    app = FastAPI(title="WeightSpace Lab", version=__version__, default_response_class=Json, lifespan=lifespan)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "testserver"])
     app.add_middleware(SameOrigin)
     app.add_middleware(Localize)
-    jobs, spaces = Jobs(), {}
+    jobs = Jobs()
     runs: dict[str, Run] = {}
     starting, saving, recording = threading.Lock(), threading.Lock(), threading.Lock()
     evaluations, previews = Recent(), Recent()
     proposals = data / "proposals"
     library = Library(data / "protocols")
-    imports = Imports(data)
+    measurers = Evaluations(data / "evaluations")
+    imports = Imports(data, measurers)
+    home = Home(measurers, Allowed(data / "allowed.json"), llm.secrets,
+                frozenset(x["key_env"] for x in llm.providers.values() if x.get("key_env")))
     opening: dict[str, threading.Lock] = {}
 
     settings, drafts = Store(data / "settings.json"), matrices.Drafts(data / "drafts")
@@ -260,6 +295,7 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
 
     log = Log(proposals, lambda x: RUNNING if running(x["model"]) else DRAFT if drafts.is_blind() or f"log:{x['id']}" in drafts.protected() else None, recording)
     flying: dict[tuple[str, str], int] = {}
+    measuring: dict[tuple[Any, ...], Job] = {}
 
     def lock_of(name: str, vid: str) -> str | None:
         """Why a version cannot be deleted now."""
@@ -301,7 +337,7 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
             if name not in spaces:
                 path = entry.weights()
                 try:
-                    spaces[name] = Workspace(path, data / "versions", drafts, name, entry.card)
+                    spaces[name] = Workspace(path, data / "versions", drafts, name, entry.card, home)
                 except Problem:
                     raise
                 except Exception:
@@ -361,7 +397,8 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
             names = {v["id"]: v["name"] for _, v in found}
             for path, v in found:
                 try:
-                    size = path.stat().st_size + weight(folder / "matrices" / f"{ref}.pt" for ref in matrices.refs_of(v.get("ops", [])))
+                    refs = (folder / "matrices" / f"{ref}.pt" for ref in matrices.refs_of(v.get("ops", [])))
+                    size = path.stat().st_size + measures.size(folder, v["id"]) + weight(refs)
                     out.append({"id": f"{name}/{v['id']}", "model": name, "version": v["id"], "name": v["name"], "created": v["created"], "bytes": size,
                                 "parent": None if v["parent"] == ORIGINAL else named(v, names), "locked": lock_of(name, v["id"]),
                                 "seals": [seal(p) for p in v.get("provenance") or []]})
@@ -447,7 +484,10 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
         w = space(name)
         a = w.adapter
         card, notes = described(a)
-        return {"card": card, "notes": [{"level": n["level"], "text": tr(n["en"], n["ca"])} for n in notes], "name": name, "sha256": w.sha, "family": a.family, "can": asdict(a.can), "structure": a.structure(),
+        ours = hasattr(a, "evaluating")  # Only a model with a card says what runs it and what measures it.
+        return {"evaluating": a.evaluating() if ours else None, "running": a.running() if ours else None,
+                "known": a.known(w.evaluation(ORIGINAL)) if ours else None,
+                "card": card, "notes": [{"level": n["level"], "text": tr(n["en"], n["ca"])} for n in notes], "name": name, "sha256": w.sha, "family": a.family, "can": asdict(a.can), "structure": a.structure(),
                 "origin": a.origin, "view": a.view(),
                 "weight_tokens": weight_tokens(a.state),
                 "metrics": a.metrics(), "versions": [shown(w, v) for v in w.versions.values()]}
@@ -455,9 +495,10 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
     @app.put("/api/models/{name}/card")
     def put_card(name: str, body: CardIn):
         w = space(name)
+        idle(name)  # A run compares with what it measured when it started.
         if described(w.adapter)[0] is None:
             raise Problem("This model has no card to change.", "Aquest model no té cap fitxa per canviar.", 422)
-        card = from_dict(body.card)
+        card = cards.from_dict(body.card)
         with saving:
             w.adapter.save_card(card, w.card_path)
         return model(name)
@@ -476,17 +517,100 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
 
     @app.post("/api/imports/{iid}")
     def save_import(iid: str, body: ImportIn):
-        return {"name": imports.save(iid, body.name, body.card, saving)}
+        return {"name": imports.save(iid, body.name, body.card, saving, body.allow_code)}
 
     @app.delete("/api/imports/{iid}")
     def delete_import(iid: str):
         imports.delete(iid)
         return {}
 
+    def used(eid: str) -> list[str]:
+        """The models whose card names an evaluation, read from their files."""
+        out = []
+        for name, entry in sorted(scan(models).items()):
+            try:
+                if entry.card.is_file() and cards.read(entry.card.read_text("utf-8-sig")).evaluation == eid:
+                    out.append(name)
+            except (Problem, OSError, UnicodeError):
+                continue  # A card that cannot be read names nothing.
+        return out
+
+    app.include_router(evaluation_routes(measurers, imports, saving, used))
+
+    def permit(w: Workspace) -> None:
+        """Told at once, rather than by a job that fails."""
+        if hasattr(w.adapter, "permit"):
+            w.adapter.permit()
+
+    def prepare(w: Workspace) -> None:
+        """What an LLM may be told depends on things that are only known once the model has run."""
+        if hasattr(w.adapter, "prepare"):
+            w.adapter.prepare()
+
+    @app.post("/api/models/{name}/endpoint/allow")
+    def allow_endpoint(name: str, body: AllowIn):
+        w = space(name)
+        if not hasattr(w.adapter, "allow"):
+            raise Problem("This model is not measured by a server.", "Aquest model no es mesura amb cap servidor.", 422)
+        w.adapter.allow(body.url)
+        return {}
+
     def shown(w: Workspace, v: dict[str, Any]) -> dict[str, Any]:
         # The original is not a saved file: its name follows the language.
-        return {**v, "evaluation": w.evaluation(v["id"]), **({"name": "Original"} if v["id"] == ORIGINAL else {})}
+        return {**v, "evaluation": w.evaluation(v["id"]), "others": w.others(v["id"]), **({"name": "Original"} if v["id"] == ORIGINAL else {})}
 
+    @app.post("/api/models/{name}/versions/{vid}/measure")
+    def measure_version(name: str, vid: str, body: MeasureIn):
+        w = space(name)
+        if not w.adapter.can.measure:
+            raise Problem("This model cannot be measured yet. Choose an evaluation for it.",
+                          "Aquest model encara no es pot mesurar. Tria-li una avaluació.", 422)
+        permit(w)
+        state = w.state(vid)
+        # A page that was reloaded does not know of its job: asking again gives the same one, which can then be cancelled.
+        key = (name, vid, str(w.adapter.measured_with), *body.splits, body.again)
+        if (old := measuring.get(key)) and old.status == "running":
+            return old.view()
+
+        def work(job: Job):
+            done = {} if body.again else w.evaluation(vid)
+            wanted = [s for s in dict.fromkeys(body.splits) if s not in done]
+            for i, split in enumerate(wanted):  # Each one is kept as soon as it is ready.
+                result = drain(w.adapter.evaluate(state, split), lambda p, i=i: job.tick((i + p) / len(wanted)))
+                w.record(vid, split, result, measures.definitions(w.adapter))
+            return shown(w, w.version(vid))
+
+        job = measuring[key] = start_on(name, vid, work, new=False)
+        return job.view()
+
+    @app.post("/api/models/{name}/versions/{vid}/outside")
+    def add_outside(name: str, vid: str, body: OutsideIn):
+        w = space(name)
+        w.version(vid)
+        if not (title := body.name.strip()):
+            raise Problem("Give these results a name.", "Posa un nom a aquests resultats.", 422)
+        if not body.results:
+            raise Problem("There are no results: give those of validation, test or both.",
+                          "No hi ha cap resultat: dona els de validació, de test o tots dos.", 422)
+        declared = None if body.metrics is None else check_metrics(body.metrics, ("Metrics", "Mètriques"))
+        results = {s: {"split": s, **check_result(x, declared, (f"Results ({s})", f"Resultats ({s})"))} for s, x in body.results.items()}
+        if declared is None:
+            declared = measures.defined(w.adapter, list(dict.fromkeys(k for x in results.values() for k in x["metrics"])))
+        w.outside(vid, title, results, declared)
+        return shown(w, w.version(vid))
+
+    @app.delete("/api/models/{name}/versions/{vid}/outside/{key}")
+    def delete_outside(name: str, vid: str, key: str):
+        w = space(name)
+        w.remove_outside(vid, key)
+        return shown(w, w.version(vid))
+
+    @app.get("/api/models/{name}/versions/{vid}/neurons")
+    def neurons(name: str, vid: str, layer: str, id: int = 0):
+        w = space(name)
+        if not w.adapter.can.inspect:
+            raise Problem("The neurons of this model cannot be looked at.", "D'aquest model no es poden mirar les neurones.", 422)
+        return w.adapter.example(w.state(vid), layer, id)
 
     @app.get("/api/models/{name}/versions/{vid}/params/{param}")
     def param(name: str, vid: str, param: str, row: int = 0, col: int = 0, at: str = ""):
@@ -534,15 +658,15 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
         return mapped(matrices.load(ref), rows, cols, at)
 
     @app.get("/api/models/{name}/versions/{vid}/export")
-    def export(name: str, vid: str, lang: Literal["en", "ca"] | None = None):
+    def export(name: str, vid: str, lang: Literal["en", "ca"] | None = None, data: bool = False):
         w = space(name)
         w.version(vid)
-        suffix = ".pt" if w.adapter.can.measure else ".zip"
+        suffix = ".zip" if hasattr(w.adapter, "pack") else ".pt"
         fd, tmp = tempfile.mkstemp(suffix=suffix)
         os.close(fd)
         # A download link cannot set headers, so the language of the note comes in the address.
         with speak(lang or current()):
-            w.export(vid, Path(tmp))
+            w.export(vid, Path(tmp), data)
         return FileResponse(tmp, filename=f"{name}-{vid}{suffix}", background=BackgroundTask(os.unlink, tmp))
 
     def locked(w: Workspace) -> set[str]:
@@ -571,9 +695,10 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
     def evaluate(name: str, body: EvaluateIn):
         w = space(name)
         _, ops, changes, excluded, state = patched(w, body)
-        halves = w.adapter.can.halves
         if not changes and not ops:
             raise Problem("Select at least one change to evaluate it.", "Marca com a mínim un canvi per avaluar-lo.")
+        if w.adapter.can.measure:
+            permit(w)
 
         refs = matrices.refs_of(ops)
         drafts.lease(refs, float("inf"))
@@ -585,20 +710,20 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
                 drafts.lease(refs)
 
         def measure(job: Job):
-            steps = w.adapter.evaluate(state, "val") if w.adapter.can.measure else None
-            result = None
-            while steps:
+            result = drain(w.adapter.evaluate(state, "val"), job.tick) if w.adapter.can.measure else None
+            metrics = measures.definitions(w.adapter) if w.adapter.can.measure else []
+            moved = {}
+            if w.adapter.can.run and not w.adapter.can.measure and hasattr(w.adapter, "change"):
                 try:
-                    job.tick(next(steps))
-                except StopIteration as end:
-                    result = end.value
-                    break
+                    moved = {"change": w.adapter.change(state)}
+                except Problem as e:  # The patch is evaluated all the same: it can be saved.
+                    moved = {"change": None, "change_error": e.message}
             add_result(body.proposal, name, measured(changes, summary(result) if result else {}, ops))
             eid = evaluations.put({"model": name, "base": body.base, "changes": changes, "ops": ops, "excluded": excluded,
-                                   "val": result})
-            return {"evaluation": eid, "val": result,
-                    **({"parts": figures({p: drain(w.adapter.evaluate(state, "val", part=p)) for p in ("explore", "confirm")})}
-                       if halves else {})}
+                                   "val": result, "metrics": metrics})
+            return {"evaluation": eid, "val": result, **moved,
+                    **({"parts": figures({p: drain(w.adapter.evaluate(state, "val", part=p), lambda _: job.tick(job.progress))
+                                          for p in ("explore", "confirm")})} if w.adapter.can.halves else {})}
 
         return start_on(name, body.base, work, new=False).view()
 
@@ -608,10 +733,11 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
         if not e or e["model"] != name:
             raise Problem("This evaluation is no longer in memory. Evaluate the patch again to save it.",
                           "Aquesta avaluació ja no és a la memòria. Torna a avaluar la millora per desar-la.", 409)
-        v = space(name).save(e["base"], e["changes"], body.name, e["val"], cited(name, body.proposals),
-                             e.get("ops", []), e.get("excluded", []))
+        w = space(name)
+        v = w.save(e["base"], e["changes"], body.name, e["val"], cited(name, body.proposals),
+                   e.get("ops", []), e.get("excluded", []), e.get("metrics"))
         del evaluations[body.evaluation]
-        return v
+        return shown(w, v)
 
     def proposal_file(pid: str) -> Path | None:
         f = proposals / f"{pid}.json"
@@ -652,6 +778,7 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
     def rehearse(name: str, pid: str, base: str, goal: str = "") -> tuple[Workspace, Any, Context]:
         """A protocol and the first round of a version, to see what it does without sending anything."""
         w, protocol = space(name), library.load(pid)
+        prepare(w)
         tools = ToolsIn().model_dump() if protocol.tools == "always" else None
         most = min(MAX_CHANGES, protocol.limits.statements or MAX_CHANGES) if counts(protocol) else None
         return w, protocol, Context(w, base, goal, budget=tools, max_statements=most, limits=protocol.limits, room=CONTEXT)
@@ -688,10 +815,11 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
         goal = body.goal.strip()
         if not goal and not body.auto:
             raise Problem("Write what you want the LLM to try.", "Escriu què vols que intenti l'LLM.", 422)
+        prepare(w)
 
         def evaluation(eid: str) -> dict[str, Any] | None:
-            e = evaluations.get(eid)
-            return e if e and e["model"] == name and e["base"] == body.base else None
+            e = evaluations.get(eid)  # One measured with something else than now counts as gone: it cannot be compared.
+            return e if e and e["model"] == name and e["base"] == body.base and w.fresh(e.get("val")) else None
 
         start = evaluation(body.evaluation) if body.evaluation else None
         if body.evaluation and not start:
@@ -750,6 +878,7 @@ def create_app(data: Path | None = None, llm: LLM | None = None) -> FastAPI:
              "effort": spec["effort"], "url": spec["provider"]["base_url"], "goal": (aim + spec["goal"]).strip(), "summary": summary,
              "sent": text, "created": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "mode": spec["mode"], "base": spec["base"],
              "model_sha256": space(spec["name"]).sha, "error": error, "results": list(results),
+             **(a.recorded() if hasattr(a := space(spec["name"]).adapter, "recorded") else {}),
              **({"protocol": stamp(spec["protocol"]), "system": spec["system"]} if spec.get("protocol") else {}),
              **({"steps": list(steps), "tools": spec["tools"]} if spec.get("tools") else {})}
         rid = uuid.uuid4().hex

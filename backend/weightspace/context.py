@@ -48,12 +48,14 @@ def as_told(layer: dict[str, Any]) -> dict[str, Any]:
     return {**{k: v for k, v in layer.items() if k != "size"}, "params": layer["size"], **{p["role"]: p["name"] for p in layer["params"]}}
 
 
-def measure_part(w: Workspace, state: State, part: str) -> dict[str, Any]:
+def measure_part(w: Workspace, state: State, part: str, tick: Callable[[float], None] | None = None) -> dict[str, Any]:
     """The result on one half of validation. A model that does not split it is measured on all of it, and one that cannot
     be measured gives an empty one."""
     if not w.adapter.can.measure:
         return {}
-    return drain(w.adapter.evaluate(state, "val", **({"part": part} if w.adapter.can.halves else {})))
+    if hasattr(w.adapter, "prepare"):
+        w.adapter.prepare()  # Its files may have changed, and only running tells again whether there are halves.
+    return drain(w.adapter.evaluate(state, "val", **({"part": part} if w.adapter.can.halves else {})), tick)
 
 
 def with_hand(state: State, ops: Changes, fixed_ops: Changes, fixed: Changes, excluded: Changes) -> State:
@@ -100,14 +102,17 @@ class Context:
     @cached_property
     def _ref(self) -> dict[str, Any]:
         if self.budget or not self.measured:
-            return measure_part(self.w, self.weights, "explore")
-        return self.w.evaluation(self.base)["val"]
+            return measure_part(self.w, self.weights, "explore", self._tick)
+        return self.w.val(self.base, self._tick)
+
+    def _tick(self, progress: float) -> None:
+        self.check()
 
     @cached_property
     def _seen(self) -> tuple[dict[str, Any] | None, dict[str, Any] | None, list[dict[str, Any]]]:
         def seen(e: dict[str, Any]) -> dict[str, Any]:
             val = e.get("explore") or measure_part(
-                self.w, resolve(self.weights, e.get("ops", []), e["changes"], e.get("excluded", [])), "explore")
+                self.w, resolve(self.weights, e.get("ops", []), e["changes"], e.get("excluded", [])), "explore", self._tick)
             return {**e, "val": val, "explore": val}
 
         best, last, history = self._earlier
@@ -261,7 +266,7 @@ class Context:
         return "\n".join([title, *map(line, past)]) if past else ""
 
     def _said(self) -> str:
-        return f"Your last reply was not valid: {self._error.message}" if self._error else ""
+        return f"Your last reply was not valid: {self._error.told or self._error.message}" if self._error else ""
 
     def _goal(self) -> str:
         return f"User's goal: {self.goal}"
@@ -294,7 +299,7 @@ class Context:
                               "effect": a.llm_effect(self._ref, e["val"])}
 
             examples = getattr(a, "llm_data", None)
-            return {"goal": self.goal, "language": self.language, "criteria": self._criteria, "error": self._error.message if self._error else "",
+            return {"goal": self.goal, "language": self.language, "criteria": self._criteria, "error": self._error.told or self._error.message if self._error else "",
                     "layers": [as_told(x) for x in a.structure()["layers"]], "metrics": scores(self._ref),
                     "examples": examples(self._ref) if examples else [], "best": told(best), "previous": told(last),
                     "history": [told(e) for e in history], "discarded": [{"param": c["param"], "index": c["index"]} for c in self.excluded],

@@ -36,6 +36,7 @@ export default defineConfig({
             { label: 'Home', translations: { ca: 'Inici' }, slug: 'docs' },
             'docs/installation',
             'docs/open-your-network',
+            'docs/measure-your-network',
             'docs/weight-explorer',
             'docs/iterate-with-llm',
             'docs/protocols',

@@ -69,6 +69,10 @@ Flat. Surfaces are separated by tone and one-pixel lines.
 - Matrix change: one row for a whole parameter, with the weights it changes, its biggest change and the author. It unfolds two maps, before and after, on the same colour scale, with a minus sign in the negative zones.
 - Slice selectors: a tensor with more than two dimensions has one labelled field per further dimension, above the matrix, with its range. They start at 0 and never appear for vectors and matrices. The position shown is always visible next to the shape, and a change outside it is still counted.
 - Import review: nothing is saved before it is confirmed. Name, files and size, layers and tensors, the card (editable) and the notes; assumptions and warnings are told apart by text, not colour alone, and come before the button that saves. An error says which layer and key.
+- Views: a catalogue by kind (table, lines, distribution, confusion, boundary), each with its title; the example of a neuron has a picker.
+- Measured with: a selector above the metrics when a version has other results; differences only between results measured the same way.
+- Authorisation notice: what would be sent, how much and where, with one button; nothing is sent before.
+- Evaluations dialog: the list with use, edit, duplicate, download and delete; a new one from files, a data path or a server; code is shown with a warning before the button that allows it.
 - Not measured: said in words wherever a result would be (panel, version list, proposal), in neutral ink, never as zero, a dash alone, good or bad. No chart, test set or automatic iteration is offered.
 - Metrics table: one row per metric with before, now and difference, and “better” or “worse” in words beside the difference.
 - Automatic iteration: a single panel with the state, each criterion with its value, target and whether it is met, and each consumption next to its limit.

@@ -2,7 +2,7 @@
 title: "Obre la teva xarxa"
 ---
 
-WeightSpace Lab obre qualsevol fitxer de pesos de PyTorch, sense saber res més de la xarxa. La pots explorar, editar, comparar-ne versions, desar-les i exportar-les. No executa la xarxa i, per tant, no mesura res: encara no es pot avaluar una xarxa pròpia.
+WeightSpace Lab obre qualsevol fitxer de pesos de PyTorch, sense saber res més de la xarxa. La pots explorar, editar, comparar-ne versions, desar-les i exportar-les. També pot executar la xarxa i mesurar-la, si li dius com calcular-la i què ha de donar: mira [Mesura la teva xarxa](/weightspace-lab/ca/docs/measure-your-network/).
 
 ## Què pots obrir
 
@@ -11,7 +11,7 @@ WeightSpace Lab obre qualsevol fitxer de pesos de PyTorch, sense saber res més 
 | Un fitxer `.pt` o `.pth` | Un *state dict*, també dins d'un punt de control de l'entrenament, sota una clau com ara `state_dict`. |
 | Un fitxer `.safetensors` | |
 | Una carpeta | Un fitxer de pesos i la seva fitxa, `model.toml`. |
-| Un paquet, `.zip` | `model.toml` i un fitxer de pesos, sols o dins d'una carpeta. S'importa; si conté res més, es rebutja. |
+| Un paquet, `.zip` | `model.toml`, un fitxer de pesos i, si en té, fitxers `.py` i una carpeta `evaluation/`, sols o dins d'una carpeta. S'importa; si conté res més, es rebutja. |
 
 ## Si tens el model sencer
 
@@ -28,7 +28,7 @@ torch.save(model.state_dict(), "weights.pt")
 
 Importa-la des de l'aplicació, o copia-la a `data/models` i recarrega la pàgina.
 
-- **Importar.** Tria els fitxers. Abans de desar res, l'aplicació ensenya el que ha entès: el nom, les capes i els tensors, la fitxa i el que se suposa. Si el nom ja existeix, en proposa un de lliure. Un MLP 2D desat per WeightSpace Lab s'importa tal com és.
+- **Importar.** Tria els fitxers, amb els `.py` de la xarxa si en té. El codi que hi hagi es mostra abans i només s'executa si ho permets. Abans de desar res, l'aplicació ensenya el que ha entès: el nom, les capes i els tensors, la fitxa i el que se suposa. Si el nom ja existeix, en proposa un de lliure. Un MLP 2D desat per WeightSpace Lab s'importa tal com és.
 - **Copiar.** Un fitxer va directament a `data/models`, amb la fitxa al costat si en tens: `mynet.pt` i `mynet.toml`. O bé fes una carpeta amb la fitxa i els pesos:
 
 ```text
@@ -88,7 +88,11 @@ source = "recognised"
 | `task` | `classification`, `regression`, `reconstruction` o `other`. Obligatori. |
 | `description` | Per a què serveix la xarxa. |
 | `inputs` | Un nom per a cada entrada. |
-| `network.kind` | `layers` si les capes s'executen tal com es llisten; `unknown` si es coneixen però no com es connecten. Obligatori. |
+| `evaluation` | L'id de l'[avaluació](/weightspace-lab/ca/docs/measure-your-network/) que la mesura. L'escriu l'aplicació. |
+| `network.kind` | `layers` si les capes s'executen tal com es llisten; `python` si la construeix [`network.py`](#networkpy); `unknown` si es coneixen però no com es connecten. Obligatori. |
+| `network.entry` | Amb `python`, el fitxer i la funció: `network.py:build`. |
+| `network.shape`, `network.python` | Mira [network.py](#networkpy). |
+| `known` | Una [xifra que coneixes](/weightspace-lab/ca/docs/measure-your-network/#una-xifra-coneguda) dels pesos originals. |
 | `network.layers` | Una taula per cada capa, `[[network.layers]]`, en ordre. |
 | `type` | `linear`, `convolution`, `embedding`, `normalization`, `activation`, `dropout` o `other`. Obligatori a cada capa. |
 | `params` | El prefix dels tensors de la capa: `conv` per a `conv.weight` i `conv.bias`. Les capes de tipus `activation` i `dropout` no en tenen. |
@@ -96,6 +100,46 @@ source = "recognised"
 | `source` | D'on surt la capa: `recognised` (tota es dedueix dels tensors), `assumed` (alguna cosa és una suposició) o `user` (l'has escrita tu). |
 
 Una fitxa que no encaixa amb els pesos no s'accepta, i el missatge diu per què. Amb `kind = "layers"`, cada capa ha de rebre tants valors com en dona l'anterior: a l'exemple, `head` té tantes entrades com canals de sortida té `conv`.
+
+## network.py
+
+La fitxa sola calcula les xarxes amb capes que van una darrere l'altra i són `linear`, `normalization` (normalització per lots o per capes), `activation` o `dropout`. Amb convolucions, *embeddings*, branques o qualsevol altra cosa, escriu un `network.py` amb una funció que torni un `torch.nn.Module`. Aquí tens una CNN petita, sencera. Posa els dos fitxers i els pesos (`weights.pt`) en una carpeta de `data/models`:
+
+```python title="network.py"
+from torch import nn
+
+
+class Net(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.conv = nn.Conv2d(1, 4, 3)
+        self.bn = nn.BatchNorm2d(4)
+        self.head = nn.Linear(4 * 6 * 6, 3)
+
+    def forward(self, x):
+        x = self.bn(self.conv(x)).relu()
+        return self.head(x.flatten(1))
+
+
+def build():
+    return Net()
+```
+
+```toml title="model.toml"
+name = "Small CNN"
+task = "classification"
+
+[network]
+kind = "python"
+entry = "network.py:build"
+shape = [1, 8, 8]
+```
+
+Els noms i les formes dels paràmetres i memòries del mòdul han de ser els del fitxer de pesos; un prefix comú com ara `module.` o `model.` es tolera. El mòdul no es modifica: els pesos de cada versió se li donen quan s'executa, en mode d'avaluació. L'[script de Mesura la teva xarxa](/weightspace-lab/ca/docs/measure-your-network/#el-fitxer-de-dades) n'escriu un `weights.pt`.
+
+`shape` és la forma d'**una** entrada, sense el lot. Només cal si no es pot deduir de les capes o de les dades: una cadena de capes lineals ja ho diu. `python` és la ruta completa d'un altre intèrpret, per a codi que necessita llibreries que l'aplicació no té; ha de ser Python 3.10 o posterior amb torch i numpy. No s'inclou als paquets exportats.
+
+A l'aplicació són a **Fitxa**, a **Com s’executa**. El que fa `network.py` no està aïllat: mira [Seguretat](/weightspace-lab/ca/docs/measure-your-network/#seguretat).
 
 ## Tensors de més de dues dimensions
 
@@ -116,19 +160,19 @@ Això redueix a la meitat, per a la sortida 3, el pes de totes les entrades a la
 
 ## Sense mesura
 
-Pots:
+Una xarxa que no té avaluació, o que no es pot calcular, encara es pot:
 
-- explorar les capes i cada pes;
+- explorar, amb cada pes;
 - editar a mà, un pes o molts alhora;
-- demanar canvis a un LLM, [ronda a ronda](/weightspace-lab/ca/docs/iterate-with-llm/#sense-mesura);
-- comparar quins pesos canvien entre dues versions;
-- desar versions i exportar-les.
+- enviar a un LLM perquè hi proposi canvis, [ronda a ronda](/weightspace-lab/ca/docs/iterate-with-llm/#sense-mesura);
+- comparar entre versions;
+- desar i exportar.
 
-No pots avaluar: no hi ha mètriques, ni conjunt de prova, ni punts arreglats o espatllats, ni iteració automàtica. Els canvis es comproven i es desen, i surten com a **sense mesurar**. Res no diu que siguin una millora. L'LLM pot proposar, però **ningú no ha mesurat l'efecte** del que proposa.
+No hi ha mètriques, ni conjunt de prova, ni exemples arreglats o espatllats, ni iteració automàtica. Els canvis es comproven i es desen, i surten com a **sense mesurar**. Res no diu que siguin una millora. Si es pot calcular, pots veure [quant canvia la sortida](/weightspace-lab/ca/docs/measure-your-network/#canvi-de-la-sortida-sense-dades), que no mesura la qualitat.
 
 ## Exportar i fer servir a PyTorch
 
-**Exporta** baixa la versió triada com un paquet: un `.zip` amb la fitxa i els pesos. Descomprimeix-lo i carrega els pesos al teu model:
+**Exporta** baixa la versió triada com un paquet: un `.zip` amb la fitxa, els pesos, els `.py` del model i l'avaluació. Les dades de l'avaluació només hi van si ho marques, i una avaluació de servidor no s'hi inclou. Descomprimeix-lo i carrega els pesos al teu model:
 
 ```python
 import torch

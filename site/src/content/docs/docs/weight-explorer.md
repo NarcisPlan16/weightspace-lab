@@ -4,7 +4,7 @@ title: "Weight explorer"
 
 ## The screen
 
-This page follows the 2D MLP. [A network of your own](/weightspace-lab/docs/open-your-network/) is explored and edited the same way, but nothing is evaluated: its changes are saved as **not measured**.
+This page follows the 2D MLP. [A network of your own](/weightspace-lab/docs/open-your-network/) is explored and edited the same way. It is [measured](/weightspace-lab/docs/measure-your-network/) if it can be computed and has an evaluation; otherwise its changes are saved as **not measured**.
 
 - **Header:** the model, the open version and whether it has a draft, **Export** and the language selector.
 - **Left:** the model's layers, with the size of their weights, and the list of versions. The name selects the layer and the size opens the matrix. With more than 12 layers, they are folded into the model's blocks.
@@ -78,4 +78,4 @@ model["state"]["capa1.weight"]
 
 ## What the LLM receives
 
-With an external provider, the app shows the full request and does not send it until you confirm. The LLM gets validation data, never test data. For a network of your own there is no data: it is told what is assumed about the network and that nothing is measured.
+With an external provider, the app shows the full request and does not send it until you confirm. The LLM gets validation data, never test data. For a network of your own that is not measured there is no data: it is told what is assumed about the network and that nothing is measured.

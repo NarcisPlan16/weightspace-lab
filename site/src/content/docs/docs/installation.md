@@ -69,7 +69,9 @@ Everything is saved in `data/` (not pushed to Git). The `WEIGHTSPACE_DATA` varia
 | Folder | Contents |
 |---|---|
 | `data/models` | Models: `.pt`, `.pth` or `.safetensors` files, their cards and folders with a `model.toml`. |
-| `data/versions` | Saved versions of each model, as JSON. |
+| `data/versions` | Saved versions of each model, as JSON, and in `measures/` what was measured later. |
+| `data/evaluations` | One folder for each evaluation, with its data if it was copied. |
+| `data/allowed.json` | The servers you let each model's weights be sent to. |
 | `data/proposals` | What was sent to each LLM, what it replied and what was measured. |
 | `data/drafts` | Whole matrices that an LLM proposed and are not in any version. |
 | `data/settings.json` | What you chose in **Settings**. |

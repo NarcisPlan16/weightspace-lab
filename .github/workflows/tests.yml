@@ -70,6 +70,10 @@ jobs:
           (cd backend && exec python -m uvicorn --factory weightspace.app:create_app --port 8000) &
           curl -s --retry 30 --retry-delay 1 --retry-connrefused http://localhost:8000/api/version
           python frontend/tests/check_ui.py http://localhost:8000
+          python frontend/tests/check_measures.py http://localhost:8000
+          python frontend/tests/check_views.py
+      - name: Check measuring against the real application
+        run: python frontend/tests/check_real.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:

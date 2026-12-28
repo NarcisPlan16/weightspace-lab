@@ -16,6 +16,7 @@ from .i18n import speak
 from .maps import differs, largest
 from .problem import Problem
 from .results import score
+from .store import drain
 
 MAX_OUTPUT = 8000
 MAX_VALUES = 2048
@@ -48,8 +49,6 @@ class Tools:
         self.adapter, self.base, self.limits = adapter, base, limits
         self.finalize = finalize or (lambda ops: apply_ops(base, ops))
         self.state = self.finalize([])
-        # A model without halves of validation has no confirmation points to hide.
-        self._part = {"part": "explore"} if adapter.can.halves else {}
         self._before: dict[str, Any] | None = None
         span = "[first, end], end left out, from 0. All if omitted."
         rest = ({"rest": "Parameters of more than two dimensions: one range for each dimension from the third on, as a list of "
@@ -82,6 +81,13 @@ class Tools:
             {"statements": "List of statements such as `name[0:3, 2] *= 0.5`, `name[1] = -35` or `name[0:2] += [1, 2]`. "
                            "Each call starts again from the current weights."})
 
+    @property
+    def _part(self) -> dict[str, str]:
+        """Asked before each measurement: the files of a model may change while it is open."""
+        if hasattr(self.adapter, "prepare"):
+            self.adapter.prepare()
+        return {"part": "explore"} if self.adapter.can.halves else {}  # Without halves there are no points to hide.
+
     def available(self) -> list[dict[str, Any]]:
         return [{"name": k, "description": d, "args": dict(a)} for k, (_, d, a) in self._tools.items()]
 
@@ -99,7 +105,7 @@ class Tools:
                     raise _bad(f"{name} needs: {', '.join(missing)}.")
                 out = call(**args)
         except Problem as e:
-            out = f"Error: {e.en}"
+            out = f"Error: {e.told or e.en}"
         except Exception as e:  # The conversation goes on; the detail could carry anything, so only the kind is told.
             out = f"Error: the query failed ({type(e).__name__})."
         return out if len(out) <= MAX_OUTPUT else out[:MAX_OUTPUT - 20] + "\n… (cut)"
@@ -243,12 +249,7 @@ class Tools:
     # ---- trials
 
     def _measure(self, state: State) -> dict[str, Any]:
-        steps = self.adapter.evaluate(state, "val", **self._part)
-        while True:
-            try:
-                next(steps)
-            except StopIteration as end:
-                return end.value
+        return drain(self.adapter.evaluate(state, "val", **self._part))
 
     def _try(self, statements: list[str]) -> str:
         most = self.limits.statements

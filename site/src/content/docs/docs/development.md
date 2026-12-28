@@ -18,6 +18,8 @@ $env:WEIGHTSPACE_DATA = "C:\temp\weightspace-check"   # then start the backend f
 python frontend/tests/check_ui.py http://localhost:8000  # from another one
 ```
 
+Two more scripts check parts of the interface in the browser: `frontend/tests/check_views.py` (the views and the example of a neuron; no backend needed) and `frontend/tests/check_measures.py` (measuring any network, with a made-up backend). Each one says at the top how to run it.
+
 Every pull request runs the tests, walks through the interface and builds it and the website (`Tests` workflow).
 
 ## Interface with hot reload

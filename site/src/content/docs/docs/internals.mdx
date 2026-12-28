@@ -6,7 +6,7 @@ import Mermaid from '../../../components/Mermaid.astro';
 
 Frontend in React and TypeScript (Vite). Backend in Python with FastAPI and PyTorch. The computation happens in the backend.
 
-<Mermaid label="Component diagram" code={"flowchart LR\n  UI[React interface] -->|/api| APP[app.py]\n  APP --> STORE[store.py: patches and versions]\n  APP --> ROUNDS[rounds.py]\n  APP --> LIB[library.py]\n  LIB --> PROTO[protocol.py / template.py / worker.py]\n  ROUNDS --> PROTO\n  STORE --> ADAPT[adapters.py]\n  ROUNDS --> ADAPT\n  ROUNDS --> LLM[llm.py]\n  ADAPT --> CARD[card.py]\n  APP --> PKG[package.py]\n  PKG --> CARD\n  ADAPT --> WEIGHTS[weights.py]\n  ADAPT --> REC[recognise.py]\n  REC --> CARD\n  ADAPT --> NET[network.py]\n  ADAPT --> EVAL[evaluation.py]\n  NET --> ACT[activations.py]\n  EVAL --> RES[results.py]\n  ROUNDS --> RES\n  STORE --> DATA[(data/)]\n  LLM --> EXT[Claude, Ollama or OpenAI-compatible]"} />
+<Mermaid label="Component diagram" code={"flowchart LR\n  UI[React interface] -->|/api| APP[app.py]\n  APP --> STORE[store.py: patches and versions]\n  APP --> ROUNDS[rounds.py]\n  APP --> LIB[library.py]\n  LIB --> PROTO[protocol.py / template.py / worker.py]\n  ROUNDS --> PROTO\n  STORE --> ADAPT[adapters.py]\n  ROUNDS --> ADAPT\n  ROUNDS --> LLM[llm.py]\n  ADAPT --> CARD[card.py]\n  APP --> PKG[package.py]\n  PKG --> CARD\n  ADAPT --> WEIGHTS[weights.py]\n  ADAPT --> REC[recognise.py]\n  REC --> CARD\n  ADAPT --> NET[network.py]\n  ADAPT --> EVAL[evaluation.py]\n  ADAPT --> BENCH[bench.py / runner.py]\n  BENCH --> NET\n  BENCH --> MEAS[measuring.py / datasets.py]\n  ADAPT --> REMOTE[remote.py]\n  APP --> EVALS[evaluations.py]\n  NET --> ACT[activations.py]\n  EVAL --> RES[results.py]\n  ROUNDS --> RES\n  STORE --> DATA[(data/)]\n  LLM --> EXT[Claude, Ollama or OpenAI-compatible]"} />
 
 ## Backend modules (`backend/weightspace`)
 
@@ -18,11 +18,11 @@ Frontend in React and TypeScript (Vite). Backend in Python with FastAPI and PyTo
 | `card.py` | Reads, validates and writes the card of a network, `model.toml`. The 2D MLP is converted to one in memory. A card also arrives as JSON (`from_dict`, `to_dict`). |
 | `weights.py` | Reads and writes a file of weights, `.pt`, `.pth` or `.safetensors`: every tensor once, the internal memories, the shared names and the key they were under. |
 | `recognise.py` | From the tensors, the card and the layers of a network, with notes on what is assumed, and the check that a card fits the weights. |
-| `package.py` | Where each model of `data/models` is, the names it may have, and the packages: a `.zip` with `model.toml` and one file of weights. |
+| `package.py` | Where each model of `data/models` is, the names it may have, and the packages: a `.zip` with `model.toml`, the weights, code and evaluation. |
 | `imports.py` | Models that arrive from the interface: their files wait apart until they are saved. |
-| `generic.py` | The adapter of any file of weights, which is explored and edited but not run or measured. |
-| `network.py` | The default network, built from a card. |
-| `evaluation.py` | The built-in classification evaluation. |
+| `generic.py` | The adapter of any file of weights: explored and edited always, run and measured when its card and evaluation allow it. |
+| `network.py` | The network of a card: its layers one after another, or the module that a `.py` of its folder builds. |
+| `evaluation.py` | The classification evaluation of the 2D MLP. |
 | `results.py` | The shape of a result, the same for any network, and how two are compared. |
 | `blocks.py` | The model as nested blocks: groups the layers and folds the repeated ones. |
 | `llm.py` | Connection to the LLMs. |
@@ -43,6 +43,18 @@ Frontend in React and TypeScript (Vite). Backend in Python with FastAPI and PyTo
 | `jobs.py` | Long jobs with progress and cancellation. |
 | `problem.py` | Errors that are explained to the user, in both languages. |
 | `i18n.py` | Language of each request, from `Accept-Language`. |
+| `datasets.py` | Reads a data file and keeps validation, test and the two halves apart. |
+| `measuring.py` | The built-in tasks and the `evaluation.py`. |
+| `bench.py` | Puts together network, data and measure for what has to be computed. |
+| `runner.py`, `runner_child.py`, `processes.py` | The same in a process of its own, for code of the user, with a time limit. It is not a sandbox. |
+| `remote.py` | Measuring by a server. |
+| `evaluations.py`, `routes_evaluations.py` | The library of `data/evaluations`. |
+| `measures.py` | Measurements made after a version was saved, kept beside it. |
+| `allowed.py` | The servers the user has let weights be sent to. |
+
+## How measuring fits together
+
+The card says how the network is computed (`network.py`) and which evaluation measures it (`evaluations.py`). `generic.py` chooses what computes: a `Bench` in the app, a `Runner` if there is code of the user, or a `Remote` if the evaluation is a server. All three give the same [result](#results), which goes through `check_result`. Each one is marked with the fingerprints of network and evaluation, so results measured differently are not compared.
 
 ## Languages
 
@@ -69,7 +81,7 @@ Evaluating a version or a round gives the same shape for any network:
 | `split` | `val` or `test`. |
 | `metrics` | The value of each metric, by `id`. An old version may lack one. |
 | `examples` | If the network has them: `{id, ok, output}` for each one. `id` is its position in the split and `ok` says whether it is right. |
-| `views` | Data for the panels of the interface. In the 2D MLP, `{kind: "boundary", grid}`. |
+| `views` | Data for the panels of the interface: `table`, `lines`, `distribution`, `confusion` or `boundary`. |
 | `part` | The half of validation, if only one was measured: `explore` or `confirm`. |
 | `measured_with` | Fingerprints of the network and the evaluation. |
 
@@ -98,7 +110,7 @@ The core (`app.py`, `store.py`, `rounds.py`) only knows the interfaces in `adapt
 | `Adapter` member | What it is |
 |---|---|
 | `family`, `state`, `origin` | Name of the family, the weights, and where the model comes from (or `None`). |
-| `can` | Booleans: `run` (compute its output), `measure` (evaluate weights), `inspect` (look at its neurons), `examples` (results say how each example does) and `halves` (validation splits into `explore` and `confirm`). The 2D MLP can do all of them; a file of weights can neither run nor be measured. |
+| `can` | Booleans: `run` (compute its output), `measure` (evaluate weights), `inspect` (look at its neurons), `examples` (results say how each example does) and `halves` (validation splits into `explore` and `confirm`). The 2D MLP can do all of them; for a file of weights it depends on its card and evaluation. `on_demand` says that measuring takes its time, so it is done by a job. |
 | `structure()` | `family`, `inputs`, `layers`, `tree`, `flow`, `params` and `note`. `tree` nests the layers in blocks and `flow` is `series` or `unknown`: with `unknown` no arrows are drawn. |
 | `view()` | Fixed data that the views of its results need, by kind of view. The 2D MLP gives `boundary`, with `points` and `bounds`; `{}` if there is none. |
 | `evaluate(state, split, part)` | Yields progress and returns the [result](#results) for `val` or `test`. `part` is only given if `can.halves`. |
@@ -145,6 +157,12 @@ To add a family:
 | `POST /api/models/{name}/versions` | Saves a version. |
 | `GET /api/models/{name}/matrices/{ref}` | Piece of a proposed matrix. |
 | `GET /api/models/{name}/matrices/{ref}/map` | The same matrix by zones. |
+| `POST /api/models/{name}/versions/{vid}/measure` | Job that measures a version on the `splits` given. |
+| `POST /api/models/{name}/versions/{vid}/outside`, `DELETE .../outside/{key}` | Adds or deletes results measured outside. |
+| `GET /api/models/{name}/versions/{vid}/neurons` | The values of a layer on one validation example. |
+| `POST /api/models/{name}/endpoint/allow` | Allows sending the weights to the server of the evaluation. |
+| `GET /api/evaluations`, `POST /api/evaluations`, `POST /api/evaluations/inspect` | Lists evaluations, adds one, and says what uploaded files hold. |
+| `PUT`, `DELETE /api/evaluations/{id}`, `POST .../duplicate`, `GET .../download` | Edits, deletes, copies and downloads one. |
 | `GET /api/protocols` | List of protocols. |
 | `POST /api/protocols/inspect` | What an uploaded file contains. Saves and runs nothing. |
 | `POST /api/protocols` | Uploads a protocol. |

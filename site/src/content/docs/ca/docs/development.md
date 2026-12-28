@@ -18,6 +18,8 @@ $env:WEIGHTSPACE_DATA = "C:\temp\weightspace-check"   # després engega el backe
 python frontend/tests/check_ui.py http://localhost:8000  # des d'un altre
 ```
 
+Dos scripts més comproven parts de la interfície al navegador: `frontend/tests/check_views.py` (les vistes i l'exemple d'una neurona; no cal el backend) i `frontend/tests/check_measures.py` (mesurar qualsevol xarxa, amb un backend inventat). Cadascun diu a dalt com s'executa.
+
 Cada pull request passa els tests, recorre la interfície i la compila, amb la web (workflow `Tests`).
 
 ## Interfície amb recàrrega
