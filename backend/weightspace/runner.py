@@ -103,7 +103,10 @@ class Runner:
     # The methods of `Bench`.
 
     def info(self) -> dict[str, Any]:
-        info = _drain(self._call("info"))
+        return _drain(self.informing())
+
+    def informing(self) -> Generator[float, None, dict[str, Any]]:
+        info = yield from self._call("info")
         return {**info, "metrics": self.metrics} if self.metrics else info
 
     def evaluate(self, state, split: str, part: str | None = None) -> Generator[float, None, dict]:

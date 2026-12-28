@@ -106,3 +106,21 @@ def test_opening_a_model_with_old_results_runs_no_code(make, tmp_path, trained):
         p.unlink(missing_ok=True)
     m = get(make())
     assert m["versions"][1]["others"] and not ran.exists()
+
+
+def test_a_measurement_can_be_cancelled_while_the_code_loads(make, tmp_path, trained):
+    build(tmp_path, trained, code=True)
+    started = tmp_path / "started"
+    network = tmp_path / "models/ae/network.py"
+    network.write_text(f"import time\nopen({str(started)!r}, 'w').close()\ntime.sleep(300)\n" + network.read_text("utf-8"), "utf-8")
+    c = make()
+    before = threading.active_count()
+    j = c.post(f"{M}/versions/original/measure", json={"splits": ["val"]}).json()
+    end = time.monotonic() + 60
+    while not started.exists() and time.monotonic() < end:
+        time.sleep(0.05)
+    c.post(f"/api/jobs/{j['id']}/cancel")
+    end = time.monotonic() + 10
+    while any(t.name == f"job-{j['id']}" for t in threading.enumerate()) and time.monotonic() < end:
+        time.sleep(0.1)
+    assert not any(t.name == f"job-{j['id']}" for t in threading.enumerate())

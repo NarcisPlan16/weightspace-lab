@@ -54,6 +54,11 @@ class Bench:
                 "halves": bool(self.dataset and self.dataset.halves), "metrics": self.metrics,
                 "loss": bool(self.measurer and self.measurer.loss()), "notes": self.dataset.notes if self.dataset else []}
 
+    def informing(self) -> Generator[float, None, dict[str, Any]]:
+        """`info` for whoever is waiting for a measurement, as in `Runner`."""
+        yield 0.0
+        return self.info()
+
     def evaluate(self, state, split: str, part: str | None = None) -> Generator[float, None, dict]:
         """The measurer reports by calling, so it runs in a thread for this to be a generator."""
         measurer, forward = self._measurer(), self._forward(state)
