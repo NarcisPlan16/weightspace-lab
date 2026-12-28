@@ -124,3 +124,18 @@ def test_a_measurement_can_be_cancelled_while_the_code_loads(make, tmp_path, tra
     while any(t.name == f"job-{j['id']}" for t in threading.enumerate()) and time.monotonic() < end:
         time.sleep(0.1)
     assert not any(t.name == f"job-{j['id']}" for t in threading.enumerate())
+
+
+def test_a_run_does_not_compare_figures_of_two_evaluations(make, tmp_path, trained, fake):
+    build(tmp_path, trained, spec=SPEC + "[options]\nthreshold = 0.5\n")
+    c = make()
+    measure(c)
+    fake.reply = {"summary": "s", "edits": [{"statement": "2.bias[1] = 0.05", "reason": "r"}]}
+    auto = {"criteria": [{"metric": "mse", "target": 0}], "limits": {"rounds": 2, "stalled": None}}
+    pre = c.post(f"{M}/preview", json={"provider": "claude", "model": "m", "base": "original", "goal": "", "auto": auto})
+    assert pre.status_code == 200, pre.text
+    spec = tmp_path / "evaluations/rec/evaluation.toml"
+    spec.write_text(SPEC + "[options]\nthreshold = 0.001\n", "utf-8")  # Edited before the run starts.
+    run = c.post(f"/api/previews/{pre.json()['id']}/start").json()
+    run = settle(c, "run", run["id"])
+    assert run["reason"] == "error" and not any(x["val"] for x in run["rounds"]), run
