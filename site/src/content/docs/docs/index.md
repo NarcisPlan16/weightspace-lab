@@ -13,6 +13,7 @@ WeightSpace Lab is for exploring a model's weights, changing them by hand or wit
 3. [Measure your network](/weightspace-lab/docs/measure-your-network/): run it and see what a change does.
 4. [Weight explorer](/weightspace-lab/docs/weight-explorer/): inspect, edit, evaluate and save.
 5. [Iterate with an LLM](/weightspace-lab/docs/iterate-with-llm/): round by round or automatically.
+6. [Bring your own network](/weightspace-lab/docs/bring-your-own-network/): one example, from opening to exporting.
 
 For the code: [Internals](/weightspace-lab/docs/internals/) and [Development](/weightspace-lab/docs/development/).
 

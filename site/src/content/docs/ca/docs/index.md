@@ -13,6 +13,7 @@ WeightSpace Lab serveix per explorar els pesos d'un model, modificar-los a mà o
 3. [Mesura la teva xarxa](/weightspace-lab/ca/docs/measure-your-network/): executa-la i mira què fa un canvi.
 4. [Explorador de pesos](/weightspace-lab/ca/docs/weight-explorer/): inspeccionar, editar, avaluar i desar.
 5. [Iterar amb un LLM](/weightspace-lab/ca/docs/iterate-with-llm/): ronda a ronda o en automàtic.
+6. [Porta la teva xarxa](/weightspace-lab/ca/docs/bring-your-own-network/): un exemple, d'obrir-lo a exportar-lo.
 
 Per al codi: [Disseny intern](/weightspace-lab/ca/docs/internals/) i [Desenvolupament](/weightspace-lab/ca/docs/development/).
 
@@ -36,4 +37,4 @@ Per al codi: [Disseny intern](/weightspace-lab/ca/docs/internals/) i [Desenvolup
 | Xifra coneguda | Un resultat dels pesos originals que coneixes, per comprovar que la xarxa es calcula bé. |
 | Millora | Una llista de canvis de pesos en esborrany. El nom diu què es busca: si ho aconsegueix, ho diu l'avaluació. |
 | Versió | Una millora avaluada i desada, amb un pare i la seva avaluació. |
-| Avaluació | El que mesura una xarxa (una tasca i les seves dades, un `evaluation.py` o un servidor), i també el resultat a validació o a test. |
+| Avaluació | El que mesura una xarxa (una tasca i les seves dades, un `evaluation.py` o un servidor), i també el resultat a validació o a prova. |

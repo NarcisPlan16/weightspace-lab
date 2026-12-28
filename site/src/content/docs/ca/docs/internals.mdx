@@ -28,6 +28,7 @@ Frontend en React i TypeScript (Vite). Backend en Python amb FastAPI i PyTorch. 
 | `llm.py` | Connexió amb els LLM. |
 | `protocol.py` | Què és un protocol, la conversa d'una ronda i la validació d'una proposta. |
 | `context.py` | El que un protocol pot saber d'una ronda, i els camps de les plantilles. |
+| `telling.py` | El que s'explica a l'LLM d'un model obert d'un fitxer: la tasca, per blocs si és gran, els exemples d'exploració i l'efecte d'una millora, mètrica a mètrica. |
 | `template.py` | Els protocols escrits com a `protocol.md`. |
 | `worker.py`, `child.py` | Executen cada funció d'un `protocol.py` en un procés propi, amb un límit de temps. No hi ha aïllament. |
 | `library.py` | Els protocols que hi ha: el de per defecte (`protocols/default`) i els de `data/protocols`. Duplicar, baixar i pujar. |
@@ -43,7 +44,7 @@ Frontend en React i TypeScript (Vite). Backend en Python amb FastAPI i PyTorch. 
 | `jobs.py` | Feines llargues amb progrés i cancel·lació. |
 | `problem.py` | Errors que s'expliquen a l'usuari, en els dos idiomes. |
 | `i18n.py` | Idioma de cada petició, a partir de `Accept-Language`. |
-| `datasets.py` | Llegeix un fitxer de dades i separa validació, test i les dues meitats. |
+| `datasets.py` | Llegeix un fitxer de dades i separa validació, prova i les dues meitats. |
 | `measuring.py` | Les tasques incorporades i l'`evaluation.py`. |
 | `bench.py` | Ajunta xarxa, dades i mesura per al que s'ha de calcular. |
 | `runner.py`, `runner_child.py`, `processes.py` | El mateix en un procés a part, per al codi de l'usuari, amb temps màxim. No hi ha aïllament. |

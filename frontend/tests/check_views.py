@@ -76,7 +76,7 @@ def serve(page, asked):
         if parts == ["models"]:
             return route.fulfill(json=list(models))
         if parts == ["version"]:
-            return route.fulfill(json={"version": "0.5.0"})
+            return route.fulfill(json={"version": "0.6.0"})
         if parts[0] == "models" and len(parts) == 2:
             return route.fulfill(json=models[parts[1]])
         if parts[-1] == "run":

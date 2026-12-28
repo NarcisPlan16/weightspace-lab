@@ -67,8 +67,8 @@ Fields are replaced once, by name. Nothing in a template is run.
 | `{{task}}` | What the network does: inputs, outputs and how it is computed. | |
 | `{{weights}}` | The current weights, as integers with one scale per matrix. With queries and trials, if they take more tokens than the threshold, a summary of the network instead. | `digits`, from 1 to 9 (default 3). `only`, parameter names separated by commas and no spaces, such as `only=capa2.weight,capa2.bias`. |
 | `{{stats}}` | Figures for each parameter. | |
-| `{{influential}}` | The most influential neurons on the misclassified points. | |
-| `{{examples}}` | Correct predictions on validation, misclassified points and a sample of correct ones. | |
+| `{{influential}}` | The most influential neurons on the misclassified points or, in a network opened from a file, on the wrong or worst exploration examples. | |
+| `{{examples}}` | Figures on validation and some examples: for the 2D MLP, correct predictions, misclassified points and a sample of correct ones. See [what is sent](/weightspace-lab/docs/iterate-with-llm/#what-the-llm-is-sent). | |
 | `{{best}}` | The evaluated patch to start from, and its effect. Empty in the first round. | |
 | `{{last}}` | The last attempt, if it did not improve. | |
 | `{{discarded}}` | The weights you discarded. | |
@@ -152,8 +152,11 @@ The function you do not define is done by `protocol.md`. `protocol.md` is still 
 | `ctx.criteria` | The criteria of the automatic iteration, or `""`. |
 | `ctx.error` | Why the last reply was not valid, or `""`. |
 | `ctx.layers` | The layers: `id`, `name`, `type`, `inputs`, `outputs`, `activation` and more. |
-| `ctx.metrics` | The value of each metric with the starting weights: `accuracy`, `recall0`, `recall1`, `loss` and `broken`. |
-| `ctx.examples` | Validation points: `{"x": [a, b], "class": 0, "predicted": 1}`. Only the exploration half with queries and trials. |
+| `ctx.task` | From the card: `name`, `task`, `description` and `inputs`. |
+| `ctx.metric_info` | For each metric: `id`, `label`, `unit`, `better` (`max` or `min`), `min` and `max` (`None` if there is no limit). |
+| `ctx.blocks` | The layers nested in blocks: each has `id`, `name`, `kind`, `params` and, where they apply, `children` or `layer`. `None` unless there are more than 30 layers. |
+| `ctx.metrics` | The value of each metric with the starting weights, by id. For the 2D MLP, `accuracy`, `recall0`, `recall1`, `loss` and `broken`. |
+| `ctx.examples` | Validation examples that may be seen, at most 200, the worst first: `id`, `x` (at most 64 values), `target`, `output`, `error` and `ok`, each key only where it is known. Only the exploration half when there are halves. For the 2D MLP, points `{"x": [a, b], "class": 0, "predicted": 1}`, and only exploration with queries and trials. |
 | `ctx.best` | The evaluated patch to start from, or `None`: `statements`, `changes` (`param`, `index`, `before`, `after`, `author`), `metrics` and `effect`. A whole matrix only says that it is new; `ctx.field("best")` also writes its values. |
 | `ctx.previous` | The last attempt that did not improve, like `best`, or `None`. |
 | `ctx.history` | Earlier rounds, each like `best`. |
@@ -168,6 +171,8 @@ The function you do not define is done by `protocol.md`. `protocol.md` is still 
 | `ctx.trial(statements)` | The same for trying statements without keeping them. |
 
 `reply_format` is not available through `ctx.field`.
+
+In a network opened from a file, the tools speak of examples and not of points: `activations` takes `layer` and `examples`, a list of up to 8 exploration indices. In the 2D MLP it takes `points`. Read the names of the arguments in `ctx.tools`. In a layer with more than two dimensions, a neuron is an output channel. `top_neurons` offers `error_influence` only if the evaluation has a loss.
 
 With a network that is not [measured](/weightspace-lab/docs/measure-your-network/), `ctx.metrics` is `{}`, `ctx.examples` is `[]`, the `metrics` of `best`, `previous` and `history` are `{}`, and `ctx.tools` has nothing that measures. Do not count on any of them. In `ctx.layers`, `inputs` and `outputs` can be `None` and `activation` empty.
 

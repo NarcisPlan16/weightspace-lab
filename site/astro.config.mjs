@@ -37,6 +37,7 @@ export default defineConfig({
             'docs/installation',
             'docs/open-your-network',
             'docs/measure-your-network',
+            'docs/bring-your-own-network',
             'docs/weight-explorer',
             'docs/iterate-with-llm',
             'docs/protocols',
