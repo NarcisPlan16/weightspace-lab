@@ -62,7 +62,7 @@ class Context:
     - `blocks`: the layers nested in blocks, each {"id", "name", "kind", "params", "children"?, "layer"?}. None unless there are
       more than 30 layers.
     - `examples`: at most 200 of those that may be seen, the worst first: {"id", "x" (at most 64 values), "target", "output",
-      "error", "ok"}, each key only where it is known. Those of the built-in 2D MLP are {"x", "class", "predicted"}.
+      "error", "ok"}, each key only where it is known; "id" is the number that the texts and `activations` use. Those of the built-in 2D MLP are {"x", "class", "predicted"}.
     """
 
     def __init__(self, data, weights):

@@ -50,7 +50,7 @@ def layer_lines(found: dict[str, Any]) -> list[str]:
         return out
 
     out = walk(found["tree"], 0)
-    return out if len(out) <= LINES else [*out[:LINES], f"… {len(out) - LINES} more lines are not listed: ask with stats."]
+    return out if len(out) <= LINES else [*out[:LINES], f"… {len(out) - LINES} more lines are not listed."]
 
 
 def _moved(before: float, after: float, metric: dict[str, Any]) -> str:
@@ -148,7 +148,7 @@ class Telling:
         """The number is the one that the tool `activations` takes, where the network can be looked into."""
         known = seen.get(i)
         said = [f"{k} {x[k]:.4g}" if isinstance(x[k], float) else f"{k} {x[k]}" for k in ("output", "error") if x and k in x]
-        return (f"- example {known['point'] if known else i}" + (f" {known['line']}" if known else "")
+        return (f"- example {known['point'] if known else i}" + (f" {known['line']}" if known and known["line"] else "")
                 + (f" -> {', '.join(said)}" if said else "") + (" (wrong)" if x and x.get("ok") is False else ""))
 
     def _examples_of(self, detail: Result) -> list[dict[str, Any]]:
@@ -185,8 +185,9 @@ class Telling:
         if marks := [x["ok"] for x in result.get("examples") or [] if "ok" in x]:
             out.append(f"{sum(marks)} correct out of {len(marks)} examples.")
         told, failed = self._narrated(detail)
-        if told is not None:
-            return "\n".join([*out, told])
+        if told is not None:  # It was given the exploration half only, and the figures above are of all validation.
+            apart = self.can.halves and result.get("part") != "explore"
+            return "\n".join([*out, *(["About the exploration half:"] if apart else []), told])
         if failed:
             out.append("(The description written by the evaluation failed: this is the standard one.)")
         worst = self._examples_of(detail)[:SHOWN]
@@ -195,7 +196,8 @@ class Telling:
                  [self._line(i, None, seen) for i in list(seen)[:SHOWN]])
         if lines:
             which = "exploration examples" if self.can.halves else "examples"
-            out += [f"Some {which}{', the worst first' if worst else ''}:", *lines]
+            ordered = any(x.get("ok") is False or "error" in x for x in worst)
+            out += [f"Some {which}{', the worst first' if ordered else ''}:", *lines]
         groups = self._by_group(detail.get("examples") or [])
         if groups and self.can.halves:
             groups[0] = "By group, exploration half:"
@@ -213,7 +215,8 @@ class Telling:
         elif seen:  # An evaluation.py may number its examples as it likes: those that are of no example here are left out.
             found = [x for x in found if x["id"] in seen]
         return [{**{k: v for k in ("x", "target") if (v := seen.get(x["id"], {}).get(k)) is not None},
-                 **{k: x[k] for k in ("id", "output", "error", "ok") if k in x}} for x in found]
+                 **{k: x[k] for k in ("output", "error", "ok") if k in x},
+                 "id": seen[x["id"]]["point"] if x["id"] in seen else x["id"]} for x in found]  # The number that the texts and tools use.
 
     # What a patch changes.
 
@@ -261,7 +264,10 @@ class Telling:
         if changed := self._changed(base, result):
             out.append(f"Examples: {len(changed[0])} fixed, {len(changed[1])} broken.")
         before, after = (self._detail(x) for x in detail or (base, result))
-        return "\n".join([*out, *self._examples_changed(before, after)])
+        lines = self._examples_changed(before, after)
+        if lines and self.can.halves and result.get("part") != "explore":  # The figures and counts above are of all validation.
+            lines.insert(0, "Of the exploration half:")
+        return "\n".join([*out, *lines])
 
     def _examples_changed(self, base: Result, result: Result) -> list[str]:
         """Which exploration examples are fixed and broken or, without marks, whose error changed the most."""

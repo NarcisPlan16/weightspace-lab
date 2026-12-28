@@ -89,6 +89,10 @@ class Tools:
             {"statements": "List of statements such as `name[0:3, 2] *= 0.5`, `name[1] = -35` or `name[0:2] += [1, 2]`. "
                            "Each call starts again from the current weights."})
 
+    def known(self, result: dict[str, Any]) -> None:
+        """The measurement of the current weights, where someone already has it."""
+        self._before = result
+
     @property
     def _part(self) -> dict[str, str]:
         """Asked before each measurement: the files of a model may change while it is open."""
@@ -315,7 +319,10 @@ class Tools:
             self._before = self._measure(self.state)
         before, result = self._before, self._measure(after)
         if self.telling:  # The effect already lists every metric.
-            return "\n".join([*lines, self.adapter.llm_effect(before, result)])
+            effect = self.adapter.llm_effect(before, result)
+            if any(self.state[k] is not self.base[k] for k in self.base):  # With what was set by hand.
+                effect = effect.replace("with the starting weights -> with the patch", "before these statements -> after them", 1)
+            return "\n".join([*lines, effect])
         lines.append("Exploration metrics, before -> after:" if self._part else "Validation metrics, before -> after:")
         lines += [f"{m['id']}: {_num(score(m['id'], before, before))} -> "
                   f"{_num(score(m['id'], before, result))}" for m in self.adapter.metrics()]
