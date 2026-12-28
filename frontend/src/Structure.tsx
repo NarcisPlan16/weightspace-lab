@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { type DraftOp, type Layer, type Model } from './api'
 import Blocks, { everyNeuron, type At } from './Blocks'
 import { grouped, t } from './i18n'
-import { changedIn, de, plural, type Changed, type Draft } from './model'
+import { activationOf, assumedNote, changedIn, de, plural, sizeOf, type Changed, type Draft } from './model'
 import Network, { WeightLegend, whole } from './Network'
 
 
@@ -28,11 +28,13 @@ export default function Structure({ model, version, draft, changed, against, lay
         </div>
         {small && <label className="check"><input type="checkbox" checked={open} onChange={e => setOpen(e.target.checked)} />{t('Neurons and connections', 'Neurones i connexions')}</label>}
       </div>
-      {small ? <div className="diagram" data-network={open}>
+      {small && layers.some(l => l.activation && l.source === 'assumed') && <p className="muted small">{assumedNote()}</p>}
+      {!layers.length ? <p className="note">{t('This model has no layers to show.', 'Aquest model no té capes per mostrar.')}</p>
+        : small ? <div className="diagram" data-network={open}>
         <div className="layers" style={cols}>
           <div className="layer input">
             <strong>{t('Input', 'Entrada')}</strong>
-            <span>{inputs.length} {t('values', 'valors')}: {inputs.join(', ')}</span>
+            <span>{inputs.length || layers[0].inputs} {t('values', 'valors')}{inputs.length > 0 && `: ${inputs.join(', ')}`}</span>
           </div>
           {layers.map(l => {
             const n = changedIn(l, changed)
@@ -41,9 +43,9 @@ export default function Structure({ model, version, draft, changed, against, lay
                 <ArrowRight className="flow" size={16} aria-hidden />
                 <button className="layer-main" aria-pressed={layer === l.id} onClick={() => onSelect(l)} onDoubleClick={() => onOpen(l)}>
                   <strong>{l.name}</strong>
-                  <span>{l.type}, {l.inputs} → {l.outputs}</span>
+                  <span>{l.type}, {sizeOf(l)}</span>
                   <span>{l.size} {t('parameters', 'paràmetres')}</span>
-                  <span>{t('Activation', 'Activació')} {l.activation}</span>
+                  {l.activation && <span>{t('Activation', 'Activació')} {activationOf(l)}</span>}
                 </button>
                 {n > 0 && <span className="badge"><Pencil size={12} aria-hidden />{t(plural(n, 'weight changed', 'weights changed'), plural(n, 'pes canviat', 'pesos canviats'))}</span>}
                 <button className="link" onClick={() => onOpen(l)}>{t('Open the matrix', 'Obre la matriu')}<span className="sr"> {t('of', 'de')} {l.name}</span></button>
