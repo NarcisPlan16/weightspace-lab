@@ -208,6 +208,8 @@ class Measurer:
             raw, where = self._builtin(forward, data, split, progress, True), ("Result", "Resultat")
         if isinstance(raw.get("examples"), list):
             raw["examples"] = raw["examples"][:MAX_EXAMPLES]
+            if self.code and data:
+                raw["examples"] = _numbered(raw["examples"], data.ids)
         # A built-in task leaves out the figures that these examples cannot give, such as the hits of a class that is not there.
         declared = self.metrics
         if not self.code:
@@ -256,8 +258,11 @@ class Measurer:
                 bad = (~torch.isfinite(got.reshape(len(got), -1))).any(1)
                 if bad.any():
                     en, ca = name(start + int(bad.nonzero()[0]))
-                    raise Problem(f"With these weights the network gives values that are not finite for {en}: it cannot be evaluated.",
-                                  f"Amb aquests pesos, la xarxa dona valors no finits per a {ca}: no es pot avaluar.", 422)
+                    problem = Problem(f"With these weights the network gives values that are not finite for {en}: it cannot be evaluated.",
+                                      f"Amb aquests pesos, la xarxa dona valors no finits per a {ca}: no es pot avaluar.", 422)
+                    # Which example it is may say something of the confirmation half: only the user is told.
+                    problem.told = "With these weights the network gives values that are not finite: it cannot be evaluated."
+                    raise problem
                 out.append(got)
                 progress(share * min(1.0, (start + len(piece)) / len(x)))
         return torch.cat(out)
@@ -513,12 +518,21 @@ class Measurer:
         out = [f"x={_short(data.x[i])}"] if data.x[i].numel() <= SHORT else []
         if data.y is not None:
             if self.task == "classification" and not self.code:
-                out.append(f"class={self._class_name(int(data.y[i].item()))}")
+                c = int(data.y[i].item())
+                out.append(f"class={self._class_name(c)}" + (f" ({c})" if self.dataset.classes else ""))  # The output is the number.
             elif self.options.get("labels"):
                 out.append(f"label={_short(data.y[i])}")
             else:
                 out.append(f"target={_short(data.y[i])}")
         return ", ".join(out)
+
+
+def _numbered(examples: list, ids: list[int]) -> list:
+    """An evaluation.py that numbers the examples it was given by their place (0, 1…) means these ids: on a half they differ."""
+    given = [x.get("id") if isinstance(x, dict) else None for x in examples]
+    if not all(type(i) is int and 0 <= i < len(ids) for i in given) or set(given) <= set(ids):
+        return examples
+    return [{**x, "id": ids[x["id"]]} for x in examples]
 
 
 def _short(t: torch.Tensor, most: int = SHORT) -> str:

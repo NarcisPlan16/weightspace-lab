@@ -542,8 +542,15 @@ class Generic(Telling):
     def _look(self, method: str, *args: Any) -> Any:
         """What the tools of an LLM look at."""
         try:
-            return getattr(self._inside(), method)(*args)
+            evaluation = self._measuring()
+            try:
+                bench = self._built_bench(evaluation)
+            except Problem as e:
+                raise self._unread(e)
+            return getattr(bench, method)(*args)
         except Problem as e:
+            if e.told:
+                raise
             raise self._private(e, self._usable())
 
     def exploration(self) -> tuple[torch.Tensor, list[str]]:

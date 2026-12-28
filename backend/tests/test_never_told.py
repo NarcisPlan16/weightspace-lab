@@ -79,7 +79,39 @@ def request(ctx):
     data = {k: v for k, v in ctx.__dict__.items() if k != "weights"}
     data["more"] = [ctx.task, ctx.metric_info, ctx.blocks]
     data["fields"] = {name: ctx.field(name) for name in FIELDS}
+    data["more_fields"] = [ctx.field("weights", digits=9, only="2.bias"), ctx.field("history", rounds=1000)]
     return Request(messages=json.dumps(data))
+
+
+def reply(ctx, answer):
+    said = json.loads(answer.text)
+    if said.get("action", "propose") == "propose":
+        return Proposal(statements=[e["statement"] for e in said["edits"]])
+    out = []
+    if not ctx.messages[:-1] or "queried" not in ctx.messages[-2]["content"]:  # Once, every tool on every exploration example.
+        asked = [("activations", {"layer": "0", "examples": list(range(at, min(at + 8, 20)))}) for at in (0, 8, 16)]
+        asked += [("top_neurons", {"layer": "0", "by": "error_influence"}), ("stats", {"target": "2"}), ("read", {"param": "2.weight"})]
+        out = [ctx.query(*x) for x in asked]
+    if said["action"] == "look":
+        out.append(ctx.query(said["tool"], json.loads(said["args"])))
+    else:
+        out.append(ctx.trial([e["statement"] for e in said["edits"]]))
+    data = {k: v for k, v in ctx.__dict__.items() if k not in ("weights", "messages")}  # What it knows, sent whole.
+    return Ask(json.dumps({"queried": out, "data": data, "fields": [ctx.field(n) for n in FIELDS]}))
+"""
+# The network of the card in Python, printing what it is given. `build` is called again when the files change.
+NET = """import torch
+from torch import nn
+
+
+class Net(nn.Sequential):
+    def forward(self, x):
+        print("PRINTED", x.tolist())
+        return super().forward(x)
+
+
+def build():
+    return Net(nn.Linear(6, 3), nn.Tanh(), nn.Linear(3, 6))
 """
 
 
@@ -133,7 +165,10 @@ def build(root, data, kind):
     torch.manual_seed(1)
     net = nn.Sequential(nn.Linear(6, 3), nn.Tanh(), nn.Linear(3, 6))
     torch.save(net.state_dict(), folder / "ae.pt")
-    (folder / "model.toml").write_text(CARD, "utf-8")
+    if kind == "network":
+        (folder / "net.py").write_text(NET, "utf-8")
+    (folder / "model.toml").write_text(CARD if kind != "network" else
+                                       CARD.split("[network]")[0] + '[network]\nkind = "python"\nentry = "net.py:build"\n', "utf-8")
     if kind == "endpoint":
         (evaluation / "evaluation.toml").write_text('format = 1\nname = "Rec"\n[endpoint]\nurl = "http://127.0.0.1:1"\n', "utf-8")
     else:
@@ -142,7 +177,7 @@ def build(root, data, kind):
     if kind in ("describe", "fails"):
         (evaluation / "evaluation.py").write_text(CODE + (DESCRIBE if kind == "describe" else FAILS), "utf-8")
     (root / "protocols/dump").mkdir(parents=True)
-    (root / "protocols/dump/protocol.md").write_text("---\nname: dump\nreply: statements\n---\n# User\nunused\n", "utf-8")
+    (root / "protocols/dump/protocol.md").write_text("---\nname: dump\nreply: statements\ntools: optional\n---\n# User\nunused\n", "utf-8")
     (root / "protocols/dump/protocol.py").write_text(DUMP, "utf-8")
 
 
@@ -212,7 +247,7 @@ def converse(c, fake, protocol, tools, bias):
     return sent + fake.sent
 
 
-@pytest.mark.parametrize("kind", ["builtin", "describe", "fails", "endpoint"])
+@pytest.mark.parametrize("kind", ["builtin", "describe", "fails", "endpoint", "network"])
 def test_no_hidden_value_reaches_the_llm(tmp_path, monkeypatch, kind):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "clau-de-prova")
     data = arrays()
@@ -220,7 +255,10 @@ def test_no_hidden_value_reaches_the_llm(tmp_path, monkeypatch, kind):
     if kind == "endpoint":
         server(monkeypatch, set(Dataset(data)._parts["confirm"]))
     fake = Provider()
-    c = TestClient(create_app(tmp_path, LLM(DEFAULTS, httpx.MockTransport(fake))), headers={"Accept-Language": "en"})
+    def app():
+        return TestClient(create_app(tmp_path, LLM(DEFAULTS, httpx.MockTransport(fake))), headers={"Accept-Language": "en"})
+
+    c = app()
     done(c, post(c, f"{M}/versions/original/measure", {"splits": ["val", "test"]}))
     bias = float(torch.load(tmp_path / "models/ae/ae.pt", weights_only=True)["2.bias"][0])
     forbidden = [*FORBIDDEN, *(hidden_figures(tmp_path) if kind == "builtin" else ())]
@@ -231,10 +269,54 @@ def test_no_hidden_value_reaches_the_llm(tmp_path, monkeypatch, kind):
             found = [(x, text[max(0, text.find(x) - 200):text.find(x) + 40]) for x in forbidden if x in text]
             assert not found, (protocol, bool(tools), found[:2])
             everything += text
+    # Started again, with what was kept of the runs; and then with the evaluation edited.
+    for edit in (False, True):
+        if edit:
+            path = tmp_path / "evaluations/rec/evaluation.toml"
+            written = path.read_text("utf-8")
+            path.write_text(written.replace("0.5", "0.6") if "0.5" in written else written + "\n# edited\n", "utf-8")
+        c = app()
+        if edit:  # A version has to be measured again with it.
+            done(c, post(c, f"{M}/versions/original/measure", {"splits": ["val", "test"]}))
+        text = json.dumps(converse(c, fake, "dump", {"queries": 20, "trials": 5}, bias), ensure_ascii=False)
+        assert not [x for x in forbidden if x in text], edit
     if kind == "describe":
         assert "DESCRIBED" in everything and SEEN in everything
     elif kind == "fails":
         assert "failed: this is the standard one" in everything
         assert any("SECRET-RAISED" in str(n) for n in c.get(M).json()["notes"])  # The user is told all of it.
-    elif kind == "builtin":
+    elif kind in ("builtin", "network"):
         assert "Some exploration examples" in everything and "error_influence" in everything
+
+
+def test_a_data_file_broken_in_the_middle_of_a_conversation_is_not_quoted(tmp_path, monkeypatch):
+    """The built-in evaluation loads its data again when it changes, and what is wrong with a file quotes its rows."""
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "clau-de-prova")
+    data = arrays()
+    build(tmp_path, data, "builtin")
+    folder = tmp_path / "evaluations/rec"
+
+    def write(broken=False):
+        rows = ["x0,x1,x2,x3,x4,x5,split"]
+        for split in ("val", "test"):
+            for i, x in enumerate(data[f"x_{split}"].tolist()):
+                rows.append(",".join([*(["SECRET-77"] if broken and split == "test" and not i else [str(x[0])]), *map(str, x[1:]), split]))
+        (folder / "data.csv").write_text("\n".join(rows) + "\n", "utf-8")
+
+    write()
+    (folder / "evaluation.toml").write_text('format = 1\nname = "Rec"\ntask = "reconstruction"\ndata = "data.csv"\n', "utf-8")
+    fake = Provider()
+
+    def answer(request):
+        if not fake.sent:
+            write(broken=True)
+        return fake(request)
+
+    c = TestClient(create_app(tmp_path, LLM(DEFAULTS, httpx.MockTransport(answer))), headers={"Accept-Language": "en"})
+    done(c, post(c, f"{M}/versions/original/measure", {"splits": ["val", "test"]}))
+    for query in (look("activations", layer="0", examples=[0]), look("top_neurons", layer="0", by="error_influence"), trial(PATCH)):
+        write()
+        fake.replies, fake.sent[:] = [query, step("propose", statements=[PATCH])], []
+        body = {"provider": "claude", "model": "m", "base": "original", "goal": "Lower mse", "tools": {"queries": 5, "trials": 5}}
+        done(c, post(c, f"/api/previews/{post(c, f'{M}/preview', body)['id']}/send"))
+        assert "Error: " in json.dumps(fake.sent) and "SECRET" not in json.dumps(fake.sent)
