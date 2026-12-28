@@ -43,13 +43,18 @@ export function BeforeAfter({ model, version, param, matrix, bias }: { model: st
 }
 
 interface Props {
-  model: string; version: string; param: string; bias?: boolean; title: string; changed: Changed; draft: Draft
+  model: string; version: string; param: string; title: string; changed: Changed; draft: Draft
+  /** What the only column of a vector holds; a matrix has none. */
+  column?: string
+  /** The one that gets the focus on entering the layer. */
+  main: boolean
   /** The cell to come back to, as `data-cell`. */
   back: string | null
   onOpen: (row: number, col: number) => void
 }
 
-export default function Heatmap({ model, version, param, bias, title, changed, draft, back, onOpen }: Props) {
+export default function Heatmap({ model, version, param, column, main, title, changed, draft, back, onOpen }: Props) {
+  const vector = column !== undefined
   const [got, setGot] = useState<{ of: string; m: MapData } | null>(null)
   const [error, setError] = useState('')
   const [cur, setCur] = useState<[number, number]>(() => back?.startsWith(`${param}:`) ? back.slice(param.length + 1).split(',').map(Number) as [number, number] : [0, 0])
@@ -76,7 +81,7 @@ export default function Heatmap({ model, version, param, bias, title, changed, d
     marks.set(id, (marks.get(id) ?? 0) + 1)
   }
   const strongest = top(m)
-  const where = (i: number, j: number) => `${range('row', m.rows[i], m.rows[i + 1])}, ${bias ? t('bias', 'biaix') : range('col', m.cols[j], m.cols[j + 1]).toLowerCase()}`
+  const where = (i: number, j: number) => `${range('row', m.rows[i], m.rows[i + 1])}, ${column ?? range('col', m.cols[j], m.cols[j + 1]).toLowerCase()}`
   const text = (i: number, j: number) => {
     const n = marks.get(`${i},${j}`)
     return `${where(i, j)}: ${t('mean', 'mitjana')} ${fmt(m.mean[i][j])}, ${t('largest absolute value', 'màxim absolut')} ${fmt(m.peak[i][j])}${n ? `. ${t(plural(n, 'weight changed', 'weights changed'), plural(n, 'pes canviat', 'pesos canviats'))}` : ''}`
@@ -94,13 +99,13 @@ export default function Heatmap({ model, version, param, bias, title, changed, d
     grid.current?.querySelector<HTMLElement>(`[data-cell="${param}:${to}"]`)?.focus()
   }
   return (
-    <section className="heat" data-bias={bias}>
-      <h3>{title} <span className="muted">{bias ? grouped(m.shape[0]) : `${grouped(m.shape[0])} × ${grouped(m.shape[1])}`}</span></h3>
+    <section className="heat" data-vector={vector} data-main={main || undefined}>
+      <h3>{title} <span className="muted">{vector ? grouped(m.shape[0]) : `${grouped(m.shape[0])} × ${grouped(m.shape[1])}`}</span></h3>
       <p className="readout">{text(...at)}.</p>
       <button className="btn" onClick={() => open(...at)}>{t('Open the zone', 'Obre la zona')}<span className="sr">: {where(...at)}</span></button>
       <div className="scroll">
         <div ref={grid} className="cells" role="grid" data-cells aria-label={t(`Map of ${title.toLowerCase()}. Each cell is a zone of the matrix.`, `Mapa de ${title.toLowerCase()}. Cada casella és una zona de la matriu.`)}
-          style={{ gridTemplateColumns: `repeat(${nc}, minmax(11px, ${bias ? 22 : Math.max(22, Math.min(40, 320 / nc))}px))` }}>
+          style={{ gridTemplateColumns: `repeat(${nc}, minmax(11px, ${vector ? 22 : Math.max(22, Math.min(40, 320 / nc))}px))` }}>
           {m.mean.map((row, i) => (
             <div key={i} role="row">
               {row.map((v, j) => {

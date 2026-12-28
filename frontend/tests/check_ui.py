@@ -23,8 +23,8 @@ import torch
 from weightspace.adapters import EXAMPLE, MLP2D
 from weightspace import matrices
 from weightspace.blocks import outline
-from weightspace.edits import whole
-from weightspace.maps import summarise
+from weightspace.edits import apply_ops, whole
+from weightspace.maps import differences, summarise
 
 SHOTS = Path(__file__).parent / "shots"
 
@@ -87,11 +87,18 @@ def make_data(data):
     torch.save(base.with_network(layers, weights([2, 8, 6, 1]), "Test MLP from a proposal.", proposed_origin(base, layers)), data / "models" / "proposed.pt")
 
 
+def sample_layer(i, kind, a, b, act="none", roles=("weight", "bias")):
+    """A layer of a served sample. The weights of a normalization are a vector, like its biases."""
+    shapes = {"weight": [b] if kind == "LayerNorm" else [b, a], "bias": [b]}
+    params = [{"name": f"{i}.{r}", "role": r, "shape": shapes[r]} for r in roles]
+    return {"id": i, "name": i.rsplit(".", 1)[-1], "type": kind, "inputs": a, "outputs": b, "activation": act,
+            "size": sum(torch.Size(p["shape"]).numel() for p in params), "params": params}
+
+
 def transformer():
-    """A sample of 12 blocks, only served to the browser."""
+    """A sample of 12 blocks."""
     def layer(i, a, b, act="none"):
-        return {"id": i, "name": i.rsplit(".", 1)[-1], "type": "Linear", "inputs": a, "outputs": b, "activation": act,
-                "params": a * b + b, "weight": f"{i}.weight", "bias": f"{i}.bias"}
+        return sample_layer(i, "Linear", a, b, act)
     layers = [layer("embed", 512, 256)]
     for n in range(12):
         layers += [layer(f"layers.{n}.attn.qkv", 256, 768), layer(f"layers.{n}.attn.proj", 768, 256),
@@ -104,41 +111,61 @@ def transformer():
     return layers, tree
 
 
+def samples():
+    """The models only served to the browser: the names of their inputs, their layers, their tree and how these connect."""
+    dense = sample_layer("dense", "Linear", 4, 3, "relu", roles=("weight",))  # Without bias.
+    head = sample_layer("head", "Linear", 3, 2)
+    bare, normalised = [dense, head], [dense, sample_layer("norm", "LayerNorm", 3, 3), head]
+    return {"transformer": ([f"t{i}" for i in range(512)], *transformer(), "unknown"),
+            "unbiased": (list("abcd"), bare, outline(bare, "series"), "series"),
+            "normalised": (list("abcd"), normalised, outline(normalised, "series"), "series")}
+
+
 def mock(page, base):
-    """Serves the sample as one more model, from the answers of the example one."""
-    layers, tree = transformer()
+    """Serves the samples as more models, from the answers of the example one."""
     real = json.load(urlopen(base + "/api/models/mlp-2d"))
     original = real["versions"][0]
     changed = {"id": "v1", "name": "Version 1", "parent": "original", "created": None, "evaluation": original["evaluation"],
                "changes": [{"param": "layers.4.mlp.down.weight", "index": [2, 900], "before": 0.1, "after": 7.0,
                             "author": "manual", "proposed": None, "reason": ""}]}
-    info = {**copy.deepcopy(real), "name": "transformer", "sha256": "t" * 64, "origin": None, "versions": [original, changed],
-            "structure": {"inputs": [f"t{i}" for i in range(512)], "layers": layers, "tree": tree,
-                          "flow": "unknown", "params": sum(x["params"] for x in layers), "note": "Sample with random weights."}}
-    shapes = {x[k]: (x["outputs"], x["inputs"]) if k == "weight" else (x["outputs"],) for x in layers for k in ("weight", "bias")}
+    served, shapes = {}, {}
+    for name, (inputs, layers, tree, flow) in samples().items():
+        served[name] = {**copy.deepcopy(real), "name": name, "sha256": name[0] * 64, "origin": None,
+                        "versions": [original, changed] if name == "transformer" else [original],
+                        "structure": {"inputs": inputs, "layers": layers, "tree": tree, "flow": flow,
+                                      "params": sum(x["size"] for x in layers), "note": "Sample with random weights."}}
+        shapes[name] = {p["name"]: tuple(p["shape"]) for x in layers for p in x["params"]}
     cache = {}
 
-    def tensor(vid, name):
-        if (vid, name) not in cache:
+    def tensor(model, vid, name):
+        if (model, vid, name) not in cache:
             g = torch.Generator().manual_seed(sum(map(ord, name)))
-            t = torch.randn(shapes[name], generator=g) * 0.2
+            t = torch.randn(shapes[model][name], generator=g) * 0.2
             if vid == "v1" and name == "layers.4.mlp.down.weight":
                 t[2, 900] = 7.0
-            cache[vid, name] = t
-        return cache[vid, name]
+            cache[model, vid, name] = t
+        return cache[model, vid, name]
 
     def handle(route):
         url = urlparse(route.request.url)
         parts = url.path.split("/")[2:]
         if parts == ["models"]:
-            return route.fulfill(json=[*json.load(urlopen(base + "/api/models")), "transformer"])
-        if parts == ["models", "transformer"]:
-            return route.fulfill(json=info)
+            return route.fulfill(json=[*json.load(urlopen(base + "/api/models")), *served])
+        model = parts[1]
+        if len(parts) == 2:
+            return route.fulfill(json=served[model])
         if parts[-1] == "run":
             return route.fulfill(json=None)
+        if parts[-1] == "diff":  # A patch with operations: the backend counts what it changes.
+            body = route.request.post_data_json
+            against = {k: tensor(model, body["against"], k) for k in shapes[model]}
+            state = apply_ops({k: tensor(model, body["base"], k) for k in shapes[model]}, body.get("ops", []))
+            for c in body.get("changes", []):
+                state[c["param"]][tuple(c["index"])] = c["after"]
+            found = {k: differences(against[k], v) for k, v in state.items()}
+            return route.fulfill(json={"params": {k: v for k, v in found.items() if v["count"]}})
         is_map = parts[-1] == "map"
-        vid, name = parts[3], parts[5]
-        t = tensor(vid, name)
+        t = tensor(model, parts[3], parts[5])
         if is_map:
             return route.fulfill(json=summarise(t, 32, 32))
         t = t.reshape(t.shape[0], -1)
@@ -147,7 +174,7 @@ def mock(page, base):
         route.fulfill(json={"shape": list(t.shape), "row": row, "col": col, "window": 32, "max": float(t.abs().max()),
                             "values": t[row:row + 32, col:col + 32].tolist()})
 
-    page.route(lambda u: u.endswith("/api/models") or "/api/models/transformer" in u, handle)
+    page.route(lambda u: u.endswith("/api/models") or any(f"/api/models/{m}" in u for m in served), handle)
 
 
 def checks(base):
@@ -164,7 +191,7 @@ def checks(base):
             flow(page, expect, width)
             assert not errors, errors
             page.close()
-            for review in (welcome, without_examples, old_drafts, origin, focus_while_loading, ranges, contrast, unknown_flow, sidebar_reveals, edit_evaluate_save, blocks_by_hand, query_and_try, protocols, whole_matrices, settings, manage):
+            for review in (bare_layers, welcome, without_examples, old_drafts, origin, focus_while_loading, ranges, contrast, unknown_flow, sidebar_reveals, edit_evaluate_save, blocks_by_hand, query_and_try, protocols, whole_matrices, settings, manage):
                 page = browser.new_page(viewport={"width": width, "height": height}, locale="en-US")
                 errors = []
                 page.on("pageerror", lambda e: errors.append(str(e)))
@@ -232,7 +259,7 @@ def flow(page, expect, width):
     cards.nth(1).focus()
     page.keyboard.press("Enter")
     expect(page.locator(".heat").first.locator("[role=gridcell]")).to_have_count(32 * 32)
-    expect(page.locator(".heat[data-bias=true] [role=gridcell]")).to_have_count(32)
+    expect(page.locator(".heat[data-vector=true] [role=gridcell]")).to_have_count(32)
     expect(page.locator("[data-cell='capa2.weight:0,0']")).to_be_focused()
     page.keyboard.press("ArrowDown")
     page.keyboard.press("ArrowRight")
@@ -383,6 +410,114 @@ def start(page, expect, name):
 def open_block(page, key):
     page.locator(f".block-main[data-id='{key}']").focus()
     page.keyboard.press("Enter")
+
+
+def bare_layers(page, expect):
+    """Layers without bias and a normalization, whose weights are a vector."""
+    width = page.viewport_size["width"]
+
+    def shot(name):
+        page.wait_for_timeout(350)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), f"{name}: the page scrolls sideways"
+        page.screenshot(path=str(SHOTS / f"{name}-{width}.png"), full_page=True)
+
+    def form(where):
+        box = page.locator(f"{where} details.by-hand")
+        if box.get_attribute("open") is None:
+            box.locator("summary").click()
+        return box
+
+    def edit(cell, value):
+        cell.dblclick()
+        cell.locator("input").fill(value)
+        cell.locator("input").press("Enter")
+
+    # A chain of matrices keeps its drawing: without bias there is none to show.
+    page.goto(BASE)
+    expect(page.locator("svg.net")).to_be_visible()
+    page.locator(".model select").select_option("unbiased")
+    expect(page.locator(".model select")).to_have_value("unbiased")  # Loaded.
+    expect(page.locator("svg.net .node")).to_have_count(4 + 3 + 2)
+    expect(page.locator("svg.net line")).to_have_count(12 + 6)
+    expect(page.locator(".layer-main").first).to_contain_text("12 parameters")
+    page.get_by_role("tab", name="Matrix").click()
+    expect(page.locator(".matrix h3")).to_have_text(["Weights 3 × 4"])
+    edit(page.locator(".matrix td").first, "5")
+    page.get_by_role("tab", name="Structure").click()
+    expect(page.locator("svg.net line.mod")).to_have_count(1)
+    expect(page.locator(".layer .badge")).to_have_text("1 weight changed")
+    expect(page.get_by_role("button", name="dense, neuron 1. Open the matrix.", exact=True)).to_have_count(1)
+    shot("bare-diagram")
+
+    # With a normalization there are no chains to draw: blocks.
+    start(page, expect, "normalised")
+    expect(page.locator(".block-main")).to_have_count(3)
+    expect(page.locator("svg.net")).to_have_count(0)
+    expect(page.get_by_label("Neurons and connections", exact=True)).to_have_count(0)
+    expect(page.locator(".block-main[data-id=norm]")).to_contain_text("LayerNorm, 3 → 3")
+    expect(page.locator(".block-main[data-id=norm]")).to_contain_text("6 parameters")
+    dims = page.locator(".side .dims")
+    expect(dims.nth(0)).to_have_attribute("title", "Open the matrix: weights 3 × 4")
+    expect(dims.nth(1)).to_have_attribute("title", "Open the matrix: weights 3, biases 3")
+    shot("bare-blocks")
+
+    open_block(page, "dense")
+    expect(page.locator("svg.net .node")).to_have_count(7)
+    expect(page.locator("svg.net line")).to_have_count(12)
+    expect(page.locator(".heat")).to_have_count(0)
+    box = form(".facts")
+    box.get_by_label("Value").fill("2")
+    expect(box).to_contain_text("Touches 12 weights.")
+    page.keyboard.press("Escape")
+
+    # The maps of a normalization: two columns of values, each with its own name.
+    open_block(page, "norm")
+    expect(page.locator(".heat h3")).to_have_text(["Weights 3", "Biases 3"])
+    expect(page.locator(".heat[data-vector=true] [role=gridcell]")).to_have_count(6)
+    first = page.locator("[data-cell='norm.weight:0,0']")
+    expect(first).to_be_focused()
+    expect(first).to_have_attribute("aria-label", re.compile(r"^Row 1, weight: mean "))
+    expect(page.locator("[data-cell='norm.bias:0,0']")).to_have_attribute("aria-label", re.compile(r"^Row 1, bias: mean "))
+    shot("bare-map")
+    page.keyboard.press("Enter")
+    expect(page.locator(".crumbs [aria-current]")).to_have_text("Row 1")
+    expect(page.locator(".window [role=status]")).to_have_text("Row 1 of 3")
+    expect(page.locator(".window button")).to_have_count(2)
+    expect(page.locator("svg.net")).to_have_count(0)
+    expect(page.locator(".blocks").get_by_role("button", name="Open the matrix of norm")).to_be_focused()
+    box = form(".blocks")
+    box.get_by_label("Value").fill("2")
+    expect(box).to_contain_text("Touches 1 weight.")
+    box.get_by_role("button", name="Add to the patch").click()
+    page.keyboard.press("Escape")
+    expect(first).to_be_focused()
+    expect(first).to_have_text("1")
+
+    # The matrix tab, and changes by hand to the whole layer and to one weight.
+    page.locator(".side .dims").nth(1).evaluate("e => e.click()")  # The sidebar may be folded.
+    expect(page.locator(".matrix h3")).to_have_text(["Weights 3", "Biases 3"])
+    weights_, biases = page.locator(".matrix table").nth(0), page.locator(".matrix table").nth(1)
+    expect(weights_.locator("thead th")).to_have_text(["Neuron", "weight"])
+    expect(biases.locator("thead th")).to_have_text(["Neuron", "bias"])
+    box = form("#panel")
+    expect(box).to_contain_text("Touches 6 weights.")
+    box.get_by_label("Applies to").select_option("one")
+    box.get_by_label("Neuron", exact=True).fill("2")
+    expect(box).to_contain_text("Touches 2 weights.")
+    edit(weights_.locator("td").nth(2), "5")
+    expect(weights_.locator("td").nth(2)).to_have_attribute("data-state", "on")
+    shot("bare-matrix")
+    page.get_by_role("tab", name="Proposal").click()
+    expect(page.locator(".changes tr[data-op]")).to_contain_text("norm, neuron 1, weight: × 2")
+    expect(page.locator(".changes tr[data-op]")).to_contain_text("norm.weight[0] *= 2")
+    page.get_by_role("tab", name="Structure").click()
+    page.locator(".crumbs").get_by_role("button", name="Model").click()
+    expect(page.locator(".block .badge")).to_have_text("2 weights changed")
+    page.locator(".top .language").select_option("ca")
+    open_block(page, "norm")
+    expect(page.locator(".heat h3")).to_have_text(["Pesos 3", "Biaixos 3"])
+    expect(page.locator("[data-cell='norm.weight:0,0']")).to_have_attribute("aria-label", re.compile(r"^Fila 1, pes: mitjana "))
+    page.locator(".top .language").select_option("en")
 
 
 def welcome(page, expect):

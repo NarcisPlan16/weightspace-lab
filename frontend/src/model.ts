@@ -1,4 +1,4 @@
-import { matrixValue, type AutoRound, type Change, type DraftChange, type DraftOp, type Layer, type Metric, type Model, type Op, type Parts, type Proposal, type Result, type Run, type Summary, type TraceStep, type Version } from './api'
+import { matrixValue, type AutoRound, type Change, type DraftChange, type DraftOp, type Layer, type Metric, type Model, type Op, type Param, type Parts, type Proposal, type Result, type Run, type Summary, type TraceStep, type Version } from './api'
 import { decimal, t } from './i18n'
 
 export interface Draft {
@@ -112,17 +112,29 @@ export function parseNumber(s: string): number | null {
   return text !== '' && Number.isFinite(n) && Math.abs(n) <= 100 ? n : null
 }
 
-export const layerOf = (m: Model, param: string) => m.structure.layers.find(l => l.weight === param || l.bias === param)!
+export const layerOf = (m: Model, param: string) => m.structure.layers.find(l => l.params.some(p => p.name === param))!
+const paramOf = (m: Model, param: string) => layerOf(m, param).params.find(p => p.name === param)!
+export const paramIn = (l: Layer, role: string) => l.params.find(p => p.role === role)
+/** The weights of a layer if they join inputs and neurons: only then can it be drawn. */
+export const matrixWeight = (l: Layer) => { const w = paramIn(l, 'weight'); return w?.shape.length === 2 ? w : undefined }
+/** The parameter that stands for its layer: the weights, if it has them. */
+export const mainParam = (l: Layer): Param => paramIn(l, 'weight') ?? l.params[0]
+export const paramTitle = (role: string) => role === 'weight' ? t('Weights', 'Pesos') : role === 'bias' ? t('Biases', 'Biaixos') : role
+/** What one value of a vector is called. */
+export const valueName = (role: string) => role === 'weight' ? t('weight', 'pes') : role === 'bias' ? t('bias', 'biaix') : role
+export const changedIn = (l: Layer, changed: Changed) => l.params.reduce((sum, p) => sum + (changed.count.get(p.name) ?? 0), 0)
 export function inputName(m: Model, l: Layer, j: number) {
   const k = m.structure.layers.indexOf(l)
-  return k === 0 ? m.structure.inputs[j] : t(`neuron ${j + 1}`, `neurona ${j + 1}`)
+  return (k === 0 && m.structure.inputs[j]) || t(`neuron ${j + 1}`, `neurona ${j + 1}`)
 }
 export function label(m: Model, c: { param: string; index: number[] }) {
-  const l = layerOf(m, c.param)
-  const where = l.outputs === 1 ? l.name : `${l.name}, ${t('neuron', 'neurona')} ${c.index[0] + 1}`
+  const l = layerOf(m, c.param), p = paramOf(m, c.param)
+  const where = p.shape[0] === 1 ? l.name : `${l.name}, ${t('neuron', 'neurona')} ${c.index[0] + 1}`
   const from = () => inputName(m, l, c.index[1])
-  return { where, what: c.param === l.bias ? t('bias', 'biaix')
-    : t(`weight from ${from()}`, `pes de ${l === m.structure.layers[0] ? '' : 'la '}${from()}`) }
+  const what = p.shape.length === 1 ? valueName(p.role)
+    : p.role === 'weight' ? t(`weight from ${from()}`, `pes de ${l === m.structure.layers[0] ? '' : 'la '}${from()}`)
+      : `${p.role}, ${t('column', 'columna')} ${c.index[1] + 1}`
+  return { where, what }
 }
 
 /** The steps from the original to a version, with it. Those from before the trace follow the versions they come from. */
@@ -275,28 +287,32 @@ const number = (x: number) => decimal(String(Number(x.toFixed(5))).replace('-', 
 
 /** The operation written as a statement, as the LLM writes it. */
 export function statement(m: Model, o: Op) {
-  const l = layerOf(m, o.param)
+  const { shape } = paramOf(m, o.param)
   if (o.op === 'matrix') return `${o.param} (${o.rows[1]}${o.cols ? ` × ${o.cols[1]}` : ''})`
   const span = ([a, b]: number[], n: number) => a === 0 && b === n && n > 1 ? ':' : b - a === 1 ? `${a}` : `${a}:${b}`
-  const index = [span(o.rows, l.outputs), ...(o.cols ? [span(o.cols, l.inputs)] : [])].join(', ')
+  const index = [span(o.rows, shape[0]), ...(o.cols ? [span(o.cols, shape[1])] : [])].join(', ')
   const value = Array.isArray(o.value) ? `[${o.value.join(', ')}]` : String(o.value)
   return `${o.param}[${index}] ${{ set: '=', mul: '*=', add: '+=' }[o.op]} ${value}`
 }
 
 /** The same in words: where it applies and what it does. */
 export function opLabel(m: Model, o: Op) {
-  const l = layerOf(m, o.param)
+  const l = layerOf(m, o.param), { role, shape } = paramOf(m, o.param)
   const span = ([a, b]: number[]) => b - a === 1 ? `${a + 1}` : `${a + 1}–${b}`
   if (o.op === 'matrix') {
-    const where = `${l.name}, ${o.param === l.bias ? t('all biases', 'tots els biaixos') : t('all weights', 'tots els pesos')}`
+    const where = `${l.name}, ${role === 'bias' ? t('all biases', 'tots els biaixos') : role === 'weight' ? t('all weights', 'tots els pesos') : role}`
     return { where, action: t('new values', 'valors nous'), text: `${where}: ${t('new values', 'valors nous')}` }
   }
-  const whole = o.rows[0] === 0 && o.rows[1] === l.outputs
+  const whole = o.rows[0] === 0 && o.rows[1] === shape[0]
   let where = l.name
-  if (l.outputs > 1) where += `, ${whole ? t('all neurons', 'totes les neurones')
+  if (shape[0] > 1) where += `, ${whole ? t('all neurons', 'totes les neurones')
     : o.rows[1] - o.rows[0] === 1 ? `${t('neuron', 'neurona')} ${span(o.rows)}` : `${t('neurons', 'neurones')} ${span(o.rows)}`}`
-  if (o.param === l.bias) where += t(', bias', ', biaix')
-  else if (o.cols && (o.cols[0] !== 0 || o.cols[1] !== l.inputs)) where += `, ${o.cols[1] - o.cols[0] === 1 ? t('input', 'entrada') : t('inputs', 'entrades')} ${span(o.cols)}`
+  // A matrix of weights goes without saying; any other parameter is named.
+  if (role !== 'weight' || !o.cols) where += `, ${valueName(role)}`
+  if (o.cols && (o.cols[0] !== 0 || o.cols[1] !== shape[1])) {
+    const one = o.cols[1] - o.cols[0] === 1
+    where += `, ${role !== 'weight' ? one ? t('column', 'columna') : t('columns', 'columnes') : one ? t('input', 'entrada') : t('inputs', 'entrades')} ${span(o.cols)}`
+  }
   const what = Array.isArray(o.value) ? `[${o.value.map(number).join(t(', ', '; '))}]` : number(o.value)
   const action = o.op === 'set' ? `= ${what}` : o.op === 'mul' ? `× ${what}`
     : !Array.isArray(o.value) && o.value < 0 ? `− ${number(-o.value)}` : `+ ${what}`

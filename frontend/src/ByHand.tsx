@@ -4,19 +4,21 @@ import type { DraftOp, Layer } from './api'
 import { grouped, t } from './i18n'
 import { opSize, parseNumber } from './model'
 
-/** A piece of one parameter. A bias has no `cols`. */
+/** A piece of one parameter. A vector has no `cols`. */
 export interface Target { param: string; rows: [number, number]; cols: [number, number] | null }
 
-/** All the weights and biases of a layer. */
-export const layerTargets = (l: Layer): Target[] => [
-  { param: l.weight, rows: [0, l.outputs], cols: [0, l.inputs] }, { param: l.bias, rows: [0, l.outputs], cols: null },
-]
+/** All the parameters of a layer. */
+export const layerTargets = (l: Layer): Target[] => l.params.map(p => (
+  { param: p.name, rows: [0, p.shape[0]], cols: p.shape.length === 2 ? [0, p.shape[1]] : null }
+))
+/** The neurons of a layer, if every parameter has a row for each one. */
+export const neuronsOf = (l: Layer) => l.params.every(p => p.shape[0] === l.outputs) ? l.outputs : undefined
 
 interface Props {
   /** What the changes apply to, in words. */
   name: string
   targets: Target[]
-  /** The number of neurons, to offer changing only one of a layer. `targets` are then its weights and biases. */
+  /** The number of neurons, to offer changing only one of a layer. `targets` are then its parameters. */
   neurons?: number
   onAdd: (ops: DraftOp[]) => void
 }

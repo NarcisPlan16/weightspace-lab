@@ -98,7 +98,7 @@ def test_comparisons_take_the_points_of_the_part(model, part):
     assert score("accuracy", base, new) == 50
     assert f"{len(fixed)} points fixed and {len(broken)} broken" in model.llm_line(base, new)
     effect = model.llm_effect(base, new)
-    assert f"Broken ({len(broken)}): {model._points(broken, 60)}" in effect
+    assert f"Broken ({len(broken)}): {model.evaluation._points(broken, 60)}" in effect
 
 
 def test_results_of_different_parts_are_not_compared(model):

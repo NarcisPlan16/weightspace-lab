@@ -1,7 +1,7 @@
 import { useEffect, useState, type FocusEvent } from 'react'
 import { call, matrixSlice, type Layer, type Model, type Slice } from './api'
 import { grouped, t } from './i18n'
-import { fmt, inputName, key, matrixOf, valueAt, type Changed, type Draft } from './model'
+import { fmt, inputName, key, matrixOf, matrixWeight, paramIn, valueAt, type Changed, type Draft } from './model'
 
 /** A layer, or the piece of it between `rows` (its neurons) and `cols` (its inputs). */
 export interface Part { l: Layer; rows: [number, number]; cols: [number, number] }
@@ -32,6 +32,9 @@ export function range(side: 'row' | 'col', from: number, to: number) {
   return `${word} ${grouped(from + 1)}${one ? '' : `–${grouped(to)}`}`
 }
 
+/** Only layers with a matrix of weights are drawn. */
+const weightsOf = (l: Layer) => matrixWeight(l)!.name
+
 interface Props {
   model: Model; version: string; draft: Draft; changed: Changed; layer: string
   onOpen: (l: Layer, row?: number) => void
@@ -43,19 +46,19 @@ interface Props {
 
 export default function Network({ model, version, draft, changed, layer, onOpen, parts, zoom }: Props) {
   const { layers, inputs } = model.structure
-  const wanted = [model.name, version, ...parts.map(p => `${p.l.weight}:${p.rows}:${p.cols}`)].join('|')
+  const wanted = [model.name, version, ...parts.map(p => `${weightsOf(p.l)}:${p.rows}:${p.cols}`)].join('|')
   const [got, setGot] = useState<{ of: string; w: Awaited<ReturnType<typeof piece>>[] } | null>(null)
   const [error, setError] = useState('')
   const [hot, setHot] = useState<string | null>(null)
   useEffect(() => {
     let live = true
     setError(''); setHot(null)
-    Promise.all(parts.map(p => piece((r, c) => call(`/models/${model.name}/versions/${version}/params/${p.l.weight}?row=${r}&col=${c}`), p.rows, p.cols)))
+    Promise.all(parts.map(p => piece((r, c) => call(`/models/${model.name}/versions/${version}/params/${weightsOf(p.l)}?row=${r}&col=${c}`), p.rows, p.cols)))
       .then(w => live && setGot({ of: wanted, w }), e => live && setError(e.message))
     return () => { live = false }
   }, [wanted, layers])
   // The values of the proposed matrices, if there are any: without them there is nothing true to draw.
-  const refs = parts.map(p => matrixOf(draft.ops, p.l.weight))
+  const refs = parts.map(p => matrixOf(draft.ops, weightsOf(p.l)))
   const needed = refs.some(Boolean) ? `${wanted}|${refs}` : ''
   const [swapped, setSwapped] = useState<{ of: string; max: number; error?: string } | null>(null)
   useEffect(() => {
@@ -77,9 +80,9 @@ export default function Network({ model, version, draft, changed, layer, onOpen,
   const drafted = new Map(draft.changes.map(c => [key(c), c]))
   const max = Math.max(...got.w.map(p => p.max), needed ? swapped!.max : 0, 0.001)
   const edges = parts.flatMap(({ l, rows, cols }, k) => got.w[k].values.flatMap((r, i) => r.map((v0, j) => {
-    const index = [rows[0] + i, cols[0] + j], id = key({ param: l.weight, index }), c = drafted.get(id)
+    const index = [rows[0] + i, cols[0] + j], id = key({ param: weightsOf(l), index }), c = drafted.get(id)
     // A discarded weight keeps its value: no operation touches it.
-    return { id, k, i, j, v: c ? (c.on ? c.after : v0) : valueAt(draft.ops, l.weight, index, v0), mod: changed.has(l.weight, index), l }
+    return { id, k, i, j, v: c ? (c.on ? c.after : v0) : valueAt(draft.ops, weightsOf(l), index, v0), mod: changed.has(weightsOf(l), index), l }
   })))
   edges.sort((a, b) => Number(a.mod) - Number(b.mod))
   return (
@@ -99,7 +102,7 @@ export default function Network({ model, version, draft, changed, layer, onOpen,
         const name = !l && parts[0].l.id === layers[0].id ? inputs[at] ?? at + 1 : at + 1
         const text = <text x={x(c)} y={y(c, i) + 4.5} textAnchor="middle" data-long={String(name).length > 3 || undefined}>{name}</text>
         if (!l) return <g key={id} {...over} className="node in"><circle cx={x(c)} cy={y(c, i)} r="13" />{text}</g>
-        const mod = changed.has(l.bias, [at])
+        const bias = paramIn(l, 'bias'), mod = !!bias && changed.has(bias.name, [at])
         return (
           <g key={id} {...over} className="node" data-first={(c === 1 && i === 0) || undefined} data-mod={mod} data-selected={!zoom && l.id === layer} role="button" tabIndex={0}
             aria-label={t(`${l.name}, neuron ${at + 1}${mod ? ', bias changed' : ''}. Open the matrix.`, `${l.name}, neurona ${at + 1}${mod ? ', biaix canviat' : ''}. Obre la matriu.`)}
