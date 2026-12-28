@@ -1,4 +1,4 @@
-import { matrixValue, type AutoRound, type Change, type DraftChange, type DraftOp, type Layer, type Metric, type Model, type Op, type Parts, type Proposal, type Result, type Run, type TraceStep, type Version } from './api'
+import { matrixValue, type AutoRound, type Change, type DraftChange, type DraftOp, type Layer, type Metric, type Model, type Op, type Parts, type Proposal, type Result, type Run, type Summary, type TraceStep, type Version } from './api'
 import { decimal, t } from './i18n'
 
 export interface Draft {
@@ -12,8 +12,8 @@ export interface Draft {
   evaluation?: Evaluated
 }
 export interface Evaluated { id: string; sig: string; val: Result; parts?: Parts }
-/** How a round did against its starting version. Each family fills in what it can compare. */
-export interface Figures { correct?: number; total?: number; fixed?: number; broken?: number; parts?: Parts }
+/** How a round did against its starting version: what its result allows. */
+export interface Figures { metrics?: Summary['metrics']; examples?: Summary['examples']; fixed?: number; broken?: number; parts?: Parts }
 /** An evaluated patch with at least one LLM proposal behind it. */
 export interface Round extends Figures {
   sig: string; chain: string[]; changes: DraftChange[]; ops: DraftOp[]; auto: boolean
@@ -23,6 +23,31 @@ export interface Round extends Figures {
 }
 export const EMPTY: Draft = { changes: [], ops: [], chain: [], library: {}, rounds: [] }
 
+/** The examples that say how they did: how many, and how many of them right. */
+export function tally(r: Result): Summary['examples'] {
+  const marks = r.examples?.filter(x => x.ok !== undefined)
+  return marks?.length ? { ok: marks.filter(x => x.ok).length, total: marks.length } : undefined
+}
+/** The ids of the examples that one result gets right and the other wrong. */
+export function compare(now: Result, ref: Result) {
+  const before = new Map(ref.examples?.map(x => [x.id, x.ok]))
+  const turned = (ok: boolean) => (now.examples ?? []).filter(x => x.ok === ok && before.get(x.id) === !ok).map(x => x.id)
+  return { fixed: turned(true), broken: turned(false) }
+}
+export function figuresOf(val: Result, ref: Result): Figures {
+  const examples = tally(val)
+  if (!examples || !tally(ref)) return { metrics: val.metrics, examples }
+  const { fixed, broken } = compare(val, ref)
+  return { metrics: val.metrics, examples, fixed: fixed.length, broken: broken.length }
+}
+
+/** Stored drafts may count hits as `correct` out of `total`, in a round and in each half of its `parts`. */
+function readRound({ correct, total, parts, ...r }: Round & { correct?: number; total?: number }): Round {
+  const half = (h: Summary & { correct?: number; total?: number }): Summary =>
+    h.correct === undefined ? h : { metrics: {}, examples: { ok: h.correct, total: h.total! } }
+  return { ...r, ops: r.ops ?? [], ...(correct === undefined ? {} : { examples: { ok: correct, total: total! } }),
+    ...(parts && { parts: { explore: half(parts.explore), confirm: half(parts.confirm) } }) }
+}
 /** Reads the stored drafts. Those from before rounds have no `chain`, and those from before operations no `ops`. */
 export function readDrafts(text: string | null): Record<string, Draft> {
   try {
@@ -30,7 +55,7 @@ export function readDrafts(text: string | null): Record<string, Draft> {
     return Object.fromEntries(Object.entries(all).map(([k, { proposals, ...d }]) => {
       const old = (proposals ?? []).filter(p => p.id)
       const draft: Draft = { ...EMPTY, chain: old.map(p => p.id), library: Object.fromEntries(old.map(p => [p.id, p])), ...d }
-      return [k, { ...draft, rounds: draft.rounds.map(r => ({ ...r, ops: r.ops ?? [] })) }]
+      return [k, { ...draft, rounds: draft.rounds.map(readRound) }]
     }))
   } catch { return {} }
 }
@@ -278,6 +303,13 @@ export function opLabel(m: Model, o: Op) {
   return { where, action, text: `${where}: ${action}` }
 }
 
+/** A figure of a metric, with the decimals that `of` needs: a small one keeps three significant digits. A difference takes
+    those of the figures it comes from, unless it would read as zero. */
+export function digits(m: Metric, v: number, of = v) {
+  const places = (x: number) => m.integer ? 0 : m.unit === '%' ? 1 : x && Math.abs(x) < 0.01 ? Math.min(20, 2 - Math.floor(Math.log10(Math.abs(x)))) : Math.abs(x) < 100 ? 4 : 1
+  return fmt(v, places(v && !Number(v.toFixed(places(of))) ? v : of))
+}
+export const reading = (m: Metric, v: number) => `${digits(m, v)} ${m.unit}`.trim()
 /** A value with the unit and decimals its metric needs. */
 export const amount = (m: Metric, v: number) => `${m.integer ? v : fmt(v, m.unit === '%' ? 1 : 4)} ${v === 1 && (m.unit === 'punts' || m.unit === 'points') ? m.unit.slice(0, -1) : m.unit}`.trim()
 export const sign = (m: Metric) => m.better === 'max' ? '≥' : '≤'

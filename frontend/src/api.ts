@@ -12,7 +12,17 @@ export type Op = { param: string; rows: [number, number]; cols: [number, number]
   /** The whole parameter replaced by a stored matrix. `count`: the weights that change; `top`: the biggest change. */
   | { op: 'matrix'; value: null; ref: string; count?: number; top?: { index: number[]; before: number; after: number } })
 export type DraftOp = Op & { on: boolean }
-export interface Result { split: Split; total: number; correct: number; pred: number[]; grid: number[][]; loss?: number }
+/** An example is told from the others by its `id`, its position in the split. */
+export interface Example { id: number; ok?: boolean; output?: unknown }
+/** Data for one of the views of `views.tsx`. */
+export type View = { kind: 'boundary'; grid: number[][] }
+/** What measuring some weights gives, for any network. */
+export interface Result {
+  split: Split; metrics: Record<string, number>; examples?: Example[]; views?: View[]
+  part?: 'explore' | 'confirm'; measured_with?: Record<string, string>
+}
+/** The figures of a result, without the detail. */
+export interface Summary { metrics: Record<string, number>; examples?: { ok: number; total: number } }
 export type Split = 'val' | 'test'
 export interface Proposal {
   id: string; provider: string; model: string; effort?: Effort | null; url: string; goal: string; summary: string; sent: string; created: string
@@ -28,7 +38,7 @@ export interface Proposal {
 }
 export interface Budget { queries: number; trials: number; threshold: number }
 export interface Step { n: number; tool: string; args: string; result: string; reply: string; left: { queries: number; trials: number } }
-export type Parts = Record<'explore' | 'confirm', { correct: number; total: number }>
+export type Parts = Record<'explore' | 'confirm', Summary>
 export interface Version {
   id: string; name: string; parent: string | null; created: string | null; changes: Change[]
   provenance?: Proposal[]; evaluation: Record<Split, Result>
@@ -48,12 +58,12 @@ export type Block =
   | { kind: 'block' | 'repeat'; id: string; name: string; params: number; flow: 'series' | 'unknown'; children: Block[]; residual?: boolean }
 export interface Model {
   name: string; sha256: string
-  /** The family decides which fields its view adds: `points` and `bounds` are the 2D MLP's. */
-  family: string; bounds?: [number, number, number, number]
+  can: { run: boolean; measure: boolean; inspect: boolean; examples: boolean; halves: boolean }
+  /** The fixed data of each kind of view. */
+  view: { boundary?: { points: Record<Split, { x: [number, number][]; y: number[] }>; bounds: [number, number, number, number] } }
   /** Estimated size of the original weights written out. */
   weight_tokens: number
   structure: { inputs: string[]; layers: Layer[]; tree: Block[]; flow: 'series' | 'unknown'; params: number; note: string }
-  points?: Record<Split, { x: [number, number][]; y: number[] }>
   versions: Version[]; metrics: Metric[]
   origin: Origin | null
 }
@@ -96,7 +106,8 @@ export interface Slice { shape: [number, number]; row: number; col: number; wind
 export interface ArchLayer { units: number; activation: string }
 export interface Recipe { seeds: number; steps: number; watch: 'loss' | 'accuracy'; patience: number | null; delta: number; held: number }
 export interface Verdict { kind: 'better' | 'worse' | 'tie' | null; p: number; fixed: number; broken: number }
-export interface Measured { layers: ArchLayer[]; params: number; low: number; high: number; val: Pick<Result, 'total' | 'correct' | 'loss'>; test: Pick<Result, 'total' | 'correct' | 'loss'> }
+interface Tally { total: number; correct: number; loss?: number }
+export interface Measured { layers: ArchLayer[]; params: number; low: number; high: number; val: Tally; test: Tally }
 export interface Origin extends Measured {
   model: string; version: string; version_name: string; objective: 'improve' | 'new'; base: { label: string; layers: ArchLayer[] } | null; recipe: Recipe
   reference: Measured; verdict: Verdict; proposals: Proposal[]; created: string
