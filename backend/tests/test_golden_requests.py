@@ -4,7 +4,9 @@ The application is only reached through HTTP, and a fake provider records what i
 `UPDATE_GOLDEN=1`, and only on purpose: a difference means that what the LLM receives has changed."""
 import difflib
 import json
+import math
 import os
+import re
 import shutil
 from pathlib import Path
 
@@ -35,6 +37,16 @@ def readable(x):
     return [readable(v) for v in x] if isinstance(x, list) else x
 
 
+DECIMAL = re.compile(r"-?\d+\.\d+(?:e[-+]?\d+)?|-?\d+e[-+]?\d+")
+
+
+def same(expected, found):
+    """To the character, except for the last figures of a decimal: each kind of processor rounds them in its own way."""
+    if DECIMAL.sub("#", expected) != DECIMAL.sub("#", found):
+        return False
+    return all(math.isclose(float(a), float(b), rel_tol=1e-4, abs_tol=1e-6) for a, b in zip(DECIMAL.findall(expected), DECIMAL.findall(found)))
+
+
 def check(name, value):
     path, found = GOLDEN / f"{name}.json", json.dumps(readable(value), ensure_ascii=False, indent=1) + "\n"
     if os.environ.get("UPDATE_GOLDEN") == "1":
@@ -43,7 +55,7 @@ def check(name, value):
         return
     assert path.exists(), f"{path} is missing: write it with UPDATE_GOLDEN=1"
     expected = path.read_text("utf-8")
-    if found != expected:
+    if not same(expected, found):
         diff = difflib.unified_diff(expected.splitlines(), found.splitlines(), f"golden/{name}.json", "now", lineterm="", n=3)
         pytest.fail(f"{name} has changed:\n" + "\n".join(diff), pytrace=False)
 
