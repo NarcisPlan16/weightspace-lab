@@ -15,8 +15,18 @@ export type Op = { param: string; rows: [number, number]; cols: [number, number]
 export type DraftOp = Op & { on: boolean }
 /** An example is told from the others by its `id`, its position in the split. */
 export interface Example { id: number; ok?: boolean; output?: unknown }
-/** Data for one of the views of `views.tsx`. */
-export type View = { kind: 'boundary'; grid: number[][] }
+/** A text of an evaluation: as it is, or in both languages. */
+export type Said = string | { en: string; ca: string }
+/** Data for one of the views of `views.tsx`. An unknown `kind` may come too: it is ignored. A null is a gap. */
+export type View = { title?: Said } & (
+  | { kind: 'table'; columns: Said[]; rows: (Said | number | null)[][] }
+  | { kind: 'lines'; x?: number[] | null; series: { name: Said; y: (number | null)[] }[]; threshold?: number | null; x_label?: Said; y_label?: Said }
+  | { kind: 'distribution'; edges: number[]; series: { name: Said; counts: number[] }[]; threshold?: number | null; x_label?: Said }
+  | { kind: 'confusion'; labels: Said[]; counts: number[][] }
+  /** The 2D MLP leaves `bounds` and `points` out: they are in `model.view.boundary`. */
+  | { kind: 'boundary'; grid: number[][]; bounds?: [number, number, number, number]; points?: { x: [number, number][]; y: number[] } })
+/** What each neuron of a layer gives on one validation example. `count`: how many examples there are. */
+export interface NeuronValues { id: number; count: number; values: number[]; input: number[] | null; target: unknown; output: unknown }
 /** What measuring some weights gives, for any network. */
 export interface Result {
   split: Split; metrics: Record<string, number>; examples?: Example[]; views?: View[]

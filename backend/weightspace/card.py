@@ -1,6 +1,7 @@
 """The card of a model, `model.toml`: what it is for and how its network is built from the tensors of its file."""
 from __future__ import annotations
 
+import math
 import re
 import tomllib
 from collections.abc import Callable
@@ -15,6 +16,7 @@ TASKS = ("classification", "regression", "reconstruction", "other")
 KINDS = ("layers", "python", "unknown")  # With "unknown", the layers are known but not how they connect.
 TYPES = ("linear", "convolution", "embedding", "normalization", "activation", "dropout", "other")
 SOURCES = ("recognised", "assumed", "user")
+SPLITS = ("val", "test")
 
 
 @dataclass(kw_only=True)
@@ -30,6 +32,17 @@ class Network:
     kind: str
     layers: list[LayerCard] = field(default_factory=list)
     entry: str = ""  # Of a network in Python, such as `network.py:build`.
+    shape: list[int] = field(default_factory=list)  # Of one input, without the batch. Only if it cannot be deduced.
+    python: str = ""  # Another interpreter, for code that needs it.
+
+
+@dataclass(kw_only=True)
+class Known:
+    """A figure of the original weights that the user knows, to check that the network is computed well."""
+    metric: str
+    value: float
+    split: str = "val"
+    tolerance: float = 0.01  # Relative.
 
 
 @dataclass(kw_only=True)
@@ -40,6 +53,7 @@ class Card:
     inputs: list[str] = field(default_factory=list)
     evaluation: str = ""
     network: Network
+    known: Known | None = None
 
 
 Path = tuple[str | int, ...]
@@ -136,7 +150,17 @@ _SHAPES = {
     "texts": (lambda v: isinstance(v, list) and all(isinstance(x, str) for x in v), "a list of texts", "una llista de textos"),
     "table": (lambda v: isinstance(v, dict), "a table", "una taula"),
     "tables": (lambda v: isinstance(v, list) and all(isinstance(x, dict) for x in v), "a list of tables", "una llista de taules"),
+    "sizes": (lambda v: isinstance(v, list) and all(type(x) is int and x > 0 for x in v),
+              "a list of positive whole numbers", "una llista de nombres enters positius"),
+    "number": (lambda v: _finite(v), "a finite number", "un nombre finit"),
 }
+
+
+def _finite(v: Any) -> bool:
+    try:
+        return type(v) in (int, float) and math.isfinite(v)
+    except OverflowError:  # A huge integer.
+        return False
 
 
 class _Reader:
@@ -183,20 +207,31 @@ class _Reader:
 
     def network(self, data: dict[str, Any]) -> Network:
         path = ("network",)
-        self.table(data, path, {"kind": "text", "layers": "tables", "entry": "text"}, ("kind",))
+        keys = {"kind": "text", "layers": "tables", "entry": "text", "shape": "sizes", "python": "text"}
+        self.table(data, path, keys, ("kind",))
         self.choice(data, path, "kind", KINDS)
         if data["kind"] == "python":
-            self.table(data, path, {"kind": "text", "layers": "tables", "entry": "text"}, ("entry",))
+            self.table(data, path, keys, ("entry",))
         elif "entry" in data:
             raise self.wrong((*path, "entry"), "“entry” is only for kind = \"python\".", "«entry» només és per a kind = \"python\".")
         layers = [self.layer(x, (*path, "layers", n)) for n, x in enumerate(data.get("layers", []))]
-        return Network(kind=data["kind"], layers=layers, entry=data.get("entry", ""))
+        return Network(kind=data["kind"], layers=layers, entry=data.get("entry", ""), shape=data.get("shape", []),
+                       python=data.get("python", ""))
+
+    def known(self, data: dict[str, Any]) -> Known:
+        path = ("known",)
+        self.table(data, path, {"metric": "text", "value": "number", "split": "text", "tolerance": "number"}, ("metric", "value"))
+        self.choice(data, path, "split", SPLITS)
+        if data.get("tolerance", 0) < 0:
+            raise self.wrong((*path, "tolerance"), "“tolerance” cannot be negative.", "«tolerance» no pot ser negativa.")
+        return Known(**{k: float(v) if k in ("value", "tolerance") else v for k, v in data.items()})
 
     def card(self, data: dict[str, Any]) -> Card:
         self.table(data, (), {"name": "text", "task": "text", "description": "text", "inputs": "texts", "evaluation": "text",
-                              "network": "table"}, ("name", "task", "network"))
+                              "network": "table", "known": "table"}, ("name", "task", "network"))
         self.choice(data, (), "task", TASKS)
-        return Card(**{**data, "network": self.network(data["network"])})
+        known = self.known(data["known"]) if "known" in data else None
+        return Card(**{**data, "network": self.network(data["network"]), "known": known})
 
 
 def read(text: str) -> Card:
@@ -261,7 +296,13 @@ def write(card: Card) -> str:
     out = _pairs(card, "name", "task", "description")
     if card.inputs:
         out.append(f"inputs = [{', '.join(map(_text, card.inputs))}]")
-    out += [*_pairs(card, "evaluation"), "", "[network]", *_pairs(card.network, "kind", "entry")]
+    out += [*_pairs(card, "evaluation"), "", "[network]", *_pairs(card.network, "kind", "entry", "python")]
+    if card.network.shape:
+        out.append(f"shape = [{', '.join(map(str, card.network.shape))}]")
     for x in card.network.layers:
         out += ["", "[[network.layers]]", *_pairs(x, "type", "params", "activation", "source")]
+    if k := card.known:
+        out += ["", "[known]", f"metric = {_text(k.metric)}", f"value = {float(k.value)!r}"]
+        out += _pairs(k, "split") if k.split != Known.split else []
+        out += [f"tolerance = {float(k.tolerance)!r}"] if k.tolerance != Known.tolerance else []
     return "\n".join(out) + "\n"
