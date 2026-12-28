@@ -76,8 +76,8 @@ def measured(changes: Changes, figures: dict[str, Any], ops: Changes = ()) -> di
             **figures}
 
 
-def parts_of(w: Workspace, state: State) -> dict[str, dict[str, Any]]:
-    return {part: measure_part(w, state, part) for part in ("explore", "confirm")}
+def parts_of(w: Workspace, state: State, tick: Callable[[float], None] | None = None) -> dict[str, dict[str, Any]]:
+    return {part: measure_part(w, state, part, tick) for part in ("explore", "confirm")}
 
 
 def figures(e: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -106,10 +106,9 @@ class Run:
             raise Problem("Each metric can only appear once.", "Cada mètrica només pot sortir una vegada.", 422)
         self.wanted = [(c["metric"], c["target"]) for c in spec["criteria"]]
         for c in self.criteria:
-            if not c["min"] <= c["target"] <= c["max"] or (c["integer"] and c["target"] % 1):
-                raise Problem(*both(lambda: tr(
-                    f"The value of “{self.named(c['id'])}” must be {'an integer ' if c['integer'] else ''}between {c['min']} and {c['max']}.",
-                    f"El valor de «{self.named(c['id'])}» ha de ser {'un enter ' if c['integer'] else ''}entre {c['min']} i {c['max']}.")), 422)
+            low, high, target = c["min"], c["max"], c["target"]  # None: no limit.
+            if (low is not None and target < low) or (high is not None and target > high) or (c["integer"] and target % 1):
+                raise Problem(*both(lambda: self.wrong_target(c)), 422)
         limits, price = spec["limits"], spec["price"]
         if limits["rounds"] is None and limits["seconds"] is None and limits["usd"] is None:
             raise Problem("Set at least a limit on rounds, time or cost.", "Posa com a mínim un límit de rondes, de temps o de cost.", 422)
@@ -147,6 +146,17 @@ class Run:
             raise Problem("The cost limit does not cover even one round. Raise it or choose a cheaper model.",
                           "El límit de cost no arriba ni per a una ronda. Apuja'l o tria un model més barat.", 422)
 
+    def wrong_target(self, c: dict[str, Any]) -> str:
+        low, high, name, whole = c["min"], c["max"], self.named(c["id"]), c["integer"]
+        en, ca = "an integer" if whole else "", "un enter" if whole else ""
+        if low is not None and high is not None:
+            en, ca = f"{en} between {low} and {high}", f"{ca} entre {low} i {high}"
+        elif low is not None:
+            en, ca = f"{en}, at least {low}" if whole else f"at least {low}", f"{ca}, com a mínim {low}" if whole else f"com a mínim {low}"
+        elif high is not None:
+            en, ca = f"{en}, at most {high}" if whole else f"at most {high}", f"{ca}, com a màxim {high}" if whole else f"com a màxim {high}"
+        return tr(f"The value of “{name}” must be {en.strip()}.", f"El valor de «{name}» ha de ser {ca.strip()}.")
+
     @property
     def criteria(self) -> list[dict[str, Any]]:
         """Labels and units in the language of whoever is asking now."""
@@ -164,7 +174,8 @@ class Run:
         s = self.spec
         # Measured again: versions saved long ago may not have every metric.
         state = self.w.state(s["base"])
-        self.ref = {"changes": [], "val": drain(self.w.adapter.evaluate(state, "val"))}
+        # A slow one is not measured twice with the same.
+        self.ref = {"changes": [], "val": self.w.val(s["base"]) if self.w.adapter.can.on_demand else drain(self.w.adapter.evaluate(state, "val"))}
         self.best = s["start"] or self.ref
         if s.get("tools"):
             self.ref.update(parts_of(self.w, state))
@@ -209,8 +220,10 @@ class Run:
         self.tried.append(key_of(state, e))
         self.guard(self.best, self.last, e)
         new = resolve(state, ops, changes, excluded)
-        return {**e, "val": drain(self.w.adapter.evaluate(new, "val")),
-                **(parts_of(self.w, new) if self.spec.get("tools") else {})}
+        # A slow measurement does not have to end for the run to be stopped or be out of time.
+        tick = (lambda _: self.on_time()) if self.w.adapter.can.on_demand else None
+        return {**e, "val": drain(self.w.adapter.evaluate(new, "val"), tick),
+                **(parts_of(self.w, new, tick) if self.spec.get("tools") else {})}
 
     def guard(self, *es: dict[str, Any] | None) -> None:
         """The matrices of these rounds are not deleted to free space, until the next iteration on this model."""
@@ -391,6 +404,9 @@ class Run:
                 self.record(s, text, reply.text, summary, tr("Time ran out.", "S'ha acabat el temps."), steps=self.steps)
                 return self.finish("time", "Time ran out while the last proposal was being measured.",
                                    "S'ha acabat el temps mentre es mesurava l'última proposta.")
+            except Halt:  # The reply is paid for.
+                self.record(s, text, reply.text, summary, tr("Stopped by hand.", "Aturat a mà."), steps=self.steps)
+                raise
             except Problem as x:
                 entry["error"], self.error = x.message, x
                 invalid, stalled = invalid + 1, stalled + 1

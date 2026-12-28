@@ -105,7 +105,7 @@ def log(tmp_path):
 def test_it_opens_evaluates_saves_and_opens_again(api, make):
     m = api.get(M).json()
     assert m["family"] == "tiny-ae" and not {"trainable", "layers", "arch_metrics", "points", "bounds"} & set(m)
-    assert m["can"] == {"run": True, "measure": True, "inspect": False, "examples": False, "halves": False}
+    assert m["can"] == {"run": True, "measure": True, "inspect": False, "examples": False, "halves": False, "on_demand": False}
     assert m["origin"] is None and m["view"] == {} and m["metrics"][0]["id"] == "error"
     s = m["structure"]
     enc, norm, dec = s["layers"]
@@ -129,7 +129,7 @@ def test_the_2d_mlp_says_what_it_is(api, tmp_path):
     api.post("/api/models/example")
     m = api.get("/api/models/mlp-2d").json()
     assert m["family"] == "mlp-2d" and m["origin"] is None and not {"trainable", "layers", "arch_metrics", "points", "bounds"} & set(m)
-    assert m["can"] == {"run": True, "measure": True, "inspect": True, "examples": True, "halves": True}
+    assert m["can"] == {"run": True, "measure": True, "inspect": True, "examples": True, "halves": True, "on_demand": False}
     assert m["view"]["boundary"]["points"]["val"]["y"] and len(m["view"]["boundary"]["bounds"]) == 4
     assert adapters.load_model(tmp_path / "models/mlp-2d.pt").can.inspect
 
