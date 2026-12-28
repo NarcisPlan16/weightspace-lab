@@ -180,6 +180,16 @@ def test_new_entries_wait_for_the_page(api, fake, monkeypatch):
     assert stored(api, "log")[i]["locked"] == "new" and delete(api, "log", i)["count"] == 0
 
 
+def test_an_old_architecture_proposal_is_listed_and_can_be_deleted(api, tmp_path):
+    f = tmp_path / "proposals" / f"{'a' * 32}.json"
+    f.parent.mkdir()
+    f.write_text(json.dumps({"model_name": "mlp-2d", "provider": "p", "model": "m", "goal": "g", "mode": "architecture", "sent": "t",
+                             "reply": "r", "created": "2026-12-20T10:00:00+0100", "results": [{"layers": [], "params": 3}]}), "utf-8")
+    x = stored(api, "log")["a" * 32]
+    assert x["mode"] == "architecture" and x["model"] == "mlp-2d" and x["goal"] == "g" and not x["error"] and x["locked"] is None
+    assert delete(api, "log", "a" * 32)["count"] == 1 and not stored(api, "log") and not f.exists()
+
+
 # Matrices
 
 def test_matrices_say_where_they_are_from_and_go_one_by_one(api, make_again, fake, tmp_path):

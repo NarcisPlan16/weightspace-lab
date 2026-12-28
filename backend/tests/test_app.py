@@ -114,7 +114,7 @@ def test_an_exported_model_opens_again(api, tmp_path):
     assert v["id"] == "v2"
     (tmp_path / "models/copia.pt").write_bytes(api.get("/api/models/mlp-2d/versions/v2/export").content)
     old, new = api.get("/api/models/mlp-2d").json(), api.get("/api/models/copia").json()
-    assert new["layers"] == old["layers"] and new["points"] == old["points"]
+    assert new["structure"]["layers"] == old["structure"]["layers"] and new["points"] == old["points"]
     assert new["versions"][0]["evaluation"] == v["evaluation"]
     assert new["structure"]["note"] == "Exportat de «mlp-2d», Versió 2."
     x = torch.load(tmp_path / "models/copia.pt", weights_only=True)["exported"]

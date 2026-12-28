@@ -18,6 +18,11 @@ def tr(en: str, ca: str) -> str:
     return ca if lang() == "ca" else en
 
 
+def num(n: int) -> str:
+    """With the thousands separator of the language."""
+    return tr(f"{n:,}", f"{n:,}".replace(",", "."))
+
+
 def both(make: Callable[[], str]) -> tuple[str, str]:
     """`make` evaluated in English and in Catalan, for a `Problem` built from translated parts."""
     out = []
