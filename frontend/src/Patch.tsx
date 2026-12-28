@@ -4,7 +4,7 @@ import { call, type Change, type DraftChange, type DraftOp, type Model, type Op,
 import Ask, { pref, setPref } from './Ask'
 import { BeforeAfter } from './Heatmap'
 import { grouped, lang, t } from './i18n'
-import { de, fmt, items, key, label, layerOf, opKey, opLabel, opSize, reading, signature, signed, statement, type Draft, type Round } from './model'
+import { de, fmt, items, key, label, layerOf, opKey, opLabel, opSize, paramOf, reading, signature, signed, sliceName, statement, words, type Draft, type Round } from './model'
 import Protocols, { DEFAULT } from './Protocols'
 import { Provenance } from './Provenance'
 import RunPanel from './RunPanel'
@@ -87,8 +87,8 @@ function Rounds({ model, draft, onRecover }: Props) {
 
 /** What a matrix changes, in the row of its operation. */
 function MatrixFacts({ model, o, open, onOpen }: { model: Model; o: DraftOp & { op: 'matrix' }; open: boolean; onOpen: () => void }) {
-  const { top } = o, one = layerOf(model, o.param).outputs === 1
-  const where = top && [!one && `${t('neuron', 'neurona')} ${top.index[0] + 1}`, top.index.length > 1 && `${t('input', 'entrada')} ${top.index[1] + 1}`].filter(Boolean).join(', ')
+  const { top } = o, l = layerOf(model, o.param), p = paramOf(model, o.param), w = words(l)
+  const where = top && [p.shape[0] > 1 && `${w.row} ${top.index[0] + 1}`, top.index.length > 1 && `${w.col} ${top.index[1] + 1}`, sliceName(l, p, top.index.slice(2))].filter(Boolean).join(', ')
   return <>
     {o.count === 0 ? <p className="reason">{t('It is the same as now: no weight changes.', 'És igual que ara: no canvia cap pes.')}</p>
       : top && <p className="reason">{t('Biggest change', 'Canvi més gran')}: {where && `${where}, `}{t(`from ${fmt(top.before)} to ${fmt(top.after)}`, `de ${fmt(top.before)} a ${fmt(top.after)}`)}</p>}
