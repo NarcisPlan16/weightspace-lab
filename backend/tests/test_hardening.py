@@ -88,3 +88,21 @@ def test_mistakes_stay_on_the_exploration_half(tmp_path):
     data = Dataset({"x_val": np.zeros((8, 2)), "x_test": np.zeros((4, 2))})
     m = Measurer({}, tmp_path, data)
     assert set(m.mistakes(lambda x: x)) <= set(data.take("val", "explore").ids)
+
+
+def test_opening_a_model_with_old_results_runs_no_code(make, tmp_path, trained):
+    build(tmp_path, trained, code=True)
+    c = make()
+    measure(c, splits=["val"])
+    change = {"param": "2.bias", "index": [0], "after": 0.4, "author": "manual"}
+    j = wait(c, c.post(f"{M}/evaluate", json={"base": "original", "changes": [change]}))
+    save(c, j["result"]["evaluation"])
+    ran = tmp_path / "ran"
+    mark = f"open({str(ran)!r}, 'w').close()\n"
+    for file in (tmp_path / "evaluations/rec/evaluation.py", tmp_path / "models/ae/network.py"):
+        file.write_text(mark + file.read_text("utf-8"), "utf-8")
+    (tmp_path / "versions/ae/measures/v1.json").unlink()  # As a version whose results are only in its file.
+    for p in (tmp_path / "versions/ae/info.json",):
+        p.unlink(missing_ok=True)
+    m = get(make())
+    assert m["versions"][1]["others"] and not ran.exists()

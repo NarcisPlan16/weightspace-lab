@@ -497,6 +497,10 @@ class Generic:
         """The metrics with their texts in both languages."""
         with suppress(Problem):
             self.prepare()
+        return self.known_definitions()
+
+    def known_definitions(self) -> list[dict[str, Any]]:
+        """As `definitions`, without running anything to learn them."""
         return (self._known_info() or {}).get("metrics", [])
 
     def metrics(self) -> list[dict[str, Any]]:
